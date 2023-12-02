@@ -6,9 +6,9 @@ from examples.utils import load_nba_game_matchup_data
 from player_performance_ratings.consts import PredictColumnNames
 from player_performance_ratings.data_structures import ColumnNames
 from player_performance_ratings.predictor.match_predictor import MatchPredictor
-from player_performance_ratings import RatingGenerator, PreTransformerTuner, SkLearnTransformerWrapper, \
+from player_performance_ratings import RatingGenerator, SkLearnTransformerWrapper, \
     MinMaxTransformer, TeamRatingTuner, StartRatingTuner, MatchPredictorTuner, ParameterSearchRange
-from player_performance_ratings.predictor.ml_wrappers.classifier import SkLearnGameTeamPredictor
+from player_performance_ratings.predictor.estimators.classifier import SkLearnGameTeamPredictor
 from player_performance_ratings.ratings.enums import RatingColumnNames
 from player_performance_ratings.ratings.match_rating import TeamRatingGenerator
 from player_performance_ratings.ratings.match_rating.performance_predictor import RatingDifferencePerformancePredictor
@@ -60,7 +60,7 @@ pre_transformer_search_ranges = [
 performance_predictor = RatingDifferencePerformancePredictor(
     team_rating_diff_coef=0,
     rating_diff_coef=0.005757,
-    participation_weight_coef=0,
+    participation_weight_coef=0.5,
     mean_participation_weight=mean_participation_weight
 
 )
