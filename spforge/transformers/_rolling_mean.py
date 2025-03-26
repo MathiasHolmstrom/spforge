@@ -6,7 +6,7 @@ from narwhals.typing import FrameT, IntoFrameT
 
 from spforge import ColumnNames
 from spforge.transformers.base_transformer import BaseLagGenerator, required_lag_column_names, \
-    row_count_validator
+    row_count_validator, future_validator
 from spforge.utils import validate_sorting
 
 
@@ -31,6 +31,7 @@ class RollingMeanTransformer(BaseLagGenerator):
             are_estimator_features=True,
             prefix: str = "rolling_mean",
             match_id_update_column: Optional[str] = None,
+            unique_constraint: Optional[list[str]] = None,
     ):
         """
         :param features:   Features to create rolling mean for
@@ -53,7 +54,8 @@ class RollingMeanTransformer(BaseLagGenerator):
             prefix=prefix,
             granularity=granularity,
             are_estimator_features=are_estimator_features,
-            match_id_update_column=match_id_update_column
+            match_id_update_column=match_id_update_column,
+            unique_constraint=unique_constraint
         )
         self.scale_by_participation_weight = scale_by_participation_weight
         self.window = window
@@ -82,7 +84,6 @@ class RollingMeanTransformer(BaseLagGenerator):
 
         if self.column_names:
             df = df.with_columns(nw.lit(0).alias("is_future"))
-            validate_sorting(df=df, column_names=self.column_names)
             self._store_df(df)
             concat_df = self._concat_with_stored_and_calculate_feats(df)
             transformed_df = self._create_transformed_df(df=df, concat_df=concat_df,
@@ -109,6 +110,7 @@ class RollingMeanTransformer(BaseLagGenerator):
         return df.select(list(set(input_cols + self.features_out)))
 
     @nw.narwhalify
+    @future_validator
     @row_count_validator
     def transform_future(self, df: FrameT) -> IntoFrameT:
         """
@@ -141,12 +143,13 @@ class RollingMeanTransformer(BaseLagGenerator):
         )
 
         cn = self.column_names
+        join_cols = self.unique_constraint or [cn.match_id, cn.player_id, cn.team_id]
 
         df = df.join(
             transformed_df.select(
-                cn.player_id, cn.team_id, cn.match_id, *self.features_out
+                *join_cols, *self.features_out
             ),
-            on=[cn.player_id, cn.team_id, cn.match_id],
+            on=join_cols,
             how="left",
         )
         if "is_future" in df.columns:
