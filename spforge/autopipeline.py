@@ -236,6 +236,7 @@ class AutoPipeline(BaseEstimator):
         estimator_features: list[str],
         predictor_transformers: list[PredictorTransformer] | None = None,
         granularity: list[str] | None = None,
+        granularity_weight: str | None = None,
         filters: list[Filter] | None = None,
         scale_features: bool = False,
         categorical_handling: CategoricalHandling = "auto",
@@ -250,9 +251,13 @@ class AutoPipeline(BaseEstimator):
         self.estimator_features = estimator_features
         self.feature_names = estimator_features  # Internal compat
         self.granularity = granularity or []
+        self.granularity_weight = granularity_weight
         self.predictor_transformers = predictor_transformers
         self.estimator = estimator
         self.filters = filters or []
+
+        if granularity_weight and not self.granularity:
+            raise ValueError("granularity_weight requires granularity to be set")
         self.scale_features = scale_features
         self.categorical_handling = categorical_handling
 
@@ -325,6 +330,11 @@ class AutoPipeline(BaseEstimator):
 
         # Add granularity columns
         context.extend(self.granularity)
+
+        # Add granularity weight column
+        weight_col = getattr(self, "granularity_weight", None)
+        if weight_col:
+            context.append(weight_col)
 
         # Add filter columns
         self._filter_feature_names = []
@@ -491,8 +501,13 @@ class AutoPipeline(BaseEstimator):
         pre_raw.set_output(transform="pandas")
         pre = PreprocessorToDataFrame(pre_raw)
 
+        weight_col = getattr(self, "granularity_weight", None)
         est = (
-            GroupByEstimator(self.estimator, granularity=[f"{c}" for c in self.granularity])
+            GroupByEstimator(
+                self.estimator,
+                granularity=[f"{c}" for c in self.granularity],
+                weight_column=weight_col,
+            )
             if do_groupby
             else self.estimator
         )

@@ -745,3 +745,181 @@ def test_feature_importance_names__granularity_uses_deep_feature_names():
     assert list(names.keys()) == list(inner.feature_names_in_)
     assert "gameid" not in names
     assert "const_pred" in names
+
+
+# --- Granularity Weight Tests ---
+
+
+class CaptureWeightEstimator(BaseEstimator):
+    def __init__(self):
+        self.fit_X = None
+        self.fit_y = None
+        self.fit_sample_weight = None
+
+    def fit(self, X, y, sample_weight=None):
+        self.fit_X = X.copy() if hasattr(X, "copy") else X
+        self.fit_y = np.array(y) if y is not None else None
+        self.fit_sample_weight = np.array(sample_weight) if sample_weight is not None else None
+        return self
+
+    def predict(self, X):
+        return np.zeros(len(X))
+
+
+@pytest.mark.parametrize("frame", ["pd", "pl"])
+def test_granularity_weight__weighted_mean_aggregation(frame):
+    df_pd = pd.DataFrame({
+        "gameid": ["g1", "g1", "g2", "g2"],
+        "feature": [10.0, 20.0, 30.0, 40.0],
+        "minutes": [1.0, 3.0, 2.0, 2.0],
+        "y": [1.0, 2.0, 3.0, 4.0],
+    })
+    df = df_pd if frame == "pd" else pl.from_pandas(df_pd)
+
+    cap = CaptureWeightEstimator()
+    model = AutoPipeline(
+        estimator=cap,
+        estimator_features=["gameid", "feature", "minutes"],
+        granularity=["gameid"],
+        granularity_weight="minutes",
+        categorical_features=["gameid"],
+    )
+
+    X = _select(df, ["gameid", "feature", "minutes"])
+    y = _col(df, "y")
+    model.fit(X, y)
+
+    inner = _inner_estimator(model)
+    # g1: (10*1 + 20*3) / (1+3) = 70/4 = 17.5
+    # g2: (30*2 + 40*2) / (2+2) = 140/4 = 35.0
+    feature_vals = inner.fit_X["feature"].values
+    assert len(feature_vals) == 2
+    assert np.isclose(sorted(feature_vals)[0], 17.5)
+    assert np.isclose(sorted(feature_vals)[1], 35.0)
+
+
+@pytest.mark.parametrize("frame", ["pd", "pl"])
+def test_granularity_weight__target_is_weighted(frame):
+    df_pd = pd.DataFrame({
+        "gameid": ["g1", "g1", "g2", "g2"],
+        "feature": [10.0, 20.0, 30.0, 40.0],
+        "minutes": [1.0, 3.0, 2.0, 2.0],
+        "y": [10.0, 20.0, 30.0, 40.0],
+    })
+    df = df_pd if frame == "pd" else pl.from_pandas(df_pd)
+
+    cap = CaptureWeightEstimator()
+    model = AutoPipeline(
+        estimator=cap,
+        estimator_features=["gameid", "feature", "minutes"],
+        granularity=["gameid"],
+        granularity_weight="minutes",
+        categorical_features=["gameid"],
+    )
+
+    X = _select(df, ["gameid", "feature", "minutes"])
+    y = _col(df, "y")
+    model.fit(X, y)
+
+    inner = _inner_estimator(model)
+    # g1: (10*1 + 20*3) / (1+3) = 70/4 = 17.5
+    # g2: (30*2 + 40*2) / (2+2) = 140/4 = 35.0
+    y_vals = inner.fit_y
+    assert len(y_vals) == 2
+    assert np.isclose(sorted(y_vals)[0], 17.5)
+    assert np.isclose(sorted(y_vals)[1], 35.0)
+
+
+@pytest.mark.parametrize("frame", ["pd", "pl"])
+def test_granularity_weight__sample_weight_derived(frame):
+    df_pd = pd.DataFrame({
+        "gameid": ["g1", "g1", "g2", "g2"],
+        "feature": [10.0, 20.0, 30.0, 40.0],
+        "minutes": [1.0, 3.0, 2.0, 2.0],
+        "y": [1.0, 2.0, 3.0, 4.0],
+    })
+    df = df_pd if frame == "pd" else pl.from_pandas(df_pd)
+
+    cap = CaptureWeightEstimator()
+    model = AutoPipeline(
+        estimator=cap,
+        estimator_features=["gameid", "feature", "minutes"],
+        granularity=["gameid"],
+        granularity_weight="minutes",
+        categorical_features=["gameid"],
+    )
+
+    X = _select(df, ["gameid", "feature", "minutes"])
+    y = _col(df, "y")
+    model.fit(X, y)
+
+    inner = _inner_estimator(model)
+    # g1: sum(minutes) = 1+3 = 4
+    # g2: sum(minutes) = 2+2 = 4
+    sw = inner.fit_sample_weight
+    assert sw is not None
+    assert len(sw) == 2
+    assert np.allclose(sorted(sw), [4.0, 4.0])
+
+
+@pytest.mark.parametrize("frame", ["pd", "pl"])
+def test_granularity_weight__predict_broadcasts_to_all_rows(frame):
+    df_pd = pd.DataFrame({
+        "gameid": ["g1", "g1", "g2", "g2"],
+        "feature": [10.0, 20.0, 30.0, 40.0],
+        "minutes": [1.0, 3.0, 2.0, 2.0],
+        "y": [1.0, 2.0, 3.0, 4.0],
+    })
+    df = df_pd if frame == "pd" else pl.from_pandas(df_pd)
+
+    model = AutoPipeline(
+        estimator=DummyRegressor(),
+        estimator_features=["gameid", "feature", "minutes"],
+        granularity=["gameid"],
+        granularity_weight="minutes",
+        categorical_features=["gameid"],
+    )
+
+    X = _select(df, ["gameid", "feature", "minutes"])
+    y = _col(df, "y")
+    model.fit(X, y)
+
+    preds = model.predict(X)
+    assert preds.shape[0] == 4
+
+
+def test_granularity_weight__requires_granularity():
+    with pytest.raises(ValueError, match="granularity_weight requires granularity"):
+        AutoPipeline(
+            estimator=DummyRegressor(),
+            estimator_features=["x"],
+            granularity_weight="minutes",
+        )
+
+
+def test_granularity_weight__backward_compatible_with_old_models():
+    df = pd.DataFrame({
+        "gameid": ["g1", "g1", "g2", "g2"],
+        "num1": [1.0, 2.0, 3.0, 4.0],
+        "y": [1.0, 2.0, 3.0, 4.0],
+    })
+
+    model = AutoPipeline(
+        estimator=DummyRegressor(),
+        estimator_features=["gameid", "num1"],
+        granularity=["gameid"],
+        categorical_features=["gameid"],
+    )
+    model.fit(df[["gameid", "num1"]], df["y"])
+
+    # Simulate an old model that was pickled before granularity_weight existed
+    del model.granularity_weight
+
+    # Pickle and unpickle
+    pickled = pickle.dumps(model)
+    loaded = pickle.loads(pickled)
+
+    # Should not raise AttributeError
+    assert not hasattr(loaded, "granularity_weight")
+    preds = loaded.predict(df[["gameid", "num1"]])
+    assert preds.shape[0] == 4

@@ -8,8 +8,9 @@ from sklearn.base import BaseEstimator, TransformerMixin
 
 
 class GroupByReducer(BaseEstimator, TransformerMixin):
-    def __init__(self, granularity: list[str]):
+    def __init__(self, granularity: list[str], weight_column: str | None = None):
         self.granularity = granularity
+        self.weight_column = weight_column
 
     @nw.narwhalify
     def fit(self, X: IntoFrameT, y: Any = None):
@@ -29,10 +30,20 @@ class GroupByReducer(BaseEstimator, TransformerMixin):
         num_cols = [c for c in non_keys if pd.api.types.is_numeric_dtype(df[c])]
         other_cols = [c for c in non_keys if c not in num_cols]
 
+        weight_col = getattr(self, "weight_column", None)
+        use_weights = weight_col and weight_col in df.columns
+
         aggs: list[nw.Expr] = []
 
         for c in num_cols:
-            aggs.append(nw.col(c).mean().alias(c))
+            if use_weights and c != weight_col:
+                aggs.append(
+                    ((nw.col(c) * nw.col(weight_col)).sum() / nw.col(weight_col).sum()).alias(c)
+                )
+            elif use_weights and c == weight_col:
+                aggs.append(nw.col(c).sum().alias(c))
+            else:
+                aggs.append(nw.col(c).mean().alias(c))
 
         for c in other_cols:
             aggs.append(nw.col(c).first().alias(c))
@@ -59,21 +70,31 @@ class GroupByReducer(BaseEstimator, TransformerMixin):
         if sample_weight is not None:
             df = df.with_columns(nw.lit(sample_weight).alias("__sw"))
 
+        weight_col = getattr(self, "weight_column", None)
+        use_weights = weight_col and weight_col in X.columns
+
         y_is_numeric = df.select(nw.col("__y")).schema["__y"].is_numeric()
 
         if y_is_numeric:
-            agg_exprs = [nw.col("__y").mean().alias("__y")]
+            if use_weights:
+                agg_exprs = [
+                    ((nw.col("__y") * nw.col(weight_col)).sum() / nw.col(weight_col).sum()).alias("__y")
+                ]
+            else:
+                agg_exprs = [nw.col("__y").mean().alias("__y")]
         else:
             agg_exprs = [nw.col("__y").first().alias("__y")]
 
         if sample_weight is not None:
             agg_exprs.append(nw.col("__sw").sum().alias("__sw"))
+        elif use_weights:
+            agg_exprs.append(nw.col(weight_col).sum().alias("__sw"))
 
         out = df.group_by(keys).agg(agg_exprs)
 
         y_out = out["__y"].to_numpy()
 
-        if sample_weight is None:
+        if sample_weight is None and not use_weights:
             return y_out, None
 
         sw_out = out["__sw"].to_numpy()

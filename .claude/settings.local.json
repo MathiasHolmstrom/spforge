@@ -31,7 +31,11 @@
       "Bash(.venv/Scripts/python.exe -m pytest:*)",
       "Bash(pytest:*)",
       "Bash(.venv/Scripts/python.exe:*)",
-      "Bash(.venv/Scripts/python:*)"
+      "Bash(.venv/Scripts/python:*)",
+      "Bash(grep:*)",
+      "Bash(uv run pytest:*)",
+      "Bash(python3 -m pytest:*)",
+      "Bash(uv run python:*)"
     ]
   }
 }
