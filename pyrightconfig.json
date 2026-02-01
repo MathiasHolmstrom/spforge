@@ -1,0 +1,10 @@
+{
+  "venvPath": ".",
+  "venv": ".venv",
+  "exclude": [
+    ".venv",
+    ".git",
+    "**/__pycache__",
+    "**/node_modules"
+  ]
+}
