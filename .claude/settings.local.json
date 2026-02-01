@@ -31,7 +31,17 @@
       "Bash(.venv/Scripts/python.exe -m pytest:*)",
       "Bash(pytest:*)",
       "Bash(.venv/Scripts/python.exe:*)",
-      "Bash(.venv/Scripts/python:*)"
+      "Bash(.venv/Scripts/python:*)",
+      "Bash(npm install:*)",
+      "Bash(git -C /home/mathias/code/player-performance-ratings log --oneline --all --grep=\"name\" -i)",
+      "Bash(git -C /home/mathias/code/player-performance-ratings log --oneline feature/player-rating-predictor-effect -10)",
+      "Bash(python3 -m pytest:*)",
+      "Bash(.venv/bin/pytest tests/scorer/test_scorer_name.py -v)",
+      "Bash(.venv/bin/pytest tests/scorer/ -v)",
+      "Bash(.venv/bin/pytest:*)",
+      "Bash(git restore:*)",
+      "Bash(source .venv/bin/activate)",
+      "Bash(git rebase:*)"
     ]
   }
 }
