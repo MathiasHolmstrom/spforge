@@ -17,6 +17,8 @@ See: cross_validator.CLAUDE.md, estimator.CLAUDE.md, feature_generator.CLAUDE.md
 Never commit IDE files (.idea/, .vscode/), temporary files (tmpclaude-*, tmp*), or Python cache (__pycache__/, *.pyc).
 Only commit source code, config files (.toml, .md, .yml), test data, and documentation.
 
+Before pushing, rebase on `origin/main` to resolve conflicts: `git fetch origin main && git rebase origin/main`
+
 ## Code style
 - Fail fast: raise errors early. Never infer intent or silently fall back.
 - Avoid comments; only comment where logic is genuinely unintuitive.
