@@ -31,7 +31,14 @@
       "Bash(.venv/Scripts/python.exe -m pytest:*)",
       "Bash(pytest:*)",
       "Bash(.venv/Scripts/python.exe:*)",
-      "Bash(.venv/Scripts/python:*)"
+      "Bash(.venv/Scripts/python:*)",
+      "Bash(uv run python:*)",
+      "Bash(git worktree:*)",
+      "Bash(git -C /home/mathias/code/player-performance-ratings-feature-player-opponent-mean status --short)",
+      "Bash(git -C /home/mathias/code/player-performance-ratings-fix status --short)",
+      "Bash(git -C /home/mathias/code/player-performance-ratings-scorer-name status --short)",
+      "Bash(uv run pytest:*)",
+      "Bash(xargs -r git branch -d)"
     ]
   }
 }
