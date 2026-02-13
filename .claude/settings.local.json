@@ -31,7 +31,19 @@
       "Bash(.venv/Scripts/python.exe -m pytest:*)",
       "Bash(pytest:*)",
       "Bash(.venv/Scripts/python.exe:*)",
-      "Bash(.venv/Scripts/python:*)"
+      "Bash(.venv/Scripts/python:*)",
+      "Bash(git merge:*)",
+      "Bash(gh run:*)",
+      "Bash(python3:*)",
+      "Bash(uv run python:*)",
+      "Bash(uv run pytest:*)",
+      "Bash(xargs:*)",
+      "Bash(find:*)",
+      "Bash(git -C /home/mathias/code/player-performance-ratings status -u)",
+      "Bash(git -C /home/mathias/code/player-performance-ratings diff spforge/scorer/_score.py tests/scorer/test_score.py)",
+      "Bash(git -C /home/mathias/code/player-performance-ratings log --oneline -5)",
+      "Bash(git -C /home/mathias/code/player-performance-ratings push -u origin feature/sample-weight-column-scorer)",
+      "Bash(ls:*)"
     ]
   }
 }
