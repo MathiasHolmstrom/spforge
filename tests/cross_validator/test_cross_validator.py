@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import numpy as np
 import pandas as pd
 import polars as pl
@@ -561,3 +563,98 @@ def test_generate_validation_df_preserves_timezone():
 
     assert out["game_date"].dt.tz is not None
     assert str(out["game_date"].dt.tz) == "UTC"
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+def test_min_validation_date_string_with_datetime_column(backend):
+    """min_validation_date passed as ISO string must work with datetime columns."""
+    dates = [
+        datetime(2023, 1, 1, tzinfo=UTC),
+        datetime(2023, 6, 1, tzinfo=UTC),
+        datetime(2024, 1, 1, tzinfo=UTC),
+        datetime(2024, 6, 1, tzinfo=UTC),
+        datetime(2025, 1, 1, tzinfo=UTC),
+        datetime(2025, 6, 1, tzinfo=UTC),
+    ]
+    match_ids = [f"m{i}" for i in range(len(dates))]
+
+    if backend == "pandas":
+        df = pd.DataFrame(
+            {
+                "game_date": pd.to_datetime(dates, utc=True),
+                "game_id": match_ids,
+                "x": [float(i) for i in range(len(dates))],
+                "y": [i % 2 for i in range(len(dates))],
+            }
+        )
+    else:
+        df = pl.DataFrame(
+            {
+                "game_date": dates,
+                "game_id": match_ids,
+                "x": [float(i) for i in range(len(dates))],
+                "y": [i % 2 for i in range(len(dates))],
+            }
+        )
+
+    cv = MatchKFoldCrossValidator(
+        match_id_column_name="game_id",
+        date_column_name="game_date",
+        target_column="y",
+        estimator=LinearRegression(),
+        prediction_column_name="pred",
+        min_validation_date="2024-01-01T00:00:00+00:00",
+        n_splits=2,
+        features=["x"],
+    )
+
+    out = cv.generate_validation_df(df)
+    if backend == "pandas":
+        assert isinstance(out, pd.DataFrame)
+    else:
+        assert isinstance(out, pl.DataFrame)
+    assert len(out) > 0
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+def test_min_validation_date_datetime_object(backend):
+    """min_validation_date passed as datetime object must also work."""
+    dates = [
+        datetime(2023, 1, 1, tzinfo=UTC),
+        datetime(2024, 1, 1, tzinfo=UTC),
+        datetime(2025, 1, 1, tzinfo=UTC),
+        datetime(2025, 6, 1, tzinfo=UTC),
+    ]
+
+    if backend == "pandas":
+        df = pd.DataFrame(
+            {
+                "game_date": pd.to_datetime(dates, utc=True),
+                "game_id": [f"m{i}" for i in range(len(dates))],
+                "x": [float(i) for i in range(len(dates))],
+                "y": [i % 2 for i in range(len(dates))],
+            }
+        )
+    else:
+        df = pl.DataFrame(
+            {
+                "game_date": dates,
+                "game_id": [f"m{i}" for i in range(len(dates))],
+                "x": [float(i) for i in range(len(dates))],
+                "y": [i % 2 for i in range(len(dates))],
+            }
+        )
+
+    cv = MatchKFoldCrossValidator(
+        match_id_column_name="game_id",
+        date_column_name="game_date",
+        target_column="y",
+        estimator=LinearRegression(),
+        prediction_column_name="pred",
+        min_validation_date=datetime(2024, 1, 1, tzinfo=UTC),
+        n_splits=2,
+        features=["x"],
+    )
+
+    out = cv.generate_validation_df(df)
+    assert len(out) > 0
