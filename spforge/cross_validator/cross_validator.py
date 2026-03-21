@@ -1,7 +1,20 @@
 import copy
+import datetime as _dt
 
 import narwhals.stable.v2 as nw
 from narwhals.stable.v1.typing import IntoFrameT
+
+
+def _coerce_to_datetime(value, col_dtype):
+    """Coerce a min_validation_date value to a type comparable with the column."""
+    if not isinstance(value, str):
+        return value
+    if col_dtype in (nw.Datetime, nw.Date):
+        parsed = _dt.datetime.fromisoformat(value)
+        if col_dtype == nw.Date:
+            return parsed.date()
+        return parsed
+    return value
 
 
 class MatchKFoldCrossValidator:
@@ -133,10 +146,12 @@ class MatchKFoldCrossValidator:
             median_number = len(unique_dates) // 2
             self.min_validation_date = unique_dates[median_number]
 
+        min_val_date = _coerce_to_datetime(
+            self.min_validation_date, df[self.date_column_name].dtype
+        )
+
         max_m = df["__match_num"].max()
-        min_m = df.filter(nw.col(self.date_column_name) >= self.min_validation_date)[
-            "__match_num"
-        ].min()
+        min_m = df.filter(nw.col(self.date_column_name) >= min_val_date)["__match_num"].min()
 
         step = (max_m - min_m) // self.n_splits
         if step <= 0:
