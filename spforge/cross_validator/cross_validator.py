@@ -151,7 +151,18 @@ class MatchKFoldCrossValidator:
         )
 
         max_m = df["__match_num"].max()
+        global_min_m = df["__match_num"].min()
         min_m = df.filter(nw.col(self.date_column_name) >= min_val_date)["__match_num"].min()
+
+        # If min_validation_date is before (or at) the start of the dataset,
+        # all data qualifies as validation and the first fold would have no
+        # training data.  Fall back to the median-date heuristic so there is
+        # always a training portion.
+        if min_m <= global_min_m:
+            unique_dates = df[self.date_column_name].unique(maintain_order=True)
+            median_number = len(unique_dates) // 2
+            fallback_date = unique_dates[median_number]
+            min_m = df.filter(nw.col(self.date_column_name) >= fallback_date)["__match_num"].min()
 
         step = (max_m - min_m) // self.n_splits
         if step <= 0:
@@ -164,7 +175,7 @@ class MatchKFoldCrossValidator:
         for i in range(self.n_splits):
             train_df = df.filter(nw.col("__match_num") < curr_cut)
             if len(train_df) == 0:
-                raise ValueError("Traning data is empty")
+                raise ValueError("Training data is empty")
 
             val_df = df.filter(
                 (nw.col("__match_num") >= curr_cut) & (nw.col("__match_num") < curr_cut + step)
