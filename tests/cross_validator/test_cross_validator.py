@@ -82,13 +82,14 @@ def test_match_kfold_cv_polars_input_returns_polars(df_pd_cv_binary):
     assert 0 < out.height < df_pl.height
 
 
-def test_match_kfold_cv_raises_when_train_empty():
+def test_match_kfold_cv_falls_back_when_min_date_before_dataset():
+    """When min_validation_date <= dataset start, fall back to median split."""
     df = pd.DataFrame(
         {
-            "date": pd.date_range("2024-01-01", periods=3, freq="D"),
-            "gameid": ["m0", "m1", "m2"],
-            "x": [0.0, 1.0, 2.0],
-            "y": [0, 1, 0],
+            "date": pd.date_range("2024-01-01", periods=6, freq="D"),
+            "gameid": [f"m{i}" for i in range(6)],
+            "x": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+            "y": [0, 1, 0, 1, 0, 1],
         }
     )
 
@@ -96,15 +97,16 @@ def test_match_kfold_cv_raises_when_train_empty():
         match_id_column_name="gameid",
         date_column_name="date",
         target_column="y",
-        estimator=LogisticRegression(),
+        estimator=LogisticRegression(max_iter=1000),
         prediction_column_name="pred",
         min_validation_date="2024-01-01",
         n_splits=2,
         features=["x"],
     )
 
-    with pytest.raises(ValueError):
-        cv.generate_validation_df(df)
+    out = cv.generate_validation_df(df)
+    assert len(out) > 0
+    assert "pred" in out.columns
 
 
 def test_match_kfold_cv_handles_missing_min_date(df_pd_cv_binary):
