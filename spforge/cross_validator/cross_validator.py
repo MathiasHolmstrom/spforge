@@ -1,8 +1,12 @@
 import copy
 import datetime as _dt
+import tempfile
+from pathlib import Path
 
 import narwhals.stable.v2 as nw
 from narwhals.stable.v1.typing import IntoFrameT
+
+_DISK_SPILL_THRESHOLD = 1_000_000
 
 
 def _coerce_to_datetime(value, col_dtype):
@@ -15,6 +19,29 @@ def _coerce_to_datetime(value, col_dtype):
             return parsed.date()
         return parsed
     return value
+
+
+def _spill_to_parquet(df_nw, path: Path) -> None:
+    """Write a narwhals DataFrame to parquet via its native backend."""
+    native = nw.to_native(df_nw)
+    try:
+        import polars as pl
+
+        if isinstance(native, pl.DataFrame):
+            native.write_parquet(path)
+            return
+    except ImportError:
+        pass
+    native.to_parquet(path)
+
+
+def _read_spilled_parquets(paths: list[Path]) -> nw.DataFrame:
+    """Read and concat spilled parquet files back into a narwhals DataFrame."""
+    import polars as pl
+
+    lazy_frames = [pl.scan_parquet(p) for p in paths]
+    combined = pl.concat(lazy_frames).collect(engine="streaming")
+    return nw.from_native(combined, eager_only=True)
 
 
 class MatchKFoldCrossValidator:
@@ -168,6 +195,13 @@ class MatchKFoldCrossValidator:
         if step <= 0:
             step = 1
 
+        use_disk_spill = len(df) >= _DISK_SPILL_THRESHOLD
+
+        if use_disk_spill:
+            return self._generate_with_disk_spill(df, min_m, step, add_training_predictions)
+        return self._generate_in_memory(df, min_m, step, add_training_predictions)
+
+    def _generate_in_memory(self, df, min_m, step, add_training_predictions: bool):
         results = []
         curr_cut = min_m
         added_train_preds = False
@@ -204,3 +238,70 @@ class MatchKFoldCrossValidator:
             curr_cut += step
 
         return nw.concat(results).drop("__match_num")
+
+    def _generate_with_disk_spill(self, df, min_m, step, add_training_predictions: bool):
+        tmp_dir = tempfile.mkdtemp(prefix="spforge_cv_")
+        spilled_paths: list[Path] = []
+        curr_cut = min_m
+        added_train_preds = False
+
+        try:
+            for i in range(self.n_splits):
+                train_df = df.filter(nw.col("__match_num") < curr_cut)
+                if len(train_df) == 0:
+                    raise ValueError("Training data is empty")
+
+                val_df = df.filter(
+                    (nw.col("__match_num") >= curr_cut) & (nw.col("__match_num") < curr_cut + step)
+                )
+                if len(val_df) == 0:
+                    raise ValueError("Val data is empty")
+
+                if i == self.n_splits - 1:
+                    val_df = df.filter(nw.col("__match_num") >= curr_cut)
+
+                est = copy.deepcopy(self.estimator)
+                self._fit_estimator(est, train_df)
+
+                if add_training_predictions and not added_train_preds:
+                    train_pred_df = self._predict_smart(est, train_df).with_columns(
+                        nw.lit(False).alias("is_validation")
+                    )
+                    path = Path(tmp_dir) / f"train_fold_{i}.parquet"
+                    _spill_to_parquet(train_pred_df, path)
+                    spilled_paths.append(path)
+                    del train_pred_df
+                    added_train_preds = True
+
+                pred_df = self._predict_smart(est, val_df).with_columns(
+                    nw.lit(True).alias("is_validation")
+                )
+                path = Path(tmp_dir) / f"val_fold_{i}.parquet"
+                _spill_to_parquet(pred_df, path)
+                spilled_paths.append(path)
+                del pred_df, est, train_df, val_df
+
+                curr_cut += step
+
+            result = _read_spilled_parquets(spilled_paths)
+            result = result.drop("__match_num")
+
+            # Convert back to original backend if needed
+            native_result = nw.to_native(result)
+            try:
+                import pandas as pd
+
+                if isinstance(nw.to_native(df), pd.DataFrame):
+                    import polars as pl
+
+                    if isinstance(native_result, pl.DataFrame):
+                        native_result = native_result.to_pandas()
+                    return nw.from_native(native_result, eager_only=True)
+            except ImportError:
+                pass
+
+            return result
+        finally:
+            import shutil
+
+            shutil.rmtree(tmp_dir, ignore_errors=True)
