@@ -660,3 +660,59 @@ def test_min_validation_date_datetime_object(backend):
 
     out = cv.generate_validation_df(df)
     assert len(out) > 0
+
+
+def test_disk_spill_produces_same_results_as_in_memory():
+    """Verify disk-spill path gives identical results to in-memory path."""
+    import spforge.cross_validator.cross_validator as cv_mod
+
+    n = 40
+    dates = pd.date_range("2024-01-01", periods=n, freq="D")
+    np.random.seed(42)
+    df = pl.DataFrame(
+        {
+            "game_date": dates,
+            "game_id": [f"m{i:02d}" for i in range(n)],
+            "x": np.arange(n, dtype=float),
+            "y": (np.arange(n) % 2).astype(int),
+        }
+    )
+
+    def run_cv():
+        return MatchKFoldCrossValidator(
+            match_id_column_name="game_id",
+            date_column_name="game_date",
+            target_column="y",
+            estimator=LogisticRegression(max_iter=1000, random_state=42),
+            prediction_column_name="pred",
+            n_splits=2,
+            features=["x"],
+        ).generate_validation_df(df, add_training_predictions=True)
+
+    # Force in-memory
+    original_threshold = cv_mod._DISK_SPILL_THRESHOLD
+    cv_mod._DISK_SPILL_THRESHOLD = 10**9
+    in_mem = run_cv()
+
+    # Force disk spill
+    cv_mod._DISK_SPILL_THRESHOLD = 1
+    on_disk = run_cv()
+
+    cv_mod._DISK_SPILL_THRESHOLD = original_threshold
+
+    assert isinstance(in_mem, pl.DataFrame)
+    assert isinstance(on_disk, pl.DataFrame)
+    assert in_mem.height == on_disk.height
+    assert in_mem.columns == on_disk.columns
+
+    in_mem_sorted = in_mem.sort(["game_date", "game_id"])
+    on_disk_sorted = on_disk.sort(["game_date", "game_id"])
+
+    for col in in_mem.columns:
+        if col == "pred":
+            diff = (in_mem_sorted[col] - on_disk_sorted[col]).abs().max()
+            assert diff < 1e-6, f"pred diff too large: {diff}"
+        else:
+            assert in_mem_sorted[col].to_list() == on_disk_sorted[col].to_list(), (
+                f"Column {col} differs"
+            )
