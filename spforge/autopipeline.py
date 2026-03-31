@@ -7,6 +7,7 @@ from typing import Any, Literal
 import narwhals.stable.v2 as nw
 import numpy as np
 import pandas as pd
+import polars as pl
 from narwhals.typing import IntoFrameT
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer
@@ -396,6 +397,26 @@ class AutoPipeline(BaseEstimator):
             num = [c for c in feats if c not in cat_set]
             return num, [c for c in feats if c in cat_set]
 
+        native_df = nw.to_native(df)
+        if isinstance(native_df, pl.DataFrame):
+            num = []
+            cat = []
+            for c in self.feature_names:
+                dtype = native_df.schema[c]
+                if dtype.is_numeric():
+                    num.append(c)
+                    continue
+                if dtype.base_type() in {pl.Date, pl.Datetime, pl.Time, pl.Duration}:
+                    continue
+                if dtype.base_type() == pl.String and self._looks_like_datetime_strings(
+                    native_df[c]
+                ):
+                    continue
+                cat.append(c)
+            _logger.info("Infered cat features %s", cat)
+            _logger.info("Infered num features %s", num)
+            return num, cat
+
         num = []
         cat = []
         df_pd = df.to_pandas()
@@ -420,6 +441,20 @@ class AutoPipeline(BaseEstimator):
         _logger.info("Infered cat features %s", cat)
         _logger.info("Infered num features %s", num)
         return num, cat
+
+    @staticmethod
+    def _looks_like_datetime_strings(series: pl.Series, sample_size: int = 1000) -> bool:
+        non_null = series.drop_nulls().head(sample_size).to_list()
+        if not non_null:
+            return False
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message="Could not infer format",
+                category=UserWarning,
+            )
+            parsed = pd.to_datetime(non_null, errors="coerce")
+        return parsed.notna().mean() > 0.9
 
     def _contains_lightgbm_anywhere(self) -> bool:
         roots: list[object] = [self.estimator]

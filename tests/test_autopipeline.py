@@ -1,4 +1,5 @@
 import pickle
+import traceback
 
 import narwhals as nw
 import numpy as np
@@ -327,6 +328,33 @@ def test_infer_categorical_from_feature_names_when_only_numeric_features_given(d
     assert any(c.endswith("num1") and c.startswith("num") for c in cap.fit_columns)
     assert any(c.endswith("num2") and c.startswith("num") for c in cap.fit_columns)
     assert any(c.startswith("cat") for c in cap.fit_columns)
+
+
+def test_fit_polars_does_not_convert_to_pandas_during_feature_type_inference(
+    df_reg_pd, monkeypatch
+):
+    df = pl.from_pandas(df_reg_pd)
+    X = df.select(["num1", "num2", "cat1"])
+    y = df["y"]
+    model = AutoPipeline(
+        estimator=CaptureEstimator(),
+        estimator_features=["num1", "num2", "cat1"],
+    )
+
+    original_to_pandas = pl.DataFrame.to_pandas
+    infer_type_call_stacks = []
+
+    def counting_to_pandas(self, *args, **kwargs):
+        stack = traceback.extract_stack()
+        if any(frame.name == "_infer_feature_types" for frame in stack):
+            infer_type_call_stacks.append(stack)
+        return original_to_pandas(self, *args, **kwargs)
+
+    monkeypatch.setattr(pl.DataFrame, "to_pandas", counting_to_pandas)
+
+    model.fit(X, y=y)
+
+    assert infer_type_call_stacks == []
 
 
 def test_granularity_groups_rows_before_estimator_fit_and_predict(frame):
