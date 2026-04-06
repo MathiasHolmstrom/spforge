@@ -278,14 +278,10 @@ class RatingMeanPerformancePredictor(PlayerPerformancePredictor):
         self.coef = coef
         self.max_predict_value = max_predict_value
         self.last_sample_count = last_sample_count
-        self.sum_ratings = []
-        self.sum_rating = 0
-        self.rating_count = 0
+        self.sum_ratings: list[float] = []
 
     def reset(self):
         self.sum_ratings = []
-        self.sum_rating = 0
-        self.rating_count = 0
 
     def predict_performance(
         self,
@@ -294,11 +290,9 @@ class RatingMeanPerformancePredictor(PlayerPerformancePredictor):
         team_rating: PreMatchTeamRating,
     ) -> float:
         self.sum_ratings.append(player_rating.rating_value)
-        self.rating_count += 1
-        self.sum_rating += player_rating.rating_value
         start_index = max(0, len(self.sum_ratings) - self.last_sample_count)
         self.sum_ratings = self.sum_ratings[start_index:]
-        historical_average_rating = self.sum_rating / self.rating_count
+        historical_average_rating = sum(self.sum_ratings) / len(self.sum_ratings)
         net_mean_rating_over_historical_average = (
             player_rating.rating_value * 0.5
             + opponent_team_rating.rating_value * 0.5
@@ -323,11 +317,9 @@ class RatingMeanPerformancePredictor(PlayerPerformancePredictor):
         team_rating: PreMatchTeamRating | None = None,
     ) -> float:
         self.sum_ratings.append(player_rating_value)
-        self.rating_count += 1
-        self.sum_rating += player_rating_value
         start_index = max(0, len(self.sum_ratings) - self.last_sample_count)
         self.sum_ratings = self.sum_ratings[start_index:]
-        historical_average_rating = self.sum_rating / self.rating_count
+        historical_average_rating = sum(self.sum_ratings) / len(self.sum_ratings)
         net_mean_rating_over_historical_average = (
             player_rating_value * 0.5 + opponent_team_rating_value * 0.5 - historical_average_rating
         )
