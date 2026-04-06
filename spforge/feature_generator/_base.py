@@ -306,6 +306,25 @@ class LagGenerator(FeatureGenerator):
         return transformed_df.select(list(set(ori_cols + features_out)))
 
     def _add_opponent_features(self, df: IntoFrameT) -> IntoFrameT:
+        if (
+            self.update_column
+            and self.match_id_column
+            and self.update_column != self.match_id_column
+        ):
+            team_counts = (
+                df.select([self.update_column, self.column_names.team_id])
+                .unique()
+                .group_by(self.update_column)
+                .agg(nw.col(self.column_names.team_id).n_unique().alias("__team_count"))
+                .filter(nw.col("__team_count") != 2)
+            )
+            if len(team_counts) > 0:
+                bad_update_ids = team_counts[self.update_column].to_list()
+                raise ValueError(
+                    "Opponent features require each update_match_id to contain exactly two teams. "
+                    f"Invalid update ids: {bad_update_ids[:5]}"
+                )
+
         team_features = df.group_by(
             [self.column_names.team_id, self.column_names.update_match_id]
         ).agg(nw.col(self._entity_features_out).mean())

@@ -361,6 +361,96 @@ def test_rolling_mean_days_transformer_future_transform(column_names):
     )
 
 
+def test_rolling_mean_days_historical_opponent_when_series_spans_multiple_games_then_row_count_preserved(
+    column_names,
+):
+    column_names.update_match_id = "series_id"
+    historical_df = pd.DataFrame(
+        {
+            "player": [
+                "a_top",
+                "a_jgl",
+                "b_top",
+                "b_jgl",
+                "a_top",
+                "a_jgl",
+                "b_top",
+                "b_jgl",
+            ],
+            "game": [1, 1, 1, 1, 2, 2, 2, 2],
+            "series_id": [10, 10, 10, 10, 10, 10, 10, 10],
+            "points": [1.0, 2.0, 5.0, 7.0, 3.0, 4.0, 6.0, 8.0],
+            "start_date": [
+                pd.to_datetime("2023-01-01 10:00:00"),
+                pd.to_datetime("2023-01-01 10:00:00"),
+                pd.to_datetime("2023-01-01 10:00:00"),
+                pd.to_datetime("2023-01-01 10:00:00"),
+                pd.to_datetime("2023-01-02 10:00:00"),
+                pd.to_datetime("2023-01-02 10:00:00"),
+                pd.to_datetime("2023-01-02 10:00:00"),
+                pd.to_datetime("2023-01-02 10:00:00"),
+            ],
+            "team": [1, 1, 2, 2, 1, 1, 2, 2],
+        }
+    )
+
+    transformer = RollingMeanDaysTransformer(
+        features=["points"],
+        days=10,
+        granularity=["player"],
+        add_opponent=True,
+    )
+
+    transformed_df = transformer.fit_transform(historical_df, column_names=column_names)
+
+    assert len(transformed_df) == len(historical_df)
+    pd.testing.assert_series_equal(transformed_df["game"], historical_df["game"], check_names=False)
+
+
+def test_rolling_mean_days_historical_opponent_when_update_id_contains_more_than_two_teams_then_raise(
+    column_names,
+):
+    column_names.update_match_id = "series_id"
+    historical_df = pd.DataFrame(
+        {
+            "player": [
+                "a_top",
+                "a_jgl",
+                "b_top",
+                "b_jgl",
+                "a_top",
+                "a_jgl",
+                "c_top",
+                "c_jgl",
+            ],
+            "game": [1, 1, 1, 1, 2, 2, 2, 2],
+            "series_id": [10, 10, 10, 10, 10, 10, 10, 10],
+            "points": [1.0, 2.0, 5.0, 7.0, 3.0, 4.0, 6.0, 8.0],
+            "start_date": [
+                pd.to_datetime("2023-01-01 10:00:00"),
+                pd.to_datetime("2023-01-01 10:00:00"),
+                pd.to_datetime("2023-01-01 10:00:00"),
+                pd.to_datetime("2023-01-01 10:00:00"),
+                pd.to_datetime("2023-01-02 10:00:00"),
+                pd.to_datetime("2023-01-02 10:00:00"),
+                pd.to_datetime("2023-01-02 10:00:00"),
+                pd.to_datetime("2023-01-02 10:00:00"),
+            ],
+            "team": [1, 1, 2, 2, 1, 1, 3, 3],
+        }
+    )
+
+    transformer = RollingMeanDaysTransformer(
+        features=["points"],
+        days=10,
+        granularity=["player"],
+        add_opponent=True,
+    )
+
+    with pytest.raises(ValueError, match="exactly two teams"):
+        transformer.fit_transform(historical_df, column_names=column_names)
+
+
 def test_rolling_mean_days_tranformer_transform_first_future_beyond_window(
     column_names,
 ):
