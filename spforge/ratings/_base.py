@@ -23,6 +23,7 @@ from spforge.performance_transformers._performance_manager import (
 from spforge.ratings.enums import RatingKnownFeatures, RatingUnknownFeatures
 from spforge.ratings.league_identifier import LeagueIdentifer2
 from spforge.ratings.player_performance_predictor import (
+    LinearRatingDifferencePerformancePredictor,
     PlayerRatingNonOpponentPerformancePredictor,
     RatingMeanPerformancePredictor,
     RatingPlayerDifferencePerformancePredictor,
@@ -41,7 +42,9 @@ class RatingGenerator(FeatureGenerator):
         features_out: list[str] | None,
         performance_manager: PerformanceManager | None,
         auto_scale_performance: bool,
-        performance_predictor: Literal["difference", "mean", "ignore_opponent"],
+        performance_predictor: Literal[
+            "difference", "mean", "ignore_opponent", "linear_difference"
+        ],
         rating_change_multiplier_offense: float,
         rating_change_multiplier_defense: float,
         confidence_days_ago_multiplier: float,
@@ -61,6 +64,9 @@ class RatingGenerator(FeatureGenerator):
             default_features = [RatingKnownFeatures.RATING_MEAN_PROJECTED]
         elif performance_predictor == "difference":
             _performance_predictor_class = RatingPlayerDifferencePerformancePredictor
+            default_features = [RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED]
+        elif performance_predictor == "linear_difference":
+            _performance_predictor_class = LinearRatingDifferencePerformancePredictor
             default_features = [RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED]
         elif performance_predictor == "ignore_opponent":
             _performance_predictor_class = PlayerRatingNonOpponentPerformancePredictor
@@ -203,7 +209,9 @@ class RatingGenerator(FeatureGenerator):
             else:
                 mean_val = float(finite_perf.mean())
 
-            if mean_val < 0.42 or mean_val > 0.58:
+            if getattr(self._performance_predictor, "requires_centered_target_mean", True) and (
+                mean_val < 0.42 or mean_val > 0.58
+            ):
                 raise ValueError(
                     f"Mean {self.performance_column} must be between 0.42 and 0.58. "
                     "Either transform it manually or set auto_scale_performance to True"

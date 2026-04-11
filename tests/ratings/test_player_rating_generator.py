@@ -242,6 +242,76 @@ def test_difference_predictor_scalar_fast_path_matches_object_path(base_cn):
     assert scalar_pred == pytest.approx(object_pred)
 
 
+def test_linear_difference_predictor_scalar_fast_path_matches_object_path(base_cn):
+    generator = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        performance_predictor="linear_difference",
+        rating_diff_coef=0.001,
+        rating_diff_team_from_entity_coef=0.002,
+        team_rating_diff_coef=0.003,
+        intercept=0.4,
+    )
+
+    predictor = generator._performance_predictor
+    match_perf = MatchPerformance(
+        performance_value=0.55,
+        participation_weight=0.8,
+        projected_participation_weight=0.9,
+    )
+    player_rating = PreMatchPlayerRating(
+        id="P1",
+        rating_value=1010.0,
+        games_played=7,
+        league=None,
+        position=None,
+        match_performance=match_perf,
+    )
+    team_rating = PreMatchTeamRating(id="T1", players=[player_rating], rating_value=1005.0)
+    opponent_rating = PreMatchTeamRating(id="T2", players=[player_rating], rating_value=995.0)
+
+    object_pred = predictor.predict_performance(
+        player_rating=player_rating,
+        opponent_team_rating=opponent_rating,
+        team_rating=team_rating,
+    )
+    scalar_pred = predictor.predict_performance_value(
+        player_rating_value=player_rating.rating_value,
+        opponent_team_rating_value=opponent_rating.rating_value,
+        team_rating_value=team_rating.rating_value,
+        match_performance=match_perf,
+        opponent_team_rating=opponent_rating,
+        team_rating=team_rating,
+    )
+
+    assert scalar_pred == pytest.approx(object_pred)
+    assert scalar_pred == pytest.approx(0.435)
+
+
+def test_linear_difference_predictor_allows_non_centered_mean_target(base_cn):
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P3", "P4"],
+            "tid": ["T1", "T1", "T2", "T2"],
+            "mid": ["M1", "M1", "M1", "M1"],
+            "dt": ["2024-01-01"] * 4,
+            "perf": [0.05, 0.10, 0.12, 0.08],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+        }
+    )
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        performance_predictor="linear_difference",
+        auto_scale_performance=False,
+    )
+
+    out = gen.fit_transform(df)
+
+    assert out.height == 4
+    assert len(gen._player_off_ratings) == 4
+
+
 def test_difference_predictor_scalar_path_falls_back_for_playing_time_weights(base_cn):
     generator = PlayerRatingGenerator(
         performance_column="perf",
