@@ -17,6 +17,8 @@ def sigmoid_subtract_half_and_multiply2(value: float, x: float) -> float:
 
 
 class PlayerPerformancePredictor(ABC):
+    requires_centered_target_mean = True
+
     @abstractmethod
     def reset(self):
         pass
@@ -266,6 +268,75 @@ class RatingPlayerDifferencePerformancePredictor(PlayerPerformancePredictor):
         if prediction < (1 - self.max_predict_value):
             return 1 - self.max_predict_value
         return prediction
+
+
+class LinearRatingDifferencePerformancePredictor(PlayerPerformancePredictor):
+    requires_centered_target_mean = False
+
+    def __init__(
+        self,
+        rating_diff_coef: float = 0.001,
+        rating_diff_team_from_entity_coef: float = 0.0,
+        team_rating_diff_coef: float = 0.0,
+        intercept: float = 0.5,
+        min_predict_value: float = 0.0,
+        max_predict_value: float = 1.0,
+    ):
+        self.rating_diff_coef = rating_diff_coef
+        self.rating_diff_team_from_entity_coef = rating_diff_team_from_entity_coef
+        self.team_rating_diff_coef = team_rating_diff_coef
+        self.intercept = intercept
+        self.min_predict_value = min_predict_value
+        self.max_predict_value = max_predict_value
+
+    def reset(self):
+        pass
+
+    def _predict_from_values(
+        self,
+        *,
+        player_rating_value: float,
+        opponent_team_rating_value: float,
+        team_rating_value: float,
+    ) -> float:
+        rating_difference = player_rating_value - opponent_team_rating_value
+        rating_diff_team_from_entity = team_rating_value - player_rating_value
+        team_rating_diff = team_rating_value - opponent_team_rating_value
+        prediction = (
+            self.intercept
+            + self.rating_diff_coef * rating_difference
+            + self.rating_diff_team_from_entity_coef * rating_diff_team_from_entity
+            + self.team_rating_diff_coef * team_rating_diff
+        )
+        return float(min(max(prediction, self.min_predict_value), self.max_predict_value))
+
+    def predict_performance(
+        self,
+        player_rating: PreMatchPlayerRating,
+        opponent_team_rating: PreMatchTeamRating,
+        team_rating: PreMatchTeamRating,
+    ) -> float:
+        return self._predict_from_values(
+            player_rating_value=player_rating.rating_value,
+            opponent_team_rating_value=opponent_team_rating.rating_value,
+            team_rating_value=team_rating.rating_value,
+        )
+
+    def predict_performance_value(
+        self,
+        player_rating_value: float,
+        opponent_team_rating_value: float,
+        team_rating_value: float,
+        match_performance: MatchPerformance | None = None,
+        opponent_team_rating: PreMatchTeamRating | None = None,
+        team_rating: PreMatchTeamRating | None = None,
+    ) -> float:
+        _ = match_performance, opponent_team_rating, team_rating
+        return self._predict_from_values(
+            player_rating_value=player_rating_value,
+            opponent_team_rating_value=opponent_team_rating_value,
+            team_rating_value=team_rating_value,
+        )
 
 
 class RatingMeanPerformancePredictor(PlayerPerformancePredictor):

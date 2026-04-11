@@ -605,3 +605,4 @@ def test_full_player_rating_search_space__includes_all_params():
     assert "start_min_match_count_team_rating" in full
     assert "rating_change_multiplier_offense" in full
     assert "confidence_weight" in full
+    assert "linear_difference" in full["performance_predictor"].choices

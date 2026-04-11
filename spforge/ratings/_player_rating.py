@@ -92,7 +92,9 @@ class PlayerRatingGenerator(RatingGenerator):
         performance_weights: list[ColumnWeight | dict[str, float]] | None = None,
         performance_manager: PerformanceManager | None = None,
         auto_scale_performance: bool = False,
-        performance_predictor: Literal["difference", "mean", "ignore_opponent"] = "difference",
+        performance_predictor: Literal[
+            "difference", "mean", "ignore_opponent", "linear_difference"
+        ] = "difference",
         use_off_def_split: bool = True,
         rating_change_multiplier_offense: float = 50,
         rating_change_multiplier_defense: float = 50,
