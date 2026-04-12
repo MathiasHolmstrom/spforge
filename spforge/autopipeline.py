@@ -847,9 +847,12 @@ class AutoPipeline(BaseEstimator):
         drop_cols = final_step.kw_args.get("drop_cols", set()) if final_step.kw_args else set()
         features = [f for f in pre_out if f not in drop_cols]
 
-        # Remove granularity columns (dropped by GroupByEstimator)
-        granularity_set = set(self.granularity)
-        features = [f for f in features if f not in granularity_set]
+        # Remove non-feature granularity columns (dropped by GroupByEstimator).
+        # Numeric granularity columns that are also estimator features are kept —
+        # they serve as both grouping keys and predictor features.
+        feature_set = set(self.estimator_features)
+        granularity_to_drop = {c for c in self.granularity if c not in feature_set}
+        features = [f for f in features if f not in granularity_to_drop]
 
         # Remove context features (used by wrapper estimators, not inner model)
         context_set = set(self.context_feature_names)
