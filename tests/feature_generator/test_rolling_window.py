@@ -1107,3 +1107,42 @@ def test_rolling_window__future_lazyframe(column_names: ColumnNames):
         expected_df.sort(sort_cols),
         check_dtypes=False,
     )
+
+
+def test_add_opponent_with_custom_unique_constraint_preserves_row_count(column_names):
+    """add_opponent=True with a custom unique_constraint should not multiply rows.
+
+    Regression test: when multiple rows share the same (match_id, team_id, player_id)
+    but differ on a column in unique_constraint (e.g. champion), the opponent join
+    in _add_opponent_features was cross-joining and inflating the row count.
+    """
+    # 2 games × 2 teams × 3 "champions" per team = 12 rows
+    # player_id is set to team (NOT unique per champion) to trigger the bug
+    data = pl.DataFrame(
+        {
+            "game": ["g1"] * 6 + ["g2"] * 6,
+            "team": ["A", "A", "A", "B", "B", "B"] * 2,
+            "player": ["A", "A", "A", "B", "B", "B"] * 2,
+            "opponent": ["B", "B", "B", "A", "A", "A"] * 2,
+            "champion": ["X", "Y", "Z", "P", "Q", "R", "X", "Q", "Z", "Y", "P", "R"],
+            "start_date": [pd.to_datetime("2023-01-01")] * 6 + [pd.to_datetime("2023-01-02")] * 6,
+            "value": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0],
+        }
+    )
+
+    transformer = RollingWindowTransformer(
+        features=["value"],
+        window=50,
+        granularity=["champion"],
+        min_periods=1,
+        unique_constraint=["game", "team", "champion"],
+        add_opponent=True,
+    )
+
+    result = transformer.fit_transform(data, column_names=column_names)
+    assert result.shape[0] == data.shape[0], (
+        f"Row count mismatch: input had {data.shape[0]} rows, "
+        f"output had {result.shape[0]} rows. "
+        "add_opponent join should not inflate rows when unique_constraint "
+        "differs from the default (match_id, team_id, player_id)."
+    )
