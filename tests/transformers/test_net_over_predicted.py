@@ -20,6 +20,19 @@ class ConstantPredRegressor(RegressorMixin, BaseEstimator):
         return np.asarray(self.preds)[: len(X)]
 
 
+class RecordingPredRegressor(RegressorMixin, BaseEstimator):
+    def __init__(self, preds):
+        self.preds = np.asarray(preds)
+
+    def fit(self, X, y=None):
+        self.fit_columns_ = list(X.columns)
+        return self
+
+    def predict(self, X):
+        self.predict_columns_ = list(X.columns)
+        return np.asarray(self.preds)[: len(X)]
+
+
 @pytest.mark.parametrize("backend", ["pandas", "polars"])
 def test_net_over_predicted_pandas_polars_and_lazy(backend: str):
     mock_estimator = ConstantPredRegressor([0.4, 0.8, 2.0, 3.0])
@@ -31,7 +44,7 @@ def test_net_over_predicted_pandas_polars_and_lazy(backend: str):
 
     transformer = NetOverPredictedTransformer(
         estimator=mock_estimator,
-        features=["target_prediction", "net_over_predicted"],
+        features=["feature1"],
         target_name="target",
         net_over_predicted_col="net_over_predicted",
         pred_column="target_prediction",
@@ -102,3 +115,45 @@ def test_net_over_predicted_pandas_polars_and_lazy(backend: str):
             expected_tr.select(transformed_out.columns),
             check_dtype=False,
         )
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+def test_net_over_predicted_uses_only_feature_columns_with_mixed_dtypes(backend: str):
+    mock_estimator = RecordingPredRegressor([0.4, 0.8, 2.0, 3.0])
+
+    base_data = {
+        "feature1": [1, 2, 3, 4],
+        "game_id": ["g1", "g2", "g3", "g4"],
+        "team_name": ["a", "b", "c", "d"],
+        "champion": [True, False, True, False],
+        "target": [0.5, 1.0, 2.0, 3.0],
+    }
+
+    transformer = NetOverPredictedTransformer(
+        estimator=mock_estimator,
+        features=["feature1"],
+        target_name="target",
+        net_over_predicted_col="net_over_predicted",
+        pred_column="target_prediction",
+    )
+
+    if backend == "pandas":
+        X = pd.DataFrame(base_data)
+        y = X["target"]
+    else:
+        X = pl.DataFrame(base_data)
+        y = X["target"]
+
+    fit_out = transformer.fit_transform(X, y=y)
+    transformed_out = transformer.transform(X)
+
+    assert mock_estimator.fit_columns_ == ["feature1"]
+    assert mock_estimator.predict_columns_ == ["feature1"]
+
+    expected_values = [0.1, 0.2, 0.0, 0.0]
+    if backend == "pandas":
+        assert fit_out["net_over_predicted"].tolist() == pytest.approx(expected_values)
+        assert transformed_out["net_over_predicted"].tolist() == pytest.approx(expected_values)
+    else:
+        assert fit_out["net_over_predicted"].to_list() == pytest.approx(expected_values)
+        assert transformed_out["net_over_predicted"].to_list() == pytest.approx(expected_values)
