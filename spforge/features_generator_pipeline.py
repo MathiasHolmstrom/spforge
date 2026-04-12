@@ -50,19 +50,6 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         if not agg_cols:
             return df.select(group_cols).unique().sort(group_cols)
 
-        fallback_feature_map: dict[str, str] = {}
-        for generator in self.feature_generators:
-            features = getattr(generator, "features", None)
-            prefix = getattr(generator, "prefix", None)
-            iterations = getattr(generator, "iterations", None)
-            if not features or prefix is None or iterations is None:
-                continue
-            for feature in features:
-                for iteration in iterations:
-                    output_col = f"{prefix}_{feature}{iteration}"
-                    if output_col in df.columns and feature in df.columns:
-                        fallback_feature_map[output_col] = feature
-
         has_pref = preferred_weight_col and preferred_weight_col in df.columns
         has_fallback = fallback_weight_col and fallback_weight_col in df.columns
 
@@ -81,26 +68,16 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         if weight_expr is None:
             aggs = []
             for col in agg_cols:
-                fallback = fallback_feature_map.get(col)
-                value_expr = (
-                    nw.col(col).fill_null(nw.col(fallback))
-                    if fallback and fallback in df.columns
-                    else nw.col(col)
-                )
-                aggs.append(value_expr.mean().alias(col))
+                aggs.append(nw.col(col).mean().alias(col))
         else:
             aggs = []
             for col in agg_cols:
-                fallback = fallback_feature_map.get(col)
-                value_expr = (
-                    nw.col(col).fill_null(nw.col(fallback))
-                    if fallback and fallback in df.columns
-                    else nw.col(col)
-                )
-                denom = weight_expr.sum()
+                value_expr = nw.col(col)
+                valid_weight_expr = nw.when(~value_expr.is_null()).then(weight_expr).otherwise(None)
+                denom = valid_weight_expr.sum()
                 aggs.append(
                     nw.when((~denom.is_null()) & (denom != 0))
-                    .then((value_expr * weight_expr).sum() / denom)
+                    .then((value_expr * valid_weight_expr).sum() / denom)
                     .otherwise(value_expr.mean())
                     .alias(col)
                 )

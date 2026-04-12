@@ -305,7 +305,7 @@ def test_feature_generator_pipeline__auto_aggregate_future_transform_weighted_me
 
 
 @pytest.mark.parametrize("df_type", [pd.DataFrame, pl.DataFrame])
-def test_feature_generator_pipeline__auto_aggregate_projected_null_fallbacks(df_type):
+def test_feature_generator_pipeline__auto_aggregate_projected_nulls_remain_null(df_type):
     column_names = ColumnNames(
         match_id="game_id",
         team_id="team_id",
@@ -345,11 +345,11 @@ def test_feature_generator_pipeline__auto_aggregate_projected_null_fallbacks(df_
     team_a_match1 = result_df.loc[
         (result_df["game_id"] == 1) & (result_df["team_id"] == "A"), "lag_points1"
     ].item()
-    assert team_a_match1 == pytest.approx(17.5)
+    assert pd.isna(team_a_match1)
 
 
 @pytest.mark.parametrize("df_type", [pd.DataFrame, pl.DataFrame])
-def test_feature_generator_pipeline__auto_aggregate_no_weights_means(df_type):
+def test_feature_generator_pipeline__auto_aggregate_no_weights_preserves_nulls(df_type):
     column_names = ColumnNames(
         match_id="game_id",
         team_id="team_id",
@@ -385,7 +385,64 @@ def test_feature_generator_pipeline__auto_aggregate_no_weights_means(df_type):
     team_a_match1 = result_df.loc[
         (result_df["game_id"] == 1) & (result_df["team_id"] == "A"), "lag_points1"
     ].item()
-    assert team_a_match1 == pytest.approx(15.0)
+    assert pd.isna(team_a_match1)
+
+
+@pytest.mark.parametrize("df_type", [pd.DataFrame, pl.DataFrame])
+def test_feature_generator_pipeline__auto_aggregate_future_missing_history_stays_null(df_type):
+    column_names = ColumnNames(
+        match_id="game_id",
+        team_id="team_id",
+        player_id="player_id",
+        start_date="date",
+        participation_weight="participation_weight",
+        projected_participation_weight="projected_participation_weight",
+    )
+
+    historical = df_type(
+        {
+            "game_id": [1, 1],
+            "team_id": ["A", "A"],
+            "player_id": ["p1", "p2"],
+            "date": pd.to_datetime(["2023-01-01", "2023-01-01"]),
+            "points": [10, 20],
+            "participation_weight": [1, 1],
+            "projected_participation_weight": [1, 1],
+        }
+    )
+
+    future = df_type(
+        {
+            "game_id": [2, 2],
+            "team_id": ["A", "A"],
+            "player_id": ["p3", "p4"],
+            "date": pd.to_datetime(["2023-01-02", "2023-01-02"]),
+            "points": [30, 40],
+            "participation_weight": [1, 1],
+            "projected_participation_weight": [1, 1],
+        }
+    )
+
+    lag_gen = LagTransformer(
+        features=["points"],
+        lag_length=1,
+        granularity=[column_names.player_id],
+    )
+
+    pipeline = FeatureGeneratorPipeline(
+        feature_generators=[lag_gen],
+        column_names=column_names,
+        auto_aggregate_to_team=True,
+    )
+
+    pipeline.fit_transform(historical, column_names=column_names)
+    result = pipeline.future_transform(future)
+    result_df = result.to_pandas() if isinstance(result, pl.DataFrame) else result
+
+    team_a_match2 = result_df.loc[
+        (result_df["game_id"] == 2) & (result_df["team_id"] == "A"), "lag_points1"
+    ].item()
+    assert pd.isna(team_a_match2)
 
 
 @pytest.mark.parametrize("df_type", [pd.DataFrame, pl.DataFrame])
