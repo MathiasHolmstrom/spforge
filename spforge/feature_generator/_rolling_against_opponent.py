@@ -247,22 +247,14 @@ class RollingAgainstOpponentTransformer(LagGenerator):
                 self.column_names.team_id,
             ]
         )
-        return (
-            df.join(
-                concat_df.select(
-                    [
-                        self.team_column,
-                        self.update_column,
-                        *self.features_out,
-                        *self.granularity,
-                    ]
-                ),
-                on=[self.update_column, self.team_column, *self.granularity],
-                how="left",
-            )
-            .unique(self.unique_constraint)
-            .sort(sort_cols)
+        join_cols = [self.update_column, self.team_column, *self.granularity]
+        join_frame = self._prepare_join_frame(
+            df=df,
+            concat_df=concat_df,
+            join_cols=join_cols,
+            feature_cols=self.features_out,
         )
+        return df.join(join_frame, on=join_cols, how="left").sort(sort_cols)
 
     def _rename_features(self, df: IntoFrameT) -> IntoFrameT:
         rename_cols = {
