@@ -328,7 +328,7 @@ class LagGenerator(FeatureGenerator):
         ).drop(["__opponent_team_id"])
 
         new_feats = [f"{f}_opponent" for f in self._entity_features_out]
-        on_cols = (
+        default_on_cols = (
             [
                 self.column_names.match_id,
                 self.column_names.team_id,
@@ -339,6 +339,14 @@ class LagGenerator(FeatureGenerator):
                 self.column_names.match_id,
                 self.column_names.team_id,
             ]
+        )
+        # Use unique_constraint when it differs from the default join keys,
+        # otherwise the join can cross-multiply rows when player_id is not
+        # unique within (match_id, team_id).
+        on_cols = (
+            self.unique_constraint
+            if self.unique_constraint and sorted(self.unique_constraint) != sorted(default_on_cols)
+            else default_on_cols
         )
         return df.join(
             new_df.select(
