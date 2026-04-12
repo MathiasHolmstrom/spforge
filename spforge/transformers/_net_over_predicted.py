@@ -20,7 +20,7 @@ class NetOverPredictedTransformer(PredictorTransformer):
         self.features_out = (
             [net_over_predicted_col, pred_column] if pred_column else [net_over_predicted_col]
         )
-        self.features_out = features
+        self.features = features
         self.target_name = target_name
         self.estimator = estimator
         self.pred_column = pred_column or "__pred"
@@ -44,12 +44,12 @@ class NetOverPredictedTransformer(PredictorTransformer):
         y,
     ):
         y = y.to_numpy() if not isinstance(y, np.ndarray) else y
-        self.estimator.fit(X.to_pandas(), y)
+        self.estimator.fit(X.select(self.features).to_pandas(), y)
         return self
 
     @nw.narwhalify
     def transform(self, X: IntoFrameT) -> IntoFrameT:
-        predictions = self.estimator.predict(X.to_pandas())
+        predictions = self.estimator.predict(X.select(self.features).to_pandas())
         X = X.with_columns(
             nw.new_series(
                 name=self.pred_column, values=predictions, backend=nw.get_native_namespace(X)
@@ -63,7 +63,7 @@ class NetOverPredictedTransformer(PredictorTransformer):
     def set_output(self, *, transform=None):
         pass
 
-    def get_feature_names_out(self, input_features=None) -> list[str]:
+    def get_feature_names_out(self, _input_features=None) -> list[str]:
         return [self.net_over_predicted_col]
 
     @property
