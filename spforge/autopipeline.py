@@ -298,6 +298,7 @@ class AutoPipeline(BaseEstimator):
         self.context_feature_names = self._compute_context_features()
         # _predictor_transformer_context is set by _compute_context_features()
         self.context_predictor_transformer_feature_names = self._predictor_transformer_context
+        self.keep_granularity_as_features = self._compute_granularity_features()
 
         self.sklearn_pipeline: SkPipeline | None = None
         self._fitted_features: list[str] = []
@@ -378,6 +379,17 @@ class AutoPipeline(BaseEstimator):
                 deduped.append(c)
 
         return deduped
+
+    def _compute_granularity_features(self) -> list[str]:
+        if not hasattr(self.estimator, "granularity_features"):
+            return []
+
+        granularity_features = self.estimator.granularity_features
+        if not granularity_features:
+            return []
+
+        granularity_set = set(self.granularity)
+        return [col for col in granularity_features if col in granularity_set]
 
     def _infer_feature_types(self, df: IntoFrameT) -> tuple[list[str], list[str]]:
         feats = list(self.feature_names)
@@ -538,6 +550,7 @@ class AutoPipeline(BaseEstimator):
                 self.estimator,
                 granularity=[f"{c}" for c in self.granularity],
                 aggregation_weight=self.aggregation_weight,
+                keep_granularity_as_features=self.keep_granularity_as_features,
             )
             if do_groupby
             else self.estimator
@@ -847,9 +860,10 @@ class AutoPipeline(BaseEstimator):
         drop_cols = final_step.kw_args.get("drop_cols", set()) if final_step.kw_args else set()
         features = [f for f in pre_out if f not in drop_cols]
 
-        # Remove granularity columns (dropped by GroupByEstimator)
-        granularity_set = set(self.granularity)
-        features = [f for f in features if f not in granularity_set]
+        # Remove granularity columns not retained for the wrapped estimator.
+        keep_granularity_set = set(self.keep_granularity_as_features)
+        granularity_to_drop = [c for c in self.granularity if c not in keep_granularity_set]
+        features = [f for f in features if f not in granularity_to_drop]
 
         # Remove context features (used by wrapper estimators, not inner model)
         context_set = set(self.context_feature_names)
