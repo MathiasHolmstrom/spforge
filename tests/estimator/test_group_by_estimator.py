@@ -121,3 +121,40 @@ def test_runtime_extra_granularity_splits_batched_scenario_predict_proba(frame):
         dtype=float,
     )
     assert np.allclose(np.asarray(proba, dtype=float), expected)
+
+
+@pytest.mark.parametrize("frame", ["pd", "pl"])
+def test_group_by_estimator__missing_keep_granularity_attr_is_backward_compatible(frame):
+    train_pd = pd.DataFrame(
+        {
+            "gameid": ["g1", "g1", "g1", "g1"],
+            "teamid": ["A", "A", "B", "B"],
+            "feature": [1.0, 1.0, 2.0, 2.0],
+        }
+    )
+    y_train = np.array([1.0, 1.0, 2.0, 2.0])
+
+    estimator = GroupByEstimator(
+        estimator=_IdentityFeatureEstimator(),
+        granularity=["gameid", "teamid"],
+    )
+    del estimator.keep_granularity_as_features
+
+    train = train_pd if frame == "pd" else pl.from_pandas(train_pd)
+    estimator.fit(train, y_train)
+
+    pred_pd = pd.DataFrame(
+        {
+            "gameid": ["g1", "g1", "g1", "g1"],
+            "teamid": ["A", "A", "B", "B"],
+            "feature": [10.0, 100.0, 20.0, 200.0],
+        }
+    )
+    pred = pred_pd if frame == "pd" else pl.from_pandas(pred_pd)
+
+    out = estimator.predict(pred)
+
+    assert np.allclose(
+        np.asarray(out, dtype=float).reshape(-1),
+        np.array([55.0, 55.0, 110.0, 110.0]),
+    )

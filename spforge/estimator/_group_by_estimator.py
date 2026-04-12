@@ -28,7 +28,7 @@ class GroupByEstimator(BaseEstimator):
         return getattr(self, "_is_fitted_", False)
 
     def _cols_to_drop(self, granularity: list[str]) -> list[str]:
-        keep = set(self.keep_granularity_as_features)
+        keep = set(getattr(self, "keep_granularity_as_features", []))
         return [c for c in granularity if c not in keep]
 
     def _effective_granularity(self, X: IntoFrameT | None = None) -> list[str]:
