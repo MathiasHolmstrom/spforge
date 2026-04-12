@@ -15,25 +15,21 @@ class GroupByEstimator(BaseEstimator):
         estimator: Any,
         granularity: list[str] | None = None,
         aggregation_weight: str | None = None,
+        keep_granularity_as_features: list[str] | None = None,
     ):
         self.estimator = estimator
         self.granularity = granularity or []
         self.aggregation_weight = aggregation_weight
+        self.keep_granularity_as_features = keep_granularity_as_features or []
         self._reducer = GroupByReducer(self.granularity, aggregation_weight=aggregation_weight)
         self._est = None
 
     def __sklearn_is_fitted__(self):
         return getattr(self, "_is_fitted_", False)
 
-    def _cols_to_drop(self, granularity: list[str], X_red: IntoFrameT) -> list[str]:
-        """Determine which granularity columns to drop before the estimator.
-
-        Numeric granularity columns are kept as estimator features (e.g.
-        game_minutes can be both a grouping key and a predictor). Non-numeric
-        columns (IDs) are always dropped.
-        """
-        schema = X_red.schema
-        return [c for c in granularity if c in schema and not schema[c].is_numeric()]
+    def _cols_to_drop(self, granularity: list[str]) -> list[str]:
+        keep = set(self.keep_granularity_as_features)
+        return [c for c in granularity if c not in keep]
 
     def _effective_granularity(self, X: IntoFrameT | None = None) -> list[str]:
         keys = list(self.granularity)
@@ -55,7 +51,7 @@ class GroupByEstimator(BaseEstimator):
         X_red = nw.from_native(self._reducer.fit_transform(X))
         y_red, sw_red = self._reducer.reduce_y(X, y, sample_weight=sample_weight)
 
-        drop = self._cols_to_drop(self.granularity, X_red)
+        drop = self._cols_to_drop(self.granularity)
         self._est = clone(self.estimator)
         if sw_red is not None:
             self._est.fit(X_red.drop(drop).to_pandas(), y_red, sample_weight=sw_red)
@@ -80,7 +76,7 @@ class GroupByEstimator(BaseEstimator):
             aggregation_weight=getattr(self, "aggregation_weight", None),
         )
         X_red = nw.from_native(reducer.transform(X))
-        drop = self._cols_to_drop(effective_granularity, X_red)
+        drop = self._cols_to_drop(effective_granularity)
         predicted = self._est.predict(X_red.drop(drop).to_pandas())
         return self._return_predicted(
             X=X,
@@ -99,7 +95,7 @@ class GroupByEstimator(BaseEstimator):
             aggregation_weight=getattr(self, "aggregation_weight", None),
         )
         X_red = nw.from_native(reducer.transform(X))
-        drop = self._cols_to_drop(effective_granularity, X_red)
+        drop = self._cols_to_drop(effective_granularity)
         predicted = self._est.predict_proba(X_red.drop(drop).to_pandas())
         return self._return_predicted(
             X=X,

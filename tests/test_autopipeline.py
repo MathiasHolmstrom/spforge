@@ -62,6 +62,27 @@ class CaptureDtypesEstimator(CaptureEstimator):
         return self
 
 
+class CaptureGranularityEstimator(CaptureEstimator):
+    @property
+    def granularity_features(self) -> list[str]:
+        return ["minutes"]
+
+
+class ImportanceGranularityEstimator(BaseEstimator):
+    @property
+    def granularity_features(self) -> list[str]:
+        return ["minutes"]
+
+    def fit(self, X, y, sample_weight=None):
+        _ = y, sample_weight
+        self.feature_names_in_ = np.asarray(list(X.columns), dtype=object)
+        self.feature_importances_ = np.ones(len(X.columns), dtype=float)
+        return self
+
+    def predict(self, X):
+        return np.zeros(len(X), dtype=float)
+
+
 class FakeLGBMRegressor(BaseEstimator):
     __module__ = "lightgbm.sklearn"
 
@@ -896,6 +917,84 @@ def test_feature_importance_names__granularity_uses_deep_feature_names():
     assert list(names.keys()) == list(inner.feature_names_in_)
     assert "gameid" not in names
     assert "const_pred" in names
+
+
+@pytest.mark.parametrize("frame", ["pd", "pl"])
+def test_granularity_feature_property__retains_declared_granularity_feature(frame):
+    df_pd = pd.DataFrame(
+        {
+            "gameid": ["g1", "g1", "g2", "g2"],
+            "minutes": [10.0, 20.0, 30.0, 40.0],
+            "num1": [1.0, 2.0, 3.0, 4.0],
+            "y": [1.0, 1.0, 2.0, 2.0],
+        }
+    )
+    df = df_pd if frame == "pd" else pl.from_pandas(df_pd)
+
+    estimator = CaptureGranularityEstimator()
+    model = AutoPipeline(
+        estimator=estimator,
+        estimator_features=["num1"],
+        granularity=["gameid", "minutes"],
+        remainder="drop",
+    )
+
+    X = _select(df, ["gameid", "minutes", "num1"])
+    y = _col(df, "y")
+    model.fit(X, y=y)
+
+    inner = _inner_estimator(model)
+    assert inner.fit_columns == ["minutes", "num1"]
+
+
+@pytest.mark.parametrize("frame", ["pd", "pl"])
+def test_granularity_feature_property__granularity_without_property_is_dropped(frame):
+    df_pd = pd.DataFrame(
+        {
+            "gameid": ["g1", "g1", "g2", "g2"],
+            "minutes": [10.0, 20.0, 30.0, 40.0],
+            "num1": [1.0, 2.0, 3.0, 4.0],
+            "y": [1.0, 1.0, 2.0, 2.0],
+        }
+    )
+    df = df_pd if frame == "pd" else pl.from_pandas(df_pd)
+
+    estimator = CaptureEstimator()
+    model = AutoPipeline(
+        estimator=estimator,
+        estimator_features=["num1"],
+        granularity=["gameid", "minutes"],
+        remainder="drop",
+    )
+
+    X = _select(df, ["gameid", "minutes", "num1"])
+    y = _col(df, "y")
+    model.fit(X, y=y)
+
+    inner = _inner_estimator(model)
+    assert inner.fit_columns == ["num1"]
+
+
+def test_feature_importance_names__granularity_feature_property_keeps_name():
+    df = pd.DataFrame(
+        {
+            "gameid": ["g1", "g1", "g2", "g2"],
+            "minutes": [10.0, 20.0, 30.0, 40.0],
+            "num1": [1.0, 2.0, 3.0, 4.0],
+            "y": [1.0, 1.0, 2.0, 2.0],
+        }
+    )
+    y = df["y"]
+
+    model = AutoPipeline(
+        estimator=ImportanceGranularityEstimator(),
+        estimator_features=["num1"],
+        granularity=["gameid", "minutes"],
+        remainder="drop",
+    )
+    model.fit(df[["gameid", "minutes", "num1"]], y)
+
+    assert model.feature_importance_names == {"minutes": 1.0, "num1": 1.0}
 
 
 @pytest.mark.parametrize("frame", ["pd", "pl"])
