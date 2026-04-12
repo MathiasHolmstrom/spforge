@@ -92,6 +92,33 @@ class LagGenerator(FeatureGenerator):
             return df.unique(subset=subset, keep=keep)
         return df.unique(subset=subset, maintain_order=maintain_order, keep=keep)
 
+    def _prepare_join_frame(
+        self,
+        df: IntoFrameT,
+        concat_df: IntoFrameT,
+        join_cols: list[str],
+        feature_cols: list[str],
+    ) -> IntoFrameT:
+        join_frame = concat_df.select([*join_cols, *feature_cols])
+        for column in join_cols:
+            if join_frame.schema[column] != df.schema[column]:
+                join_frame = join_frame.with_columns(join_frame[column].cast(df.schema[column]))
+
+        # Collapse repeated broadcast rows before the join. Deduping after the join
+        # drops valid input rows when join_cols are coarser than unique_constraint.
+        join_frame = self._unique_compatible(
+            join_frame,
+            subset=[*join_cols, *feature_cols],
+            maintain_order=True,
+        )
+        join_frame = self._unique_compatible(
+            join_frame,
+            subset=join_cols,
+            maintain_order=True,
+            keep="last",
+        )
+        return self._align_backend(df, join_frame)
+
     @property
     def predictor_features_out(self) -> list[str]:
         if self._are_estimator_features:
@@ -289,19 +316,15 @@ class LagGenerator(FeatureGenerator):
         join_cols = (
             self.group_to_granularity if self.group_to_granularity else self.unique_constraint
         )
-        for column in join_cols:
-            if concat_df.schema[column] != df.schema[column]:
-                concat_df = concat_df.with_columns(concat_df[column].cast(df.schema[column]))
+        join_frame = self._prepare_join_frame(
+            df=df,
+            concat_df=concat_df,
+            join_cols=join_cols,
+            feature_cols=features_out,
+        )
 
         transformed_df = (
-            df.select(ori_cols)
-            .join(
-                concat_df.select([*join_cols, *features_out]),
-                on=join_cols,
-                how="left",
-            )
-            .unique(self.unique_constraint)
-            .sort(sort_cols)
+            df.select(ori_cols).join(join_frame, on=join_cols, how="left").sort(sort_cols)
         )
         return transformed_df.select(list(set(ori_cols + features_out)))
 
