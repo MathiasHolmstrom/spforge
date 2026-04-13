@@ -275,6 +275,52 @@ def test_filter_columns_not_passed_to_estimator(frame):
     assert "keep" not in est.fit_columns
 
 
+@pytest.mark.parametrize("frame", ["pd", "pl"])
+def test_filter_column_is_kept_when_also_an_estimator_feature(frame):
+    df_pd = pd.DataFrame({"x": [1.0, 2.0, 3.0, 4.0], "y": [1.0, 2.0, 3.0, 4.0]})
+    df = df_pd if frame == "pd" else pl.from_pandas(df_pd)
+
+    model = AutoPipeline(
+        estimator=CaptureEstimator(),
+        estimator_features=["x"],
+        filters=[Filter(column_name="x", value=1.5, operator=Operator.GREATER_THAN)],
+    )
+
+    X = _select(df, ["x"])
+    y = _col(df, "y")
+    model.fit(X, y=y)
+
+    est = _inner_estimator(model)
+    assert "x" in model.required_features
+    assert est.fit_columns == ["x"]
+    assert est.fit_shape == (3, 1)
+
+
+@pytest.mark.parametrize("frame", ["pd", "pl"])
+def test_predict_does_not_require_filter_only_columns(frame):
+    df_pd = pd.DataFrame(
+        {"x": [1.0, 2.0, 3.0, 4.0], "keep": [1, 0, 1, 0], "y": [1.0, 2.0, 3.0, 4.0]}
+    )
+    df = df_pd if frame == "pd" else pl.from_pandas(df_pd)
+
+    estimator = CaptureEstimator()
+    model = AutoPipeline(
+        estimator=estimator,
+        estimator_features=["x"],
+        filters=[Filter(column_name="keep", value=1, operator=Operator.EQUALS)],
+    )
+
+    X_fit = _select(df, ["x", "keep"])
+    y = _col(df, "y")
+    model.fit(X_fit, y=y)
+
+    X_pred = _select(df, ["x"])
+    preds = model.predict(X_pred)
+
+    assert preds.shape == (_height(df),)
+    assert estimator.predict_columns == ["x"]
+
+
 def test_predict_proba_raises_if_not_supported(df_reg):
     model = AutoPipeline(
         estimator=LinearRegression(),
