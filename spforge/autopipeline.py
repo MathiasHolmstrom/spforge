@@ -301,7 +301,8 @@ class AutoPipeline(BaseEstimator):
         self.keep_granularity_as_features = self._compute_granularity_features()
 
         self.sklearn_pipeline: SkPipeline | None = None
-        self._fitted_features: list[str] = []
+        self._fit_features: list[str] = []
+        self._predict_features: list[str] = []
         self._target_name: str | None = None
         self._resolved_categorical_handling: CategoricalHandling | None = None
         # Columns that should pass through all pipeline steps at inference time even though
@@ -602,9 +603,10 @@ class AutoPipeline(BaseEstimator):
 
             prev_transformer_feats_out.extend(feats_out)
 
-        # Use FunctionTransformer with global function for serializability
-        # Exclude context features from filter columns to drop (they may be needed by estimator)
+        # Use FunctionTransformer with global function for serializability.
+        # Filter columns are only metadata columns when they are not also estimator inputs.
         drop_filter_cols = set(self._filter_feature_names) - set(self.context_feature_names)
+        drop_filter_cols -= set(self.estimator_features)
         drop_cols = drop_ctx_set | drop_filter_cols
         final = FunctionTransformer(
             _drop_columns_transformer, validate=False, kw_args={"drop_cols": drop_cols}
@@ -630,15 +632,8 @@ class AutoPipeline(BaseEstimator):
 
         return df
 
-    @nw.narwhalify
-    def fit(self, X: IntoFrameT, y: Any, sample_weight: np.ndarray | None = None):
-        if self.sample_weight_column and sample_weight is not None:
-            raise ValueError(
-                "Provide either sample_weight_column in AutoPipeline or sample_weight in fit(), not both."
-            )
-
-        self._target_name = getattr(y, "name", "target")
-        self._fitted_features = list(
+    def _compute_fit_feature_names(self) -> list[str]:
+        return list(
             set(
                 self.feature_names
                 + self.context_feature_names
@@ -647,9 +642,31 @@ class AutoPipeline(BaseEstimator):
                 + self.granularity
             )
         )
+
+    def _compute_predict_feature_names(self) -> list[str]:
+        return list(
+            set(
+                self.feature_names
+                + self.context_feature_names
+                + self.context_predictor_transformer_feature_names
+                + self.granularity
+            )
+        )
+
+    @nw.narwhalify
+    def fit(self, X: IntoFrameT, y: Any, sample_weight: np.ndarray | None = None):
+        if self.sample_weight_column and sample_weight is not None:
+            raise ValueError(
+                "Provide either sample_weight_column in AutoPipeline or sample_weight in fit(), not both."
+            )
+
+        self._target_name = getattr(y, "name", "target")
+        self._fit_features = self._compute_fit_feature_names()
+        self._predict_features = self._compute_predict_feature_names()
         if self.sample_weight_column:
-            self._fitted_features = [
-                c for c in self._fitted_features if c != self.sample_weight_column
+            self._fit_features = [c for c in self._fit_features if c != self.sample_weight_column]
+            self._predict_features = [
+                c for c in self._predict_features if c != self.sample_weight_column
             ]
 
         sample_weight_values: np.ndarray | None = None
@@ -698,7 +715,7 @@ class AutoPipeline(BaseEstimator):
         if self.sample_weight_column and self.sample_weight_column in df.columns:
             df = df.drop([self.sample_weight_column])
 
-        missing = [c for c in self._fitted_features if c not in df.columns]
+        missing = [c for c in self._fit_features if c not in df.columns]
         if missing:
             raise ValueError(f"Missing required feature columns: {missing}")
 
@@ -710,7 +727,7 @@ class AutoPipeline(BaseEstimator):
 
         self.sklearn_pipeline = self._build_sklearn_pipeline(df)
 
-        X_fit = df.select(self._fitted_features)
+        X_fit = df.select(self._fit_features)
         y_fit = df[self._target_name].to_numpy()
 
         if sample_weight_values is not None:
@@ -734,14 +751,14 @@ class AutoPipeline(BaseEstimator):
         extra_present = [c for c in extra_cols if c in X.columns]
 
         if not extra_present:
-            return self.sklearn_pipeline.predict(X[self._fitted_features])
+            return self.sklearn_pipeline.predict(X[self._predict_features])
 
         # Only use the manual step-through when there are multiple distinct values for
         # the extra columns (i.e. truly batched inference). For single-value columns
         # (per-scenario runs) the normal path is identical and avoids subtle differences
         # in intermediate step outputs when bypassing sklearn's Pipeline.predict.
         if all(X[c].n_unique() <= 1 for c in extra_present):
-            return self.sklearn_pipeline.predict(X[self._fitted_features])
+            return self.sklearn_pipeline.predict(X[self._predict_features])
 
         return self._predict_with_extra_passthrough(X, extra_present, method_name="predict")
 
@@ -756,11 +773,11 @@ class AutoPipeline(BaseEstimator):
         extra_present = [c for c in extra_cols if c in X.columns]
 
         if not extra_present:
-            X_pred = X[self._fitted_features]
+            X_pred = X[self._predict_features]
             return self.sklearn_pipeline.predict_proba(X_pred)
 
         if all(X[c].n_unique() <= 1 for c in extra_present):
-            X_pred = X[self._fitted_features]
+            X_pred = X[self._predict_features]
             return self.sklearn_pipeline.predict_proba(X_pred)
 
         return self._predict_with_extra_passthrough(X, extra_present, method_name="predict_proba")
@@ -779,7 +796,7 @@ class AutoPipeline(BaseEstimator):
         # ColumnTransformer that only selects columns by integer indices set at fit time.
         X_pd = X.to_pandas()
         extra_data = {c: X_pd[c].to_numpy().copy() for c in extra_present}
-        X_step: pd.DataFrame = X_pd[[c for c in self._fitted_features if c in X_pd.columns]]
+        X_step: pd.DataFrame = X_pd[[c for c in self._predict_features if c in X_pd.columns]]
 
         _predict_extra_context.data = extra_data
         try:
@@ -808,13 +825,13 @@ class AutoPipeline(BaseEstimator):
 
     @property
     def required_features(self) -> list[str]:
-        """All features required by this pipeline for fit/predict.
+        """All features required to train this pipeline.
 
         This includes:
         - estimator_features: features for the final estimator
         - Features from each predictor_transformer
         - Context features auto-detected from transformers and estimator
-        - Granularity and filter columns
+        - Granularity, filter, and sample-weight columns used during fit
 
         Use this property when passing features to cross-validator:
             cross_validator = MatchKFoldCrossValidator(
@@ -869,8 +886,8 @@ class AutoPipeline(BaseEstimator):
         context_set = set(self.context_feature_names)
         features = [f for f in features if f not in context_set]
 
-        # Remove filter columns (used only for fit-time filtering)
-        filter_set = set(self._filter_feature_names)
+        # Remove filter columns only when they are not estimator inputs.
+        filter_set = set(self._filter_feature_names) - set(self.estimator_features)
         features = [f for f in features if f not in filter_set]
 
         return features
