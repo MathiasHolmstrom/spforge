@@ -1355,6 +1355,8 @@ class PlayerRatingGenerator(RatingGenerator):
         )
 
         sort_cols = [cn.start_date] + match_key_cols
+        if cn.update_match_id != cn.match_id:
+            sort_cols = [cn.update_match_id] + sort_cols
         match_df = match_df.sort(sort_cols)
 
         match_df = self._add_day_number(match_df, cn.start_date, "__day_number")
