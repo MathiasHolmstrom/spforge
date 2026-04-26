@@ -56,6 +56,7 @@ class RatingGenerator(FeatureGenerator):
         min_rating_change_multiplier_ratio: float,
         league_rating_change_update_threshold: float,
         league_rating_adjustor_multiplier: float,
+        expected_performance_adjuster: Any | None = None,
         output_suffix: str | None = None,
         **kwargs: Any,
     ):
@@ -82,6 +83,7 @@ class RatingGenerator(FeatureGenerator):
         super().__init__(features_out=_features_out)
 
         self.performance_predictor = performance_predictor
+        self.expected_performance_adjuster = expected_performance_adjuster
         self.performance_weights = performance_weights
 
         self.league_rating_adjustor_multiplier = league_rating_adjustor_multiplier
@@ -128,6 +130,22 @@ class RatingGenerator(FeatureGenerator):
             LeagueIdentifer2(column_names=self.column_names)
             if getattr(self.column_names, "league", None)
             else None
+        )
+
+    def _adjust_expected_performance(
+        self,
+        base_prediction: float,
+        context: dict[str, Any] | None = None,
+        side: str | None = None,
+    ) -> float:
+        if self.expected_performance_adjuster is None:
+            return float(base_prediction)
+        return float(
+            self.expected_performance_adjuster.adjust(
+                base_prediction=float(base_prediction),
+                context=context,
+                side=side,
+            )
         )
 
     def _suffix(self, col: str) -> str:

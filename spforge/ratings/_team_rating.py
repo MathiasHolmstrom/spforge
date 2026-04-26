@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import inspect
 import math
-from typing import Literal
+from typing import Any, Literal
 
 import narwhals.stable.v2 as nw
 import polars as pl
@@ -54,6 +54,7 @@ class TeamRatingGenerator(RatingGenerator):
         start_league_ratings: dict[str, float] | None = None,
         start_league_quantile: float = 0.2,
         start_min_count_for_percentiles: int = 50,
+        expected_performance_adjuster: Any | None = None,
         **kwargs,
     ):
         # Handle GameColumnNames vs ColumnNames
@@ -91,6 +92,7 @@ class TeamRatingGenerator(RatingGenerator):
             min_rating_change_multiplier_ratio=min_rating_change_multiplier_ratio,
             league_rating_change_update_threshold=league_rating_change_update_threshold,
             league_rating_adjustor_multiplier=league_rating_adjustor_multiplier,
+            expected_performance_adjuster=expected_performance_adjuster,
         )
 
         self.TEAM_OFF_RATING_PROJ_COL = self._suffix(
@@ -212,6 +214,12 @@ class TeamRatingGenerator(RatingGenerator):
             state=state, day_number=day_number, participation_weight=1.0
         )
 
+    def _get_other_values(self, source: dict[str, Any]) -> dict[str, Any] | None:
+        cols = self.column_names.other_values if self.column_names else None
+        if not cols:
+            return None
+        return {col: source[col] for col in cols}
+
     def _convert_game_to_game_team(
         self, df: pl.DataFrame, game_column_names: GameColumnNames
     ) -> pl.DataFrame:
@@ -282,6 +290,11 @@ class TeamRatingGenerator(RatingGenerator):
             base_cols.append(self.performance_column)
         if self.column_names.league:
             base_cols.append(self.column_names.league)
+        if cn.other_values:
+            for col in cn.other_values:
+                if col not in df.columns:
+                    raise ValueError(f"other_values column '{col}' not found in DataFrame")
+                base_cols.append(col)
 
         team_rows = df.select([c for c in base_cols if c in df.columns]).unique(
             [cn.match_id, cn.team_id]
@@ -354,6 +367,9 @@ class TeamRatingGenerator(RatingGenerator):
             pred_def = self._performance_predictor.predict_performance(
                 rating_value=s_def.rating_value, opponent_team_rating_value=o_off.rating_value
             )
+            context = self._get_other_values(r)
+            pred_off = self._adjust_expected_performance(pred_off, context=context, side="offense")
+            pred_def = self._adjust_expected_performance(pred_def, context=context, side="defense")
             if not self.use_off_def_split:
                 pred_def = pred_off
 
@@ -536,6 +552,9 @@ class TeamRatingGenerator(RatingGenerator):
             pred_def = self._performance_predictor.predict_performance(
                 rating_value=s_def.rating_value, opponent_team_rating_value=o_off.rating_value
             )
+            context = self._get_other_values(r)
+            pred_off = self._adjust_expected_performance(pred_off, context=context, side="offense")
+            pred_def = self._adjust_expected_performance(pred_def, context=context, side="defense")
             if not self.use_off_def_split:
                 pred_def = pred_off
 

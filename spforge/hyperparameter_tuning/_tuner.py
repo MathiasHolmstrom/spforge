@@ -76,6 +76,25 @@ class OptunaResult:
     study: optuna.Study
 
 
+def _set_nested_param(obj: Any, param_name: str, param_value: Any) -> None:
+    if "__" not in param_name:
+        setattr(obj, param_name, param_value)
+        return
+
+    root_name, nested_name = param_name.split("__", 1)
+    if not hasattr(obj, root_name):
+        raise ValueError(f"Cannot set nested parameter '{param_name}': '{root_name}' is missing")
+
+    target = getattr(obj, root_name)
+    if target is None:
+        raise ValueError(f"Cannot set nested parameter '{param_name}': '{root_name}' is None")
+
+    if hasattr(target, "set_params"):
+        target.set_params(**{nested_name: param_value})
+    else:
+        _set_nested_param(target, nested_name, param_value)
+
+
 class RatingHyperparameterTuner:
     """
     Main tuning orchestrator for rating generator hyperparameters.
@@ -211,12 +230,12 @@ class RatingHyperparameterTuner:
             copied_gen = copy.deepcopy(self.rating_generator)
 
             for param_name, param_value in self.fixed_params.items():
-                setattr(copied_gen, param_name, param_value)
+                _set_nested_param(copied_gen, param_name, param_value)
 
             trial_params = self._suggest_params(trial, search_space)
 
             for param_name, param_value in trial_params.items():
-                setattr(copied_gen, param_name, param_value)
+                _set_nested_param(copied_gen, param_name, param_value)
 
             df_with_features = copied_gen.fit_transform(df)
 

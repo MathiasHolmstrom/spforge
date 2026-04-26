@@ -130,6 +130,7 @@ class PlayerRatingGenerator(RatingGenerator):
         defense_performance_weights: list[ColumnWeight] | None = None,
         defense_performance_manager: PerformanceManager | None = None,
         defense_lower_is_better: bool = False,
+        expected_performance_adjuster: Any | None = None,
         extra_granularity: list[str] | None = None,
         **kwargs: Any,
     ):
@@ -154,6 +155,7 @@ class PlayerRatingGenerator(RatingGenerator):
             non_predictor_features_out=non_predictor_features_out,  # unsuffixed (enums)
             league_rating_adjustor_multiplier=league_rating_adjustor_multiplier,
             league_rating_change_update_threshold=league_rating_change_update_threshold,
+            expected_performance_adjuster=expected_performance_adjuster,
             **kwargs,
         )
 
@@ -1090,14 +1092,20 @@ class PlayerRatingGenerator(RatingGenerator):
         player_rating_value: float,
         opponent_team: _PreMatchTeamView,
         team: _PreMatchTeamView,
+        side: str | None = None,
     ) -> float:
-        return self._performance_predictor.predict_performance_value(
+        base_prediction = self._performance_predictor.predict_performance_value(
             player_rating_value=player_rating_value,
             opponent_team_rating_value=opponent_team.rating_value,
             team_rating_value=team.rating_value,
             match_performance=player.match_performance,
             opponent_team_rating=opponent_team,
             team_rating=team,
+        )
+        return self._adjust_expected_performance(
+            base_prediction=base_prediction,
+            context=player.other,
+            side=side,
         )
 
     def _add_rating_features(self, df: pl.DataFrame) -> pl.DataFrame:
@@ -1324,6 +1332,12 @@ class PlayerRatingGenerator(RatingGenerator):
         if self.defense_performance_column and self.defense_performance_column in df.columns:
             player_stat_cols.append(self.defense_performance_column)
 
+        if cn.other_values:
+            for col in cn.other_values:
+                if col not in df.columns:
+                    raise ValueError(f"other_values column '{col}' not found in DataFrame")
+                player_stat_cols.append(col)
+
         df = df.with_columns(pl.struct(player_stat_cols).alias(PLAYER_STATS))
 
         group_cols = [cn.match_id, cn.team_id, cn.start_date]
@@ -1368,6 +1382,12 @@ class PlayerRatingGenerator(RatingGenerator):
         if not column_name:
             return None
         return self._normalize_players_playing_time(source.get(column_name))
+
+    def _get_other_values(self, source: Mapping[str, Any]) -> dict[str, Any] | None:
+        cols = self.column_names.other_values if self.column_names else None
+        if not cols:
+            return None
+        return {col: source[col] for col in cols}
 
     @staticmethod
     def _normalize_players_playing_time(raw_value: Any) -> dict[str, float] | None:
@@ -1479,6 +1499,7 @@ class PlayerRatingGenerator(RatingGenerator):
             opponent_playing_time = self._get_players_playing_time(
                 team_player, cn.opponent_players_playing_time
             )
+            other = self._get_other_values(team_player)
 
             mp = _MatchPerformanceView(
                 performance_value=perf_val,
@@ -1501,6 +1522,7 @@ class PlayerRatingGenerator(RatingGenerator):
                     games_played=off_state.games_played,
                     league=player_league,
                     position=position,
+                    other=other,
                 )
                 pre_match_player_ratings.append(pre)
                 player_off_rating_values.append(float(off_state.rating_value))
@@ -1513,6 +1535,7 @@ class PlayerRatingGenerator(RatingGenerator):
                     games_played=def_state.games_played,
                     league=player_league,
                     position=position,
+                    other=other,
                 )
                 pre_match_def_player_ratings.append(pre_def)
             else:
@@ -1523,6 +1546,7 @@ class PlayerRatingGenerator(RatingGenerator):
                         performance=mp,
                         league=player_league,
                         position=position,
+                        others=other,
                     )
                 )
 
@@ -1714,12 +1738,19 @@ class PlayerRatingGenerator(RatingGenerator):
             league,
             position,
             team_pre: list[_PreMatchPlayerView],
+            other: dict[str, Any] | None,
         ) -> None:
             if pid in local_off and pid in local_def:
                 return
             start_val = self.start_rating_generator.generate_rating_value(
                 day_number=day_number,
-                match_player=MatchPlayer(id=pid, performance=mp, league=league, position=position),
+                match_player=MatchPlayer(
+                    id=pid,
+                    performance=mp,
+                    league=league,
+                    position=position,
+                    others=other,
+                ),
                 team_pre_match_player_ratings=team_pre,
             )
             local_off[pid] = PlayerRating(id=pid, rating_value=start_val)
@@ -1734,6 +1765,7 @@ class PlayerRatingGenerator(RatingGenerator):
 
             def build_local_team(
                 stats_col: str,
+                match_day_number: int,
             ) -> tuple[
                 list[_PreMatchPlayerView],
                 list[_PreMatchPlayerView],
@@ -1805,6 +1837,7 @@ class PlayerRatingGenerator(RatingGenerator):
                     opponent_playing_time = self._get_players_playing_time(
                         tp, cn.opponent_players_playing_time
                     )
+                    other = self._get_other_values(tp)
 
                     mp = _MatchPerformanceView(
                         performance_value=get_perf_value(tp),
@@ -1817,7 +1850,7 @@ class PlayerRatingGenerator(RatingGenerator):
                         opponent_players_playing_time=opponent_playing_time,
                     )
 
-                    ensure_new_player(pid, day_number, mp, league, position, pre_list)  # noqa: B023
+                    ensure_new_player(pid, match_day_number, mp, league, position, pre_list, other)
 
                     pre_list.append(
                         _PreMatchPlayerView(
@@ -1827,6 +1860,7 @@ class PlayerRatingGenerator(RatingGenerator):
                             games_played=float(local_off[pid].games_played),
                             league=league,
                             position=position,
+                            other=other,
                         )
                     )
                     # Also build DEF player ratings for opponent weighting
@@ -1838,6 +1872,7 @@ class PlayerRatingGenerator(RatingGenerator):
                             games_played=float(local_def[pid].games_played),
                             league=league,
                             position=position,
+                            other=other,
                         )
                     )
                     off_vals.append(float(local_off[pid].rating_value))
@@ -1850,10 +1885,12 @@ class PlayerRatingGenerator(RatingGenerator):
                 return pre_list, def_pre_list, player_ids, off_vals, proj_w, team_off_perf
 
             t1_pre, t1_def_pre, t1_ids, t1_off_vals, t1_proj_w, t1_off_perf = build_local_team(
-                PLAYER_STATS
+                PLAYER_STATS,
+                day_number,
             )
             t2_pre, t2_def_pre, t2_ids, t2_off_vals, t2_proj_w, t2_off_perf = build_local_team(
-                f"{PLAYER_STATS}_opponent"
+                f"{PLAYER_STATS}_opponent",
+                day_number,
             )
 
             def team_off_def_rating(ids: list[str], w: list[float]) -> tuple[float, float]:
