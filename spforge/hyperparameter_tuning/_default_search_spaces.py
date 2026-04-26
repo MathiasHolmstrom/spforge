@@ -189,7 +189,13 @@ def get_full_player_rating_search_space() -> dict[str, ParamSpec]:
         {
             "performance_predictor": ParamSpec(
                 param_type="categorical",
-                choices=["difference", "mean", "ignore_opponent", "linear_difference"],
+                choices=[
+                    "difference",
+                    "mean",
+                    "ignore_opponent",
+                    "linear_difference",
+                    "learned_linear",
+                ],
             ),
             "start_team_rating_subtract": ParamSpec(
                 param_type="float",

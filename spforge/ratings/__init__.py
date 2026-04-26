@@ -9,11 +9,15 @@ from .enums import (
     RatingKnownFeatures as RatingKnownFeatures,
     RatingUnknownFeatures as RatingUnknownFeatures,
 )
-from .expected_performance_adjuster import (
-    ContextualExpectedPerformanceAdjuster as ContextualExpectedPerformanceAdjuster,
-)
 from .league_identifier import LeagueIdentifier as LeagueIdentifier
 from .league_start_rating_optimizer import (
     LeagueStartRatingOptimizationResult as LeagueStartRatingOptimizationResult,
     LeagueStartRatingOptimizer as LeagueStartRatingOptimizer,
+)
+from .player_performance_predictor import (
+    LearnedLinearPerformancePredictor as LearnedLinearPerformancePredictor,
+)
+from .predicted_performance_optimizer import (
+    PredictedPerformanceOptimizationResult as PredictedPerformanceOptimizationResult,
+    PredictedPerformanceOptimizer as PredictedPerformanceOptimizer,
 )

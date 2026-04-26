@@ -15,6 +15,7 @@ from spforge.feature_generator._utils import _to_polars_eager, to_polars
 from spforge.performance_transformers._performance_manager import ColumnWeight, PerformanceManager
 from spforge.ratings._base import RatingGenerator, RatingState
 from spforge.ratings.enums import RatingKnownFeatures, RatingUnknownFeatures
+from spforge.ratings.player_performance_predictor import LearnedLinearPerformancePredictor
 from spforge.ratings.team_performance_predictor import (
     TeamPerformancePredictor,
     TeamRatingDifferencePerformancePredictor,
@@ -34,7 +35,8 @@ class TeamRatingGenerator(RatingGenerator):
         performance_weights: list[ColumnWeight | dict[str, float]] | None = None,
         performance_manager: PerformanceManager | None = None,
         auto_scale_performance: bool = False,
-        performance_predictor: Literal["difference", "mean", "ignore_opponent"] = "difference",
+        performance_predictor: Literal["difference", "mean", "ignore_opponent", "learned_linear"]
+        | Any = "difference",
         use_off_def_split: bool = True,
         rating_change_multiplier_offense: float = 50,
         rating_change_multiplier_defense: float = 50,
@@ -54,7 +56,7 @@ class TeamRatingGenerator(RatingGenerator):
         start_league_ratings: dict[str, float] | None = None,
         start_league_quantile: float = 0.2,
         start_min_count_for_percentiles: int = 50,
-        expected_performance_adjuster: Any | None = None,
+        predictor_feature_columns: list[str] | None = None,
         **kwargs,
     ):
         # Handle GameColumnNames vs ColumnNames
@@ -92,7 +94,7 @@ class TeamRatingGenerator(RatingGenerator):
             min_rating_change_multiplier_ratio=min_rating_change_multiplier_ratio,
             league_rating_change_update_threshold=league_rating_change_update_threshold,
             league_rating_adjustor_multiplier=league_rating_adjustor_multiplier,
-            expected_performance_adjuster=expected_performance_adjuster,
+            predictor_feature_columns=predictor_feature_columns,
         )
 
         self.TEAM_OFF_RATING_PROJ_COL = self._suffix(
@@ -131,20 +133,29 @@ class TeamRatingGenerator(RatingGenerator):
 
         self._team_off_ratings: dict[str, RatingState] = {}
         self._team_def_ratings: dict[str, RatingState] = {}
+        self.performance_predictor = performance_predictor
+        self.use_off_def_split = bool(use_off_def_split)
+        if not isinstance(performance_predictor, str):
+            self._performance_predictor = performance_predictor
+            return
         if performance_predictor == "mean":
             _performance_predictor_class = TeamRatingMeanPerformancePredictor
         elif performance_predictor == "difference":
             _performance_predictor_class = TeamRatingDifferencePerformancePredictor
         elif performance_predictor == "ignore_opponent":
             _performance_predictor_class = TeamRatingNonOpponentPerformancePredictor
+        elif performance_predictor == "learned_linear":
+            _performance_predictor_class = LearnedLinearPerformancePredictor
         else:
             raise ValueError(f"performance_predictor {performance_predictor} is not supported")
 
-        self.performance_predictor = performance_predictor
-        self.use_off_def_split = bool(use_off_def_split)
         sig = inspect.signature(_performance_predictor_class.__init__)
         init_params = [name for name, _param in sig.parameters.items() if name != "self"]
         performance_predictor_params = {k: v for k, v in kwargs.items() if k in init_params}
+        if _performance_predictor_class is LearnedLinearPerformancePredictor:
+            performance_predictor_params.setdefault(
+                "predictor_feature_columns", self.predictor_feature_columns
+            )
         self._performance_predictor: TeamPerformancePredictor = _performance_predictor_class(
             **performance_predictor_params
         )
@@ -213,12 +224,6 @@ class TeamRatingGenerator(RatingGenerator):
         return self._post_match_confidence_sum(
             state=state, day_number=day_number, participation_weight=1.0
         )
-
-    def _get_other_values(self, source: dict[str, Any]) -> dict[str, Any] | None:
-        cols = self.column_names.other_values if self.column_names else None
-        if not cols:
-            return None
-        return {col: source[col] for col in cols}
 
     def _convert_game_to_game_team(
         self, df: pl.DataFrame, game_column_names: GameColumnNames
@@ -290,10 +295,12 @@ class TeamRatingGenerator(RatingGenerator):
             base_cols.append(self.performance_column)
         if self.column_names.league:
             base_cols.append(self.column_names.league)
-        if cn.other_values:
-            for col in cn.other_values:
+        if self.predictor_feature_columns:
+            for col in self.predictor_feature_columns:
                 if col not in df.columns:
-                    raise ValueError(f"other_values column '{col}' not found in DataFrame")
+                    raise ValueError(
+                        f"predictor_feature_columns column '{col}' not found in DataFrame"
+                    )
                 base_cols.append(col)
 
         team_rows = df.select([c for c in base_cols if c in df.columns]).unique(
@@ -361,15 +368,19 @@ class TeamRatingGenerator(RatingGenerator):
 
             off_perf_raw = r.get(self.performance_column)
 
-            pred_off = self._performance_predictor.predict_performance(
-                rating_value=s_off.rating_value, opponent_team_rating_value=o_def.rating_value
+            context = self._get_predictor_context(r)
+            pred_off, off_features = self._predict_team_performance(
+                rating_value=s_off.rating_value,
+                opponent_team_rating_value=o_def.rating_value,
+                context=context,
+                side="offense",
             )
-            pred_def = self._performance_predictor.predict_performance(
-                rating_value=s_def.rating_value, opponent_team_rating_value=o_off.rating_value
+            pred_def, def_features = self._predict_team_performance(
+                rating_value=s_def.rating_value,
+                opponent_team_rating_value=o_off.rating_value,
+                context=context,
+                side="defense",
             )
-            context = self._get_other_values(r)
-            pred_off = self._adjust_expected_performance(pred_off, context=context, side="offense")
-            pred_def = self._adjust_expected_performance(pred_def, context=context, side="defense")
             if not self.use_off_def_split:
                 pred_def = pred_off
 
@@ -387,6 +398,20 @@ class TeamRatingGenerator(RatingGenerator):
 
                 off_change = (off_perf - pred_off) * mult_off
                 def_change = (def_perf - pred_def) * mult_def
+                self._record_prediction_sample(
+                    side="offense",
+                    features=off_features,
+                    prediction=float(pred_off),
+                    target=off_perf,
+                    weight=1.0,
+                )
+                self._record_prediction_sample(
+                    side="defense",
+                    features=def_features,
+                    prediction=float(pred_def),
+                    target=def_perf,
+                    weight=1.0,
+                )
 
                 if math.isnan(off_change) or math.isnan(def_change):
                     raise ValueError(
@@ -417,6 +442,30 @@ class TeamRatingGenerator(RatingGenerator):
             self._apply_team_updates(pending_updates)
 
         return pl.DataFrame(rows, strict=False)
+
+    def _predict_team_performance(
+        self,
+        *,
+        rating_value: float,
+        opponent_team_rating_value: float,
+        context: dict[str, float] | None,
+        side: str,
+    ) -> tuple[float, dict[str, float] | None]:
+        if isinstance(self._performance_predictor, LearnedLinearPerformancePredictor):
+            prediction, features = self._performance_predictor.predict_with_features(
+                entity_rating_value=rating_value,
+                opponent_team_rating_value=opponent_team_rating_value,
+                team_rating_value=rating_value,
+                predictor_context=context,
+                side=side,
+            )
+            return float(prediction), features
+
+        prediction = self._performance_predictor.predict_performance(
+            rating_value=rating_value,
+            opponent_team_rating_value=opponent_team_rating_value,
+        )
+        return float(prediction), None
 
     def _apply_team_updates(self, updates: list[tuple[str, str, float, int]]) -> None:
         for kind, team_id, change, day_number in updates:
@@ -546,15 +595,19 @@ class TeamRatingGenerator(RatingGenerator):
             opp_off_pre = float(o_off.rating_value)
             opp_def_pre = float(o_def.rating_value)
 
-            pred_off = self._performance_predictor.predict_performance(
-                rating_value=s_off.rating_value, opponent_team_rating_value=o_off.rating_value
+            context = self._get_predictor_context(r)
+            pred_off, _off_features = self._predict_team_performance(
+                rating_value=s_off.rating_value,
+                opponent_team_rating_value=o_off.rating_value,
+                context=context,
+                side="offense",
             )
-            pred_def = self._performance_predictor.predict_performance(
-                rating_value=s_def.rating_value, opponent_team_rating_value=o_off.rating_value
+            pred_def, _def_features = self._predict_team_performance(
+                rating_value=s_def.rating_value,
+                opponent_team_rating_value=o_off.rating_value,
+                context=context,
+                side="defense",
             )
-            context = self._get_other_values(r)
-            pred_off = self._adjust_expected_performance(pred_off, context=context, side="offense")
-            pred_def = self._adjust_expected_performance(pred_def, context=context, side="defense")
             if not self.use_off_def_split:
                 pred_def = pred_off
 

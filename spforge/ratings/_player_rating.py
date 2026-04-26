@@ -23,6 +23,7 @@ from spforge.data_structures import (
 from spforge.feature_generator._utils import to_polars
 from spforge.performance_transformers._performance_manager import ColumnWeight, PerformanceManager
 from spforge.ratings._base import RatingGenerator, RatingKnownFeatures, RatingUnknownFeatures
+from spforge.ratings.player_performance_predictor import LearnedLinearPerformancePredictor
 from spforge.ratings.start_rating_generator import StartRatingGenerator
 from spforge.ratings.utils import (
     add_opp_team_rating,
@@ -62,7 +63,7 @@ class _PreMatchPlayerView:
     league: str | None
     position: str | None
     match_performance: _MatchPerformanceView
-    other: dict[str, Any] | None = None
+    predictor_context: dict[str, float] | None = None
 
 
 @dataclass(slots=True)
@@ -93,8 +94,9 @@ class PlayerRatingGenerator(RatingGenerator):
         performance_manager: PerformanceManager | None = None,
         auto_scale_performance: bool = False,
         performance_predictor: Literal[
-            "difference", "mean", "ignore_opponent", "linear_difference"
-        ] = "difference",
+            "difference", "mean", "ignore_opponent", "linear_difference", "learned_linear"
+        ]
+        | Any = "difference",
         use_off_def_split: bool = True,
         rating_change_multiplier_offense: float = 50,
         rating_change_multiplier_defense: float = 50,
@@ -130,7 +132,7 @@ class PlayerRatingGenerator(RatingGenerator):
         defense_performance_weights: list[ColumnWeight] | None = None,
         defense_performance_manager: PerformanceManager | None = None,
         defense_lower_is_better: bool = False,
-        expected_performance_adjuster: Any | None = None,
+        predictor_feature_columns: list[str] | None = None,
         extra_granularity: list[str] | None = None,
         **kwargs: Any,
     ):
@@ -155,7 +157,7 @@ class PlayerRatingGenerator(RatingGenerator):
             non_predictor_features_out=non_predictor_features_out,  # unsuffixed (enums)
             league_rating_adjustor_multiplier=league_rating_adjustor_multiplier,
             league_rating_change_update_threshold=league_rating_change_update_threshold,
-            expected_performance_adjuster=expected_performance_adjuster,
+            predictor_feature_columns=predictor_feature_columns,
             **kwargs,
         )
 
@@ -819,18 +821,20 @@ class PlayerRatingGenerator(RatingGenerator):
                 off_pre = float(off_state.rating_value)
                 def_pre = float(def_state.rating_value)
 
-                pred_off = self._predict_performance_for_view(
+                pred_off, off_features = self._predict_performance_for_view(
                     player=pre_player,
                     player_rating_value=off_pre,
                     opponent_team=team2_def_team,
                     team=team1_off_team,
+                    side="offense",
                 )
 
-                pred_def = self._predict_performance_for_view(
+                pred_def, def_features = self._predict_performance_for_view(
                     player=pre_player,
                     player_rating_value=def_pre,
                     opponent_team=team2_off_team,
                     team=team1_def_team,
+                    side="defense",
                 )
 
                 perf_value = pre_player.match_performance.performance_value
@@ -845,6 +849,13 @@ class PlayerRatingGenerator(RatingGenerator):
                         (off_perf - float(pred_off))
                         * mult_off
                         * float(pre_player.match_performance.participation_weight)
+                    )
+                    self._record_prediction_sample(
+                        side="offense",
+                        features=off_features,
+                        prediction=float(pred_off),
+                        target=off_perf,
+                        weight=pre_player.match_performance.participation_weight,
                     )
 
                 if team1_def_perf is None or (not self.use_off_def_split and not perf_is_valid):
@@ -874,6 +885,13 @@ class PlayerRatingGenerator(RatingGenerator):
 
                         mult_def = self._applied_multiplier_def(def_state)
                         def_change = (def_perf - float(pred_def)) * mult_def * float(def_weight)
+                        self._record_prediction_sample(
+                            side="defense",
+                            features=def_features,
+                            prediction=float(pred_def),
+                            target=def_perf,
+                            weight=def_weight,
+                        )
 
                 if math.isnan(off_change) or math.isnan(def_change):
                     raise ValueError(
@@ -904,18 +922,20 @@ class PlayerRatingGenerator(RatingGenerator):
                 off_pre = float(off_state.rating_value)
                 def_pre = float(def_state.rating_value)
 
-                pred_off = self._predict_performance_for_view(
+                pred_off, off_features = self._predict_performance_for_view(
                     player=pre_player,
                     player_rating_value=off_pre,
                     opponent_team=team1_def_team,
                     team=team2_off_team,
+                    side="offense",
                 )
 
-                pred_def = self._predict_performance_for_view(
+                pred_def, def_features = self._predict_performance_for_view(
                     player=pre_player,
                     player_rating_value=def_pre,
                     opponent_team=team1_off_team,
                     team=team2_def_team,
+                    side="defense",
                 )
 
                 perf_value = pre_player.match_performance.performance_value
@@ -930,6 +950,13 @@ class PlayerRatingGenerator(RatingGenerator):
                         (off_perf - float(pred_off))
                         * mult_off
                         * float(pre_player.match_performance.participation_weight)
+                    )
+                    self._record_prediction_sample(
+                        side="offense",
+                        features=off_features,
+                        prediction=float(pred_off),
+                        target=off_perf,
+                        weight=pre_player.match_performance.participation_weight,
                     )
 
                 if team2_def_perf is None or (not self.use_off_def_split and not perf_is_valid):
@@ -959,6 +986,13 @@ class PlayerRatingGenerator(RatingGenerator):
 
                         mult_def = self._applied_multiplier_def(def_state)
                         def_change = (def_perf - float(pred_def)) * mult_def * float(def_weight)
+                        self._record_prediction_sample(
+                            side="defense",
+                            features=def_features,
+                            prediction=float(pred_def),
+                            target=def_perf,
+                            weight=def_weight,
+                        )
 
                 if math.isnan(off_change) or math.isnan(def_change):
                     raise ValueError(
@@ -1093,8 +1127,18 @@ class PlayerRatingGenerator(RatingGenerator):
         opponent_team: _PreMatchTeamView,
         team: _PreMatchTeamView,
         side: str | None = None,
-    ) -> float:
-        base_prediction = self._performance_predictor.predict_performance_value(
+    ) -> tuple[float, dict[str, float] | None]:
+        if isinstance(self._performance_predictor, LearnedLinearPerformancePredictor):
+            prediction, features = self._performance_predictor.predict_with_features(
+                entity_rating_value=player_rating_value,
+                opponent_team_rating_value=opponent_team.rating_value,
+                team_rating_value=team.rating_value,
+                predictor_context=player.predictor_context,
+                side=side or "offense",
+            )
+            return float(prediction), features
+
+        prediction = self._performance_predictor.predict_performance_value(
             player_rating_value=player_rating_value,
             opponent_team_rating_value=opponent_team.rating_value,
             team_rating_value=team.rating_value,
@@ -1102,11 +1146,7 @@ class PlayerRatingGenerator(RatingGenerator):
             opponent_team_rating=opponent_team,
             team_rating=team,
         )
-        return self._adjust_expected_performance(
-            base_prediction=base_prediction,
-            context=player.other,
-            side=side,
-        )
+        return float(prediction), None
 
     def _add_rating_features(self, df: pl.DataFrame) -> pl.DataFrame:
         cols_to_add = set((self._features_out or []) + (self.non_predictor_features_out or []))
@@ -1332,10 +1372,12 @@ class PlayerRatingGenerator(RatingGenerator):
         if self.defense_performance_column and self.defense_performance_column in df.columns:
             player_stat_cols.append(self.defense_performance_column)
 
-        if cn.other_values:
-            for col in cn.other_values:
+        if self.predictor_feature_columns:
+            for col in self.predictor_feature_columns:
                 if col not in df.columns:
-                    raise ValueError(f"other_values column '{col}' not found in DataFrame")
+                    raise ValueError(
+                        f"predictor_feature_columns column '{col}' not found in DataFrame"
+                    )
                 player_stat_cols.append(col)
 
         df = df.with_columns(pl.struct(player_stat_cols).alias(PLAYER_STATS))
@@ -1382,12 +1424,6 @@ class PlayerRatingGenerator(RatingGenerator):
         if not column_name:
             return None
         return self._normalize_players_playing_time(source.get(column_name))
-
-    def _get_other_values(self, source: Mapping[str, Any]) -> dict[str, Any] | None:
-        cols = self.column_names.other_values if self.column_names else None
-        if not cols:
-            return None
-        return {col: source[col] for col in cols}
 
     @staticmethod
     def _normalize_players_playing_time(raw_value: Any) -> dict[str, float] | None:
@@ -1499,7 +1535,7 @@ class PlayerRatingGenerator(RatingGenerator):
             opponent_playing_time = self._get_players_playing_time(
                 team_player, cn.opponent_players_playing_time
             )
-            other = self._get_other_values(team_player)
+            predictor_context = self._get_predictor_context(team_player)
 
             mp = _MatchPerformanceView(
                 performance_value=perf_val,
@@ -1522,7 +1558,7 @@ class PlayerRatingGenerator(RatingGenerator):
                     games_played=off_state.games_played,
                     league=player_league,
                     position=position,
-                    other=other,
+                    predictor_context=predictor_context,
                 )
                 pre_match_player_ratings.append(pre)
                 player_off_rating_values.append(float(off_state.rating_value))
@@ -1535,7 +1571,7 @@ class PlayerRatingGenerator(RatingGenerator):
                     games_played=def_state.games_played,
                     league=player_league,
                     position=position,
-                    other=other,
+                    predictor_context=predictor_context,
                 )
                 pre_match_def_player_ratings.append(pre_def)
             else:
@@ -1546,7 +1582,7 @@ class PlayerRatingGenerator(RatingGenerator):
                         performance=mp,
                         league=player_league,
                         position=position,
-                        others=other,
+                        others=predictor_context,
                     )
                 )
 
@@ -1604,7 +1640,7 @@ class PlayerRatingGenerator(RatingGenerator):
                 games_played=self._player_off_ratings[pid].games_played,
                 league=match_player.league,
                 position=match_player.position,
-                other=match_player.others,
+                predictor_context=match_player.others,
             )
             pre_match_player_ratings.append(pre)
 
@@ -1616,7 +1652,7 @@ class PlayerRatingGenerator(RatingGenerator):
                 games_played=self._player_def_ratings[pid].games_played,
                 league=match_player.league,
                 position=match_player.position,
-                other=match_player.others,
+                predictor_context=match_player.others,
             )
             pre_match_def_player_ratings.append(pre_def)
 
@@ -1738,7 +1774,7 @@ class PlayerRatingGenerator(RatingGenerator):
             league,
             position,
             team_pre: list[_PreMatchPlayerView],
-            other: dict[str, Any] | None,
+            predictor_context: dict[str, float] | None,
         ) -> None:
             if pid in local_off and pid in local_def:
                 return
@@ -1749,7 +1785,7 @@ class PlayerRatingGenerator(RatingGenerator):
                     performance=mp,
                     league=league,
                     position=position,
-                    others=other,
+                    others=predictor_context,
                 ),
                 team_pre_match_player_ratings=team_pre,
             )
@@ -1837,7 +1873,7 @@ class PlayerRatingGenerator(RatingGenerator):
                     opponent_playing_time = self._get_players_playing_time(
                         tp, cn.opponent_players_playing_time
                     )
-                    other = self._get_other_values(tp)
+                    predictor_context = self._get_predictor_context(tp)
 
                     mp = _MatchPerformanceView(
                         performance_value=get_perf_value(tp),
@@ -1850,7 +1886,15 @@ class PlayerRatingGenerator(RatingGenerator):
                         opponent_players_playing_time=opponent_playing_time,
                     )
 
-                    ensure_new_player(pid, match_day_number, mp, league, position, pre_list, other)
+                    ensure_new_player(
+                        pid,
+                        match_day_number,
+                        mp,
+                        league,
+                        position,
+                        pre_list,
+                        predictor_context,
+                    )
 
                     pre_list.append(
                         _PreMatchPlayerView(
@@ -1860,7 +1904,7 @@ class PlayerRatingGenerator(RatingGenerator):
                             games_played=float(local_off[pid].games_played),
                             league=league,
                             position=position,
-                            other=other,
+                            predictor_context=predictor_context,
                         )
                     )
                     # Also build DEF player ratings for opponent weighting
@@ -1872,7 +1916,7 @@ class PlayerRatingGenerator(RatingGenerator):
                             games_played=float(local_def[pid].games_played),
                             league=league,
                             position=position,
-                            other=other,
+                            predictor_context=predictor_context,
                         )
                     )
                     off_vals.append(float(local_off[pid].rating_value))
@@ -1925,18 +1969,20 @@ class PlayerRatingGenerator(RatingGenerator):
                     off_pre if not self.use_off_def_split else float(local_def[pid].rating_value)
                 )
 
-                pred_off = self._predict_performance_for_view(
+                pred_off, _off_features = self._predict_performance_for_view(
                     player=pre,
                     player_rating_value=off_pre,
                     opponent_team=t2_def_team,
                     team=t1_off_team,
+                    side="offense",
                 )
 
-                pred_def = self._predict_performance_for_view(
+                pred_def, _def_features = self._predict_performance_for_view(
                     player=pre,
                     player_rating_value=def_pre,
                     opponent_team=t2_off_team,
                     team=t1_def_team,
+                    side="defense",
                 )
 
                 if not self.use_off_def_split:
@@ -1961,18 +2007,20 @@ class PlayerRatingGenerator(RatingGenerator):
                     off_pre if not self.use_off_def_split else float(local_def[pid].rating_value)
                 )
 
-                pred_off = self._predict_performance_for_view(
+                pred_off, _off_features = self._predict_performance_for_view(
                     player=pre,
                     player_rating_value=off_pre,
                     opponent_team=t1_def_team,
                     team=t2_off_team,
+                    side="offense",
                 )
 
-                pred_def = self._predict_performance_for_view(
+                pred_def, _def_features = self._predict_performance_for_view(
                     player=pre,
                     player_rating_value=def_pre,
                     opponent_team=t1_off_team,
                     team=t2_def_team,
+                    side="defense",
                 )
 
                 if not self.use_off_def_split:

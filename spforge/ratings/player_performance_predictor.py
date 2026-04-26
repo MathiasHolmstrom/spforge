@@ -1,5 +1,7 @@
 import math
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Any
 
 from spforge.data_structures import (
     MatchPerformance,
@@ -10,6 +12,25 @@ from spforge.data_structures import (
 MATCH_CONTRIBUTION_TO_SUM_VALUE = 1
 MODIFIED_RATING_CHANGE_CONSTANT = 1
 CERTAIN_SUM = "certain_sum"
+INTERCEPT_FEATURE = "intercept"
+RATING_DIFFERENCE_FEATURE = "rating_difference"
+RATING_DIFF_TEAM_FROM_ENTITY_FEATURE = "rating_diff_team_from_entity"
+TEAM_RATING_DIFF_FEATURE = "team_rating_diff"
+LEARNED_LINEAR_RATING_FEATURES = [
+    INTERCEPT_FEATURE,
+    RATING_DIFFERENCE_FEATURE,
+    RATING_DIFF_TEAM_FROM_ENTITY_FEATURE,
+    TEAM_RATING_DIFF_FEATURE,
+]
+
+
+@dataclass(slots=True)
+class PredictedPerformanceSample:
+    side: str
+    features: dict[str, float]
+    prediction: float
+    target: float
+    weight: float = 1.0
 
 
 def sigmoid_subtract_half_and_multiply2(value: float, x: float) -> float:
@@ -61,6 +82,170 @@ class PlayerPerformancePredictor(ABC):
             team_rating=team_rating
             or PreMatchTeamRating(id="", players=[], rating_value=team_rating_value),
         )
+
+
+class LearnedLinearPerformancePredictor(PlayerPerformancePredictor):
+    requires_centered_target_mean = False
+
+    def __init__(
+        self,
+        coefficients_by_side: dict[str, dict[str, float]] | None = None,
+        predictor_feature_columns: list[str] | None = None,
+        rating_scale: float = 100.0,
+        min_predict_value: float = 0.0,
+        max_predict_value: float = 1.0,
+    ):
+        self.coefficients_by_side = coefficients_by_side
+        self.predictor_feature_columns = predictor_feature_columns
+        self.rating_scale = rating_scale
+        self.min_predict_value = min_predict_value
+        self.max_predict_value = max_predict_value
+        if self.rating_scale <= 0:
+            raise ValueError("rating_scale must be positive")
+
+    def reset(self):
+        pass
+
+    def _coefficients_for_side(self, side: str) -> dict[str, float]:
+        coefficients = self.coefficients_by_side or {}
+        if side in coefficients:
+            return coefficients[side]
+        return coefficients.get("default", {INTERCEPT_FEATURE: 0.5})
+
+    def _feature_value(self, coefficients: dict[str, float], feature: str) -> float:
+        return float(coefficients.get(feature, 0.0))
+
+    def _linear_score(self, features: dict[str, float], side: str) -> float:
+        coefficients = self._coefficients_for_side(side)
+        return sum(
+            self._feature_value(coefficients, feature) * value
+            for feature, value in features.items()
+        )
+
+    def _clip(self, prediction: float) -> float:
+        return float(min(max(prediction, self.min_predict_value), self.max_predict_value))
+
+    def build_features(
+        self,
+        *,
+        entity_rating_value: float,
+        opponent_team_rating_value: float,
+        team_rating_value: float,
+        predictor_context: dict[str, float] | None = None,
+    ) -> dict[str, float]:
+        features = {
+            INTERCEPT_FEATURE: 1.0,
+            RATING_DIFFERENCE_FEATURE: (
+                float(entity_rating_value) - float(opponent_team_rating_value)
+            )
+            / float(self.rating_scale),
+            RATING_DIFF_TEAM_FROM_ENTITY_FEATURE: (
+                float(team_rating_value) - float(entity_rating_value)
+            )
+            / float(self.rating_scale),
+            TEAM_RATING_DIFF_FEATURE: (float(team_rating_value) - float(opponent_team_rating_value))
+            / float(self.rating_scale),
+        }
+        for column in self.predictor_feature_columns or []:
+            if predictor_context is None or column not in predictor_context:
+                raise ValueError(f"predictor feature '{column}' is missing")
+            features[column] = float(predictor_context[column])
+        return features
+
+    def predict_from_features(self, features: dict[str, float], side: str) -> float:
+        return self._clip(self._linear_score(features, side))
+
+    def predict_with_features(
+        self,
+        *,
+        entity_rating_value: float,
+        opponent_team_rating_value: float,
+        team_rating_value: float,
+        predictor_context: dict[str, float] | None = None,
+        side: str = "offense",
+    ) -> tuple[float, dict[str, float]]:
+        features = self.build_features(
+            entity_rating_value=entity_rating_value,
+            opponent_team_rating_value=opponent_team_rating_value,
+            team_rating_value=team_rating_value,
+            predictor_context=predictor_context,
+        )
+        return self.predict_from_features(features, side), features
+
+    def predict_performance(
+        self,
+        player_rating: PreMatchPlayerRating,
+        opponent_team_rating: PreMatchTeamRating,
+        team_rating: PreMatchTeamRating,
+    ) -> float:
+        prediction, _ = self.predict_with_features(
+            entity_rating_value=player_rating.rating_value,
+            opponent_team_rating_value=opponent_team_rating.rating_value,
+            team_rating_value=team_rating.rating_value,
+            predictor_context=None,
+            side="offense",
+        )
+        return prediction
+
+    def predict_performance_value(
+        self,
+        player_rating_value: float,
+        opponent_team_rating_value: float,
+        team_rating_value: float,
+        match_performance: MatchPerformance | None = None,
+        opponent_team_rating: PreMatchTeamRating | None = None,
+        team_rating: PreMatchTeamRating | None = None,
+        predictor_context: dict[str, float] | None = None,
+        side: str = "offense",
+    ) -> float:
+        _ = match_performance, opponent_team_rating, team_rating
+        prediction, _ = self.predict_with_features(
+            entity_rating_value=player_rating_value,
+            opponent_team_rating_value=opponent_team_rating_value,
+            team_rating_value=team_rating_value,
+            predictor_context=predictor_context,
+            side=side,
+        )
+        return prediction
+
+    def update_coefficients(
+        self,
+        coefficients_by_side: dict[str, dict[str, float]],
+    ) -> None:
+        self.coefficients_by_side = {
+            side: dict(coefficients) for side, coefficients in coefficients_by_side.items()
+        }
+
+    def get_params(self, deep: bool = True) -> dict[str, Any]:
+        _ = deep
+        return {
+            "coefficients_by_side": self.coefficients_by_side,
+            "predictor_feature_columns": self.predictor_feature_columns,
+            "rating_scale": self.rating_scale,
+            "min_predict_value": self.min_predict_value,
+            "max_predict_value": self.max_predict_value,
+        }
+
+    def set_params(self, **params):
+        coefficient_updates: dict[str, dict[str, float]] = {}
+        for key, value in list(params.items()):
+            if key.startswith("coefficient__"):
+                _, side, feature = key.split("__", 2)
+                coefficient_updates.setdefault(side, {})[feature] = float(value)
+                params.pop(key)
+
+        for key, value in params.items():
+            setattr(self, key, value)
+
+        if coefficient_updates:
+            coefficients = {
+                side: dict(values) for side, values in (self.coefficients_by_side or {}).items()
+            }
+            for side, updates in coefficient_updates.items():
+                coefficients.setdefault(side, {}).update(updates)
+            self.coefficients_by_side = coefficients
+
+        return self
 
 
 class PlayerRatingNonOpponentPerformancePredictor(PlayerPerformancePredictor):
