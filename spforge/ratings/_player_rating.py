@@ -23,7 +23,7 @@ from spforge.data_structures import (
 from spforge.feature_generator._utils import to_polars
 from spforge.performance_transformers._performance_manager import ColumnWeight, PerformanceManager
 from spforge.ratings._base import RatingGenerator, RatingKnownFeatures, RatingUnknownFeatures
-from spforge.ratings.player_performance_predictor import LearnedLinearPerformancePredictor
+from spforge.ratings.player_performance_predictor import PerformancePredictor
 from spforge.ratings.start_rating_generator import StartRatingGenerator
 from spforge.ratings.utils import (
     add_opp_team_rating,
@@ -94,7 +94,12 @@ class PlayerRatingGenerator(RatingGenerator):
         performance_manager: PerformanceManager | None = None,
         auto_scale_performance: bool = False,
         performance_predictor: Literal[
-            "difference", "mean", "ignore_opponent", "linear_difference", "learned_linear"
+            "difference",
+            "mean",
+            "ignore_opponent",
+            "linear_difference",
+            "learned_linear",
+            "performance",
         ]
         | Any = "difference",
         use_off_def_split: bool = True,
@@ -271,6 +276,15 @@ class PlayerRatingGenerator(RatingGenerator):
         )
         if self._defense_performance_manager:
             self.defense_performance_column = self._defense_performance_manager.performance_column
+        if (
+            self.use_off_def_split
+            and not self._performance_prediction_is_bounded()
+            and not self.defense_performance_column
+        ):
+            raise ValueError(
+                "defense_performance_column is required when use_sigmoid=False and "
+                "use_off_def_split=True"
+            )
 
         self.start_rating_generator = StartRatingGenerator(
             league_ratings=self.start_league_ratings,
@@ -770,22 +784,25 @@ class PlayerRatingGenerator(RatingGenerator):
 
             team1_off_perf = self._team_off_perf_from_collection(c1)
             team2_off_perf = self._team_off_perf_from_collection(c2)
+            team1_mean_def = self._team_individual_def_mean(c1) if self.use_off_def_split else None
+            team2_mean_def = self._team_individual_def_mean(c2) if self.use_off_def_split else None
 
             team1_def_perf: float | None = None
             team2_def_perf: float | None = None
 
             if self.use_off_def_split:
-                team1_def_perf = 1.0 - team2_off_perf if team2_off_perf is not None else None
-                team2_def_perf = 1.0 - team1_off_perf if team1_off_perf is not None else None
+                if self._performance_prediction_is_bounded():
+                    team1_def_perf = 1.0 - team2_off_perf if team2_off_perf is not None else None
+                    team2_def_perf = 1.0 - team1_off_perf if team1_off_perf is not None else None
+                else:
+                    team1_def_perf = team1_mean_def
+                    team2_def_perf = team2_mean_def
             else:
                 team1_def_perf = team1_off_perf
                 team2_def_perf = team2_off_perf
 
             team1_off_rating, team1_def_rating = self._team_off_def_rating_from_collection(c1)
             team2_off_rating, team2_def_rating = self._team_off_def_rating_from_collection(c2)
-
-            team1_mean_def = self._team_individual_def_mean(c1) if self.use_off_def_split else None
-            team2_mean_def = self._team_individual_def_mean(c2) if self.use_off_def_split else None
 
             team1_off_team = _PreMatchTeamView(
                 id=team1,
@@ -875,7 +892,9 @@ class PlayerRatingGenerator(RatingGenerator):
                             and team1_mean_def is not None
                         ):
                             deviation = individual_def - team1_mean_def
-                            def_perf = max(0.0, min(1.0, float(team1_def_perf) + deviation))
+                            def_perf = float(team1_def_perf) + deviation
+                            if self._performance_prediction_is_bounded():
+                                def_perf = max(0.0, min(1.0, def_perf))
                         else:
                             def_perf = float(team1_def_perf)
 
@@ -976,7 +995,9 @@ class PlayerRatingGenerator(RatingGenerator):
                             and team2_mean_def is not None
                         ):
                             deviation = individual_def - team2_mean_def
-                            def_perf = max(0.0, min(1.0, float(team2_def_perf) + deviation))
+                            def_perf = float(team2_def_perf) + deviation
+                            if self._performance_prediction_is_bounded():
+                                def_perf = max(0.0, min(1.0, def_perf))
                         else:
                             def_perf = float(team2_def_perf)
 
@@ -1128,7 +1149,7 @@ class PlayerRatingGenerator(RatingGenerator):
         team: _PreMatchTeamView,
         side: str | None = None,
     ) -> tuple[float, dict[str, float] | None]:
-        if isinstance(self._performance_predictor, LearnedLinearPerformancePredictor):
+        if isinstance(self._performance_predictor, PerformancePredictor):
             prediction, features = self._performance_predictor.predict_with_features(
                 entity_rating_value=player_rating_value,
                 opponent_team_rating_value=opponent_team.rating_value,

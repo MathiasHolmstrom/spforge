@@ -23,8 +23,8 @@ from spforge.performance_transformers._performance_manager import (
 from spforge.ratings.enums import RatingKnownFeatures, RatingUnknownFeatures
 from spforge.ratings.league_identifier import LeagueIdentifer2
 from spforge.ratings.player_performance_predictor import (
-    LearnedLinearPerformancePredictor,
     LinearRatingDifferencePerformancePredictor,
+    PerformancePredictor,
     PlayerRatingNonOpponentPerformancePredictor,
     PredictedPerformanceSample,
     RatingMeanPerformancePredictor,
@@ -45,7 +45,12 @@ class RatingGenerator(FeatureGenerator):
         performance_manager: PerformanceManager | None,
         auto_scale_performance: bool,
         performance_predictor: Literal[
-            "difference", "mean", "ignore_opponent", "linear_difference", "learned_linear"
+            "difference",
+            "mean",
+            "ignore_opponent",
+            "linear_difference",
+            "learned_linear",
+            "performance",
         ]
         | Any,
         rating_change_multiplier_offense: float,
@@ -75,8 +80,8 @@ class RatingGenerator(FeatureGenerator):
         elif performance_predictor == "linear_difference":
             _performance_predictor_class = LinearRatingDifferencePerformancePredictor
             default_features = [RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED]
-        elif performance_predictor == "learned_linear":
-            _performance_predictor_class = LearnedLinearPerformancePredictor
+        elif performance_predictor in {"learned_linear", "performance"}:
+            _performance_predictor_class = PerformancePredictor
             default_features = [RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED]
         elif performance_predictor == "ignore_opponent":
             _performance_predictor_class = PlayerRatingNonOpponentPerformancePredictor
@@ -122,7 +127,7 @@ class RatingGenerator(FeatureGenerator):
             sig = inspect.signature(_performance_predictor_class.__init__)
             init_params = [name for name, _param in sig.parameters.items() if name != "self"]
             performance_predictor_params = {k: v for k, v in kwargs.items() if k in init_params}
-            if _performance_predictor_class is LearnedLinearPerformancePredictor:
+            if _performance_predictor_class is PerformancePredictor:
                 performance_predictor_params.setdefault(
                     "predictor_feature_columns", self.predictor_feature_columns
                 )
@@ -216,6 +221,10 @@ class RatingGenerator(FeatureGenerator):
             context[column] = value_float
         return context
 
+    def _performance_prediction_is_bounded(self) -> bool:
+        predictor = self._performance_predictor
+        return not isinstance(predictor, PerformancePredictor) or bool(predictor.use_sigmoid)
+
     def _suffix(self, col: str) -> str:
         if not self.output_suffix:
             return col
@@ -270,7 +279,7 @@ class RatingGenerator(FeatureGenerator):
         perf = df[self.performance_column]
         # Filter to finite values for validation (NaN/inf are treated as missing data)
         finite_perf = perf.filter(perf.is_finite())
-        if len(finite_perf) > 0:
+        if len(finite_perf) > 0 and self._performance_prediction_is_bounded():
             if finite_perf.max() > 1.02 or finite_perf.min() < -0.02:
                 raise ValueError(
                     f"Max {self.performance_column} must be less than than 1.02 and min value larger than -0.02. "

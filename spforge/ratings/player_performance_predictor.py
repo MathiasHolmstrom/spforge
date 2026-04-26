@@ -84,7 +84,15 @@ class PlayerPerformancePredictor(ABC):
         )
 
 
-class LearnedLinearPerformancePredictor(PlayerPerformancePredictor):
+def _sigmoid(value: float) -> float:
+    if value >= 0:
+        z = math.exp(-value)
+        return 1.0 / (1.0 + z)
+    z = math.exp(value)
+    return z / (1.0 + z)
+
+
+class PerformancePredictor(PlayerPerformancePredictor):
     requires_centered_target_mean = False
 
     def __init__(
@@ -92,14 +100,12 @@ class LearnedLinearPerformancePredictor(PlayerPerformancePredictor):
         coefficients_by_side: dict[str, dict[str, float]] | None = None,
         predictor_feature_columns: list[str] | None = None,
         rating_scale: float = 100.0,
-        min_predict_value: float = 0.0,
-        max_predict_value: float = 1.0,
+        use_sigmoid: bool = True,
     ):
         self.coefficients_by_side = coefficients_by_side
         self.predictor_feature_columns = predictor_feature_columns
         self.rating_scale = rating_scale
-        self.min_predict_value = min_predict_value
-        self.max_predict_value = max_predict_value
+        self.use_sigmoid = bool(use_sigmoid)
         if self.rating_scale <= 0:
             raise ValueError("rating_scale must be positive")
 
@@ -110,7 +116,7 @@ class LearnedLinearPerformancePredictor(PlayerPerformancePredictor):
         coefficients = self.coefficients_by_side or {}
         if side in coefficients:
             return coefficients[side]
-        return coefficients.get("default", {INTERCEPT_FEATURE: 0.5})
+        return coefficients.get("default", {INTERCEPT_FEATURE: 0.0})
 
     def _feature_value(self, coefficients: dict[str, float], feature: str) -> float:
         return float(coefficients.get(feature, 0.0))
@@ -122,8 +128,10 @@ class LearnedLinearPerformancePredictor(PlayerPerformancePredictor):
             for feature, value in features.items()
         )
 
-    def _clip(self, prediction: float) -> float:
-        return float(min(max(prediction, self.min_predict_value), self.max_predict_value))
+    def prediction_derivative(self, prediction: float) -> float:
+        if not self.use_sigmoid:
+            return 1.0
+        return float(prediction) * (1.0 - float(prediction))
 
     def build_features(
         self,
@@ -153,7 +161,8 @@ class LearnedLinearPerformancePredictor(PlayerPerformancePredictor):
         return features
 
     def predict_from_features(self, features: dict[str, float], side: str) -> float:
-        return self._clip(self._linear_score(features, side))
+        score = self._linear_score(features, side)
+        return _sigmoid(score) if self.use_sigmoid else float(score)
 
     def predict_with_features(
         self,
@@ -222,8 +231,7 @@ class LearnedLinearPerformancePredictor(PlayerPerformancePredictor):
             "coefficients_by_side": self.coefficients_by_side,
             "predictor_feature_columns": self.predictor_feature_columns,
             "rating_scale": self.rating_scale,
-            "min_predict_value": self.min_predict_value,
-            "max_predict_value": self.max_predict_value,
+            "use_sigmoid": self.use_sigmoid,
         }
 
     def set_params(self, **params):
@@ -246,6 +254,9 @@ class LearnedLinearPerformancePredictor(PlayerPerformancePredictor):
             self.coefficients_by_side = coefficients
 
         return self
+
+
+LearnedLinearPerformancePredictor = PerformancePredictor
 
 
 class PlayerRatingNonOpponentPerformancePredictor(PlayerPerformancePredictor):

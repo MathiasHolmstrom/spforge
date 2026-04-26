@@ -16,6 +16,7 @@ from .league_start_rating_optimizer import (
 )
 from .player_performance_predictor import (
     LearnedLinearPerformancePredictor as LearnedLinearPerformancePredictor,
+    PerformancePredictor as PerformancePredictor,
 )
 from .predicted_performance_optimizer import (
     PredictedPerformanceOptimizationResult as PredictedPerformanceOptimizationResult,

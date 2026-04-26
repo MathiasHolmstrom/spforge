@@ -10,17 +10,21 @@ from narwhals.typing import IntoFrameT
 
 from spforge.ratings.player_performance_predictor import (
     INTERCEPT_FEATURE,
-    LearnedLinearPerformancePredictor,
+    PerformancePredictor,
     PredictedPerformanceSample,
 )
 
 
 @dataclass
 class PredictedPerformanceOptimizationResult:
-    learned_coefficients_by_side: dict[str, dict[str, float]]
+    coefficients_by_side: dict[str, dict[str, float]]
     loss_history: list[float]
     n_iterations: int
     rating_generator: Any
+
+    @property
+    def learned_coefficients_by_side(self) -> dict[str, dict[str, float]]:
+        return self.coefficients_by_side
 
 
 class PredictedPerformanceOptimizer:
@@ -48,13 +52,13 @@ class PredictedPerformanceOptimizer:
 
     def optimize(self, df: IntoFrameT) -> PredictedPerformanceOptimizationResult:
         working_generator = copy.deepcopy(self.rating_generator)
-        predictor = self._ensure_learned_predictor(working_generator)
+        predictor = self._ensure_performance_predictor(working_generator)
         coefficients = self._initial_coefficients(predictor)
         loss_history: list[float] = []
 
         for iteration in range(self.max_iterations):
             pass_generator = copy.deepcopy(working_generator)
-            pass_predictor = self._ensure_learned_predictor(pass_generator)
+            pass_predictor = self._ensure_performance_predictor(pass_generator)
             pass_predictor.update_coefficients(coefficients)
             pass_generator.enable_prediction_sample_collection(True)
             pass_generator.fit_transform(df)
@@ -72,32 +76,32 @@ class PredictedPerformanceOptimizer:
             coefficients = self._apply_gradients(coefficients, gradients)
 
         result_generator = copy.deepcopy(self.rating_generator)
-        result_predictor = self._ensure_learned_predictor(result_generator)
+        result_predictor = self._ensure_performance_predictor(result_generator)
         result_predictor.update_coefficients(coefficients)
 
         return PredictedPerformanceOptimizationResult(
-            learned_coefficients_by_side=coefficients,
+            coefficients_by_side=coefficients,
             loss_history=loss_history,
             n_iterations=len(loss_history),
             rating_generator=result_generator,
         )
 
     @staticmethod
-    def _ensure_learned_predictor(rating_generator: Any) -> LearnedLinearPerformancePredictor:
+    def _ensure_performance_predictor(rating_generator: Any) -> PerformancePredictor:
         predictor = getattr(rating_generator, "_performance_predictor", None)
-        if isinstance(predictor, LearnedLinearPerformancePredictor):
+        if isinstance(predictor, PerformancePredictor):
             return predictor
 
-        learned = LearnedLinearPerformancePredictor(
+        predictor = PerformancePredictor(
             predictor_feature_columns=getattr(rating_generator, "predictor_feature_columns", None)
         )
-        rating_generator._performance_predictor = learned
-        rating_generator.performance_predictor = "learned_linear"
-        return learned
+        rating_generator._performance_predictor = predictor
+        rating_generator.performance_predictor = "performance"
+        return predictor
 
     @staticmethod
     def _initial_coefficients(
-        predictor: LearnedLinearPerformancePredictor,
+        predictor: PerformancePredictor,
     ) -> dict[str, dict[str, float]]:
         existing = predictor.coefficients_by_side or {}
         coefficients = {
@@ -105,7 +109,7 @@ class PredictedPerformanceOptimizer:
             for side, values in existing.items()
             if side in {"offense", "defense", "default"}
         }
-        default = dict(coefficients.get("default", {INTERCEPT_FEATURE: 0.5}))
+        default = dict(coefficients.get("default", {INTERCEPT_FEATURE: 0.0}))
         coefficients.setdefault("offense", dict(default))
         coefficients.setdefault("defense", dict(default))
         return {
@@ -130,20 +134,19 @@ class PredictedPerformanceOptimizer:
     ) -> dict[str, dict[str, float]]:
         gradients: dict[str, dict[str, float]] = {}
         weight_sums: dict[str, float] = {}
+        predictor = self._ensure_performance_predictor(self.rating_generator)
 
         for sample in samples:
-            side_coefficients = coefficients.setdefault(sample.side, {INTERCEPT_FEATURE: 0.5})
-            raw_prediction = sum(
-                float(side_coefficients.get(feature, 0.0)) * value
-                for feature, value in sample.features.items()
-            )
-            error = raw_prediction - float(sample.target)
+            coefficients.setdefault(sample.side, {INTERCEPT_FEATURE: 0.0})
+            prediction = sample.prediction
+            error = prediction - float(sample.target)
+            derivative = predictor.prediction_derivative(prediction)
             weight = float(sample.weight)
             weight_sums[sample.side] = weight_sums.get(sample.side, 0.0) + weight
             side_gradients = gradients.setdefault(sample.side, {})
             for feature, value in sample.features.items():
                 side_gradients[feature] = (
-                    side_gradients.get(feature, 0.0) + 2.0 * weight * error * value
+                    side_gradients.get(feature, 0.0) + 2.0 * weight * error * derivative * value
                 )
 
         for side, side_gradients in gradients.items():
@@ -163,7 +166,7 @@ class PredictedPerformanceOptimizer:
     ) -> dict[str, dict[str, float]]:
         updated = {side: dict(values) for side, values in coefficients.items()}
         for side, side_gradients in gradients.items():
-            side_coefficients = updated.setdefault(side, {INTERCEPT_FEATURE: 0.5})
+            side_coefficients = updated.setdefault(side, {INTERCEPT_FEATURE: 0.0})
             for feature, gradient in side_gradients.items():
                 side_coefficients[feature] = (
                     side_coefficients.get(feature, 0.0) - self.learning_rate * gradient

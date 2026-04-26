@@ -15,7 +15,7 @@ from spforge.feature_generator._utils import _to_polars_eager, to_polars
 from spforge.performance_transformers._performance_manager import ColumnWeight, PerformanceManager
 from spforge.ratings._base import RatingGenerator, RatingState
 from spforge.ratings.enums import RatingKnownFeatures, RatingUnknownFeatures
-from spforge.ratings.player_performance_predictor import LearnedLinearPerformancePredictor
+from spforge.ratings.player_performance_predictor import PerformancePredictor
 from spforge.ratings.team_performance_predictor import (
     TeamPerformancePredictor,
     TeamRatingDifferencePerformancePredictor,
@@ -35,7 +35,9 @@ class TeamRatingGenerator(RatingGenerator):
         performance_weights: list[ColumnWeight | dict[str, float]] | None = None,
         performance_manager: PerformanceManager | None = None,
         auto_scale_performance: bool = False,
-        performance_predictor: Literal["difference", "mean", "ignore_opponent", "learned_linear"]
+        performance_predictor: Literal[
+            "difference", "mean", "ignore_opponent", "learned_linear", "performance"
+        ]
         | Any = "difference",
         use_off_def_split: bool = True,
         rating_change_multiplier_offense: float = 50,
@@ -137,6 +139,11 @@ class TeamRatingGenerator(RatingGenerator):
         self.use_off_def_split = bool(use_off_def_split)
         if not isinstance(performance_predictor, str):
             self._performance_predictor = performance_predictor
+            if self.use_off_def_split and not self._performance_prediction_is_bounded():
+                raise ValueError(
+                    "TeamRatingGenerator does not support use_sigmoid=False with "
+                    "use_off_def_split=True because no explicit defense performance column exists"
+                )
             return
         if performance_predictor == "mean":
             _performance_predictor_class = TeamRatingMeanPerformancePredictor
@@ -144,21 +151,26 @@ class TeamRatingGenerator(RatingGenerator):
             _performance_predictor_class = TeamRatingDifferencePerformancePredictor
         elif performance_predictor == "ignore_opponent":
             _performance_predictor_class = TeamRatingNonOpponentPerformancePredictor
-        elif performance_predictor == "learned_linear":
-            _performance_predictor_class = LearnedLinearPerformancePredictor
+        elif performance_predictor in {"learned_linear", "performance"}:
+            _performance_predictor_class = PerformancePredictor
         else:
             raise ValueError(f"performance_predictor {performance_predictor} is not supported")
 
         sig = inspect.signature(_performance_predictor_class.__init__)
         init_params = [name for name, _param in sig.parameters.items() if name != "self"]
         performance_predictor_params = {k: v for k, v in kwargs.items() if k in init_params}
-        if _performance_predictor_class is LearnedLinearPerformancePredictor:
+        if _performance_predictor_class is PerformancePredictor:
             performance_predictor_params.setdefault(
                 "predictor_feature_columns", self.predictor_feature_columns
             )
         self._performance_predictor: TeamPerformancePredictor = _performance_predictor_class(
             **performance_predictor_params
         )
+        if self.use_off_def_split and not self._performance_prediction_is_bounded():
+            raise ValueError(
+                "TeamRatingGenerator does not support use_sigmoid=False with "
+                "use_off_def_split=True because no explicit defense performance column exists"
+            )
 
     @to_polars
     @nw.narwhalify
@@ -451,7 +463,7 @@ class TeamRatingGenerator(RatingGenerator):
         context: dict[str, float] | None,
         side: str,
     ) -> tuple[float, dict[str, float] | None]:
-        if isinstance(self._performance_predictor, LearnedLinearPerformancePredictor):
+        if isinstance(self._performance_predictor, PerformancePredictor):
             prediction, features = self._performance_predictor.predict_with_features(
                 entity_rating_value=rating_value,
                 opponent_team_rating_value=opponent_team_rating_value,
