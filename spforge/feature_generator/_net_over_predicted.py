@@ -38,12 +38,12 @@ class NetOverPredictedFeatureGenerator(FeatureGenerator):
 
     @nw.narwhalify
     def transform(self, df: IntoFrameT) -> IntoFrameT:
-        transformed = self.nop_transformer.transform(df, df[self.nop_transformer.target_name])
+        transformed = self.nop_transformer.transform(df)
         return self._add_transformed(df, transformed)
 
     @nw.narwhalify
     def future_transform(self, df: IntoFrameT) -> IntoFrameT:
-        transformed = self.nop_transformer.transform(df, df[self.nop_transformer.target_name])
+        transformed = self.nop_transformer.transform(df)
         return self._add_transformed(df, transformed)
 
     def _add_transformed(self, df: IntoFrameT, transformed: IntoFrameT) -> IntoFrameT:
