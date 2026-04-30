@@ -1354,10 +1354,16 @@ class PlayerRatingGenerator(RatingGenerator):
             .unique(match_key_cols)
         )
 
-        sort_cols = [cn.start_date] + match_key_cols
         if cn.update_match_id != cn.match_id:
-            sort_cols = [cn.update_match_id] + sort_cols
-        match_df = match_df.sort(sort_cols)
+            update_start_date_col = "__update_match_start_date"
+            match_df = match_df.with_columns(
+                pl.col(cn.start_date).min().over(cn.update_match_id).alias(update_start_date_col)
+            )
+            sort_cols = [update_start_date_col, cn.update_match_id, cn.start_date]
+            sort_cols.extend(col for col in match_key_cols if col != cn.update_match_id)
+            match_df = match_df.sort(sort_cols).drop(update_start_date_col)
+        else:
+            match_df = match_df.sort([cn.start_date] + match_key_cols)
 
         match_df = self._add_day_number(match_df, cn.start_date, "__day_number")
         return match_df

@@ -153,3 +153,90 @@ def test_ratings_frozen_within_interleaved_series(series_cn):
             f"Player {pid} has different ratings across games within series SY: "
             f"{player_rows.select(['mid', player_rating_col]).to_dicts()}"
         )
+
+
+def test_series_updates_are_ordered_by_series_start_date_not_series_id(series_cn):
+    """A later series id that sorts earlier lexically must not be processed first.
+
+    The early series intentionally has update_match_id="Z_..." while the later
+    series has update_match_id="A_...". If update ids are sorted before dates,
+    the later series sees the unadjusted starting rating. The expected behavior
+    is to process the early series first, freeze ratings within that series, then
+    apply its net-below-expected update before the later series.
+    """
+    df = pl.DataFrame(
+        {
+            "pid": [
+                "P1",
+                "P2",
+                "P1",
+                "P2",
+                "P1",
+                "P2",
+                "P1",
+                "P2",
+            ],
+            "tid": [
+                "T1",
+                "T2",
+                "T1",
+                "T2",
+                "T1",
+                "T2",
+                "T1",
+                "T2",
+            ],
+            "mid": [
+                "EARLY_G1",
+                "EARLY_G1",
+                "EARLY_G2",
+                "EARLY_G2",
+                "LATE_G1",
+                "LATE_G1",
+                "LATE_G2",
+                "LATE_G2",
+            ],
+            "series_id": [
+                "Z_EARLY_SERIES",
+                "Z_EARLY_SERIES",
+                "Z_EARLY_SERIES",
+                "Z_EARLY_SERIES",
+                "A_LATE_SERIES",
+                "A_LATE_SERIES",
+                "A_LATE_SERIES",
+                "A_LATE_SERIES",
+            ],
+            "dt": [
+                "2024-01-01 10:00:00",
+                "2024-01-01 10:00:00",
+                "2024-01-01 11:00:00",
+                "2024-01-01 11:00:00",
+                "2024-01-02 10:00:00",
+                "2024-01-02 10:00:00",
+                "2024-01-02 11:00:00",
+                "2024-01-02 11:00:00",
+            ],
+            "perf": [0.0, 1.0, 0.0, 1.0, 0.5, 0.5, 0.5, 0.5],
+            "pw": [1.0] * 8,
+        }
+    )
+
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=series_cn,
+        features_out=[RatingKnownFeatures.PLAYER_RATING],
+    )
+    result = gen.fit_transform(df)
+    player_rating_col = gen.PLAYER_RATING_COL
+
+    early_p1_ratings = (
+        result.filter((pl.col("series_id") == "Z_EARLY_SERIES") & (pl.col("pid") == "P1"))
+        .select(player_rating_col)
+        .unique()
+    )
+    late_p1_rating = result.filter((pl.col("mid") == "LATE_G1") & (pl.col("pid") == "P1"))[
+        player_rating_col
+    ][0]
+
+    assert early_p1_ratings.height == 1
+    assert late_p1_rating < early_p1_ratings[player_rating_col][0]
