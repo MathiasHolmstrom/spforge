@@ -12,63 +12,38 @@ from spforge.ratings import (
 
 
 def test_performance_predictor__uses_sigmoid_by_default():
-    predictor = PerformancePredictor()
+    predictor = PerformancePredictor(coefficients={"rating_difference": 0.01})
 
-    prediction, _ = predictor.predict_with_features(
-        entity_rating_value=1000,
-        opponent_team_rating_value=1000,
-        team_rating_value=1000,
-    )
+    prediction = predictor.predict({"rating_difference": 0.0})
 
     assert prediction == pytest.approx(0.5)
 
 
 def test_performance_predictor__can_return_unbounded_linear_prediction():
     predictor = PerformancePredictor(
-        coefficients_by_side={"offense": {"intercept": 2.0}},
-        use_sigmoid=False,
+        coefficients={"rating_difference": 0.0},
+        intercept=2.0,
+        sigmoid=False,
     )
 
-    prediction, _ = predictor.predict_with_features(
-        entity_rating_value=1000,
-        opponent_team_rating_value=1000,
-        team_rating_value=1000,
-    )
+    prediction = predictor.predict({"rating_difference": 10.0})
 
     assert prediction == pytest.approx(2.0)
 
 
-def test_performance_predictor__uses_context_features_by_side():
+def test_performance_predictor__uses_injected_feature_coefficients():
     predictor = PerformancePredictor(
-        coefficients_by_side={
-            "offense": {"intercept": 0.5, "is_playoffs": -0.1},
-            "defense": {"intercept": 0.5, "is_playoffs": 0.1},
-        },
-        predictor_feature_columns=["is_playoffs"],
-        use_sigmoid=False,
+        coefficients={"rating_difference": 0.0, "is_playoffs": -0.1},
+        intercept=0.5,
+        sigmoid=False,
     )
 
-    off_prediction, off_features = predictor.predict_with_features(
-        entity_rating_value=1000,
-        opponent_team_rating_value=1000,
-        team_rating_value=1000,
-        predictor_context={"is_playoffs": 1.0},
-        side="offense",
-    )
-    def_prediction, _ = predictor.predict_with_features(
-        entity_rating_value=1000,
-        opponent_team_rating_value=1000,
-        team_rating_value=1000,
-        predictor_context={"is_playoffs": 1.0},
-        side="defense",
-    )
+    prediction = predictor.predict({"rating_difference": 0.0, "is_playoffs": 1.0})
 
-    assert off_features["is_playoffs"] == 1.0
-    assert off_prediction == pytest.approx(0.4)
-    assert def_prediction == pytest.approx(0.6)
+    assert prediction == pytest.approx(0.4)
 
 
-def test_player_rating_generator__performance_predictor_context_affects_rating_delta():
+def test_player_rating_generator__performance_features_affect_rating_delta():
     cn = ColumnNames(
         player_id="pid",
         team_id="tid",
@@ -91,14 +66,12 @@ def test_player_rating_generator__performance_predictor_context_affects_rating_d
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
-            coefficients_by_side={
-                "offense": {"intercept": 0.5, "is_playoffs": -0.1},
-                "defense": {"intercept": 0.5, "is_playoffs": 0.1},
-            },
-            predictor_feature_columns=["is_playoffs"],
-            use_sigmoid=False,
+            coefficients={"rating_difference": 0.0, "is_playoffs": -0.1},
+            intercept=0.5,
+            sigmoid=False,
+            requires_centered_target_mean=False,
         ),
-        predictor_feature_columns=["is_playoffs"],
+        performance_features=["is_playoffs"],
         use_off_def_split=False,
         start_harcoded_start_rating=1000.0,
         rating_change_multiplier_offense=100.0,
@@ -114,14 +87,14 @@ def test_player_rating_generator__performance_predictor_context_affects_rating_d
     assert gen._player_def_ratings["P1"].rating_value == pytest.approx(1000.0)
 
 
-def test_team_rating_generator__performance_predictor_context_affects_rating_delta():
+def test_team_rating_generator__performance_features_affect_rating_delta():
     cn = ColumnNames(team_id="tid", match_id="mid", start_date="dt")
     df = pl.DataFrame(
         {
             "tid": ["T1", "T2"],
             "mid": ["M1", "M1"],
             "dt": ["2024-05-01", "2024-05-01"],
-            "perf": [0.4, 0.4],
+            "perf": [0.4, 0.6],
             "is_playoffs": [1, 1],
         }
     )
@@ -129,13 +102,11 @@ def test_team_rating_generator__performance_predictor_context_affects_rating_del
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
-            coefficients_by_side={
-                "offense": {"intercept": 0.0, "is_playoffs": -0.4054651081081643},
-                "defense": {"intercept": 0.0, "is_playoffs": 0.4054651081081642},
-            },
-            predictor_feature_columns=["is_playoffs"],
+            coefficients={"rating_difference": 0.0, "is_playoffs": -0.4054651081081643},
+            sigmoid=True,
         ),
-        predictor_feature_columns=["is_playoffs"],
+        performance_features=["is_playoffs"],
+        use_off_def_split=False,
         start_harcoded_start_rating=1000.0,
         rating_change_multiplier_offense=100.0,
         rating_change_multiplier_defense=100.0,
@@ -144,16 +115,15 @@ def test_team_rating_generator__performance_predictor_context_affects_rating_del
     gen.fit_transform(df)
 
     assert gen._team_off_ratings["T1"].rating_value == pytest.approx(1000.0)
-    assert gen._team_def_ratings["T1"].rating_value == pytest.approx(1000.0)
 
 
-def test_predictor_feature_columns__missing_or_non_numeric_raises():
+def test_performance_features__missing_or_non_numeric_raises():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
     gen = PlayerRatingGenerator(
         performance_column="perf",
         column_names=cn,
         performance_predictor="performance",
-        predictor_feature_columns=["is_playoffs"],
+        performance_features=["is_playoffs"],
     )
     missing_df = pl.DataFrame(
         {
@@ -172,7 +142,18 @@ def test_predictor_feature_columns__missing_or_non_numeric_raises():
         gen.fit_transform(bad_df)
 
 
-def test_player_rating_generator__identity_predictor_accepts_unbounded_performance():
+def test_performance_features__cannot_collide_with_built_ins():
+    cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
+
+    with pytest.raises(ValueError, match="built-in"):
+        PlayerRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            performance_features=["rating_difference"],
+        )
+
+
+def test_player_rating_generator__linear_predictor_accepts_unbounded_performance():
     cn = ColumnNames(
         player_id="pid",
         team_id="tid",
@@ -193,7 +174,11 @@ def test_player_rating_generator__identity_predictor_accepts_unbounded_performan
     gen = PlayerRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        performance_predictor=PerformancePredictor(use_sigmoid=False),
+        performance_predictor=PerformancePredictor(
+            coefficients={"rating_difference": 0.0},
+            sigmoid=False,
+            requires_centered_target_mean=False,
+        ),
         use_off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
@@ -225,54 +210,7 @@ def test_player_rating_generator__sigmoid_predictor_rejects_unbounded_performanc
         gen.fit_transform(df)
 
 
-def test_player_rating_generator__identity_split_requires_defense_performance_column():
-    cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
-
-    with pytest.raises(ValueError, match="defense_performance_column"):
-        PlayerRatingGenerator(
-            performance_column="perf",
-            column_names=cn,
-            performance_predictor=PerformancePredictor(use_sigmoid=False),
-            use_off_def_split=True,
-            rating_mean_adjustment_enabled=False,
-        )
-
-
-def test_player_rating_generator__identity_split_uses_explicit_unbounded_defense_performance():
-    cn = ColumnNames(
-        player_id="pid",
-        team_id="tid",
-        match_id="mid",
-        start_date="dt",
-        participation_weight="pw",
-        defense_participation_weight="dpw",
-    )
-    df = pl.DataFrame(
-        {
-            "pid": ["P1", "P2"],
-            "tid": ["T1", "T2"],
-            "mid": ["M1", "M1"],
-            "dt": ["2024-05-01", "2024-05-01"],
-            "perf": [2.0, -1.0],
-            "def_perf": [3.0, -2.0],
-            "pw": [1.0, 1.0],
-            "dpw": [1.0, 1.0],
-        }
-    )
-    gen = PlayerRatingGenerator(
-        performance_column="perf",
-        column_names=cn,
-        performance_predictor=PerformancePredictor(use_sigmoid=False),
-        defense_performance_column="def_perf",
-        rating_mean_adjustment_enabled=False,
-    )
-
-    gen.fit_transform(df)
-
-    assert gen._player_def_ratings["P1"].rating_value > 1000.0
-
-
-def test_predicted_performance_optimizer__updates_identity_intercept():
+def test_predicted_performance_optimizer__updates_intercept():
     cn = ColumnNames(
         player_id="pid",
         team_id="tid",
@@ -293,7 +231,11 @@ def test_predicted_performance_optimizer__updates_identity_intercept():
     gen = PlayerRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        performance_predictor=PerformancePredictor(use_sigmoid=False),
+        performance_predictor=PerformancePredictor(
+            coefficients={"rating_difference": 0.0},
+            sigmoid=False,
+            requires_centered_target_mean=False,
+        ),
         use_off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
@@ -305,11 +247,11 @@ def test_predicted_performance_optimizer__updates_identity_intercept():
 
     result = optimizer.optimize(df)
 
-    assert result.coefficients_by_side["offense"]["intercept"] > 0.0
+    assert result.intercept > 0.0
     assert result.loss_history[-1] < result.loss_history[0]
 
 
-def test_predicted_performance_optimizer__learns_negative_playoff_offense_coefficient():
+def test_predicted_performance_optimizer__learns_context_feature_coefficient():
     cn = ColumnNames(
         player_id="pid",
         team_id="tid",
@@ -332,13 +274,11 @@ def test_predicted_performance_optimizer__learns_negative_playoff_offense_coeffi
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
-            coefficients_by_side={
-                "offense": {"intercept": 0.0},
-                "defense": {"intercept": 0.0},
-            },
-            predictor_feature_columns=["is_playoffs"],
+            coefficients={"rating_difference": 0.0},
+            requires_centered_target_mean=False,
         ),
-        predictor_feature_columns=["is_playoffs"],
+        performance_features=["is_playoffs"],
+        use_off_def_split=False,
         start_harcoded_start_rating=1000.0,
         rating_mean_adjustment_enabled=False,
     )
@@ -351,4 +291,4 @@ def test_predicted_performance_optimizer__learns_negative_playoff_offense_coeffi
     result = optimizer.optimize(df)
 
     assert result.loss_history[-1] < result.loss_history[0]
-    assert result.coefficients_by_side["offense"]["is_playoffs"] < 0.0
+    assert result.coefficients["is_playoffs"] < 0.0

@@ -592,17 +592,19 @@ def test_default_search_space__excludes_performance_predictor_and_team_start(
 
 
 def test_full_player_rating_search_space__includes_all_params():
-    """Test that full search space includes performance_predictor and team start params."""
+    """Test that full search space includes performance coefficients and team start params."""
     from spforge.hyperparameter_tuning._default_search_spaces import (
         get_full_player_rating_search_space,
     )
 
     full = get_full_player_rating_search_space()
 
-    assert "performance_predictor" in full
+    assert "performance_predictor" not in full
+    assert "rating_diff_coef" in full
+    assert "rating_diff_team_from_entity_coef" in full
+    assert "team_rating_diff_coef" in full
     assert "start_team_rating_subtract" in full
     assert "start_team_weight" in full
     assert "start_min_match_count_team_rating" in full
     assert "rating_change_multiplier_offense" in full
     assert "confidence_weight" in full
-    assert "linear_difference" in full["performance_predictor"].choices

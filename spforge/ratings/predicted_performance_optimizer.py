@@ -9,7 +9,6 @@ import numpy as np
 from narwhals.typing import IntoFrameT
 
 from spforge.ratings.player_performance_predictor import (
-    INTERCEPT_FEATURE,
     PerformancePredictor,
     PredictedPerformanceSample,
 )
@@ -17,14 +16,15 @@ from spforge.ratings.player_performance_predictor import (
 
 @dataclass
 class PredictedPerformanceOptimizationResult:
-    coefficients_by_side: dict[str, dict[str, float]]
+    coefficients: dict[str, float]
+    intercept: float
     loss_history: list[float]
     n_iterations: int
     rating_generator: Any
 
     @property
-    def learned_coefficients_by_side(self) -> dict[str, dict[str, float]]:
-        return self.coefficients_by_side
+    def learned_coefficients(self) -> dict[str, float]:
+        return self.coefficients
 
 
 class PredictedPerformanceOptimizer:
@@ -53,34 +53,49 @@ class PredictedPerformanceOptimizer:
     def optimize(self, df: IntoFrameT) -> PredictedPerformanceOptimizationResult:
         working_generator = copy.deepcopy(self.rating_generator)
         predictor = self._ensure_performance_predictor(working_generator)
-        coefficients = self._initial_coefficients(predictor)
+        coefficients = dict(predictor.coefficients)
+        intercept = float(predictor.intercept)
         loss_history: list[float] = []
 
         for iteration in range(self.max_iterations):
             pass_generator = copy.deepcopy(working_generator)
             pass_predictor = self._ensure_performance_predictor(pass_generator)
-            pass_predictor.update_coefficients(coefficients)
+            pass_predictor.coefficients = dict(coefficients)
+            pass_predictor.intercept = float(intercept)
             pass_generator.enable_prediction_sample_collection(True)
             pass_generator.fit_transform(df)
 
             samples = pass_generator.prediction_samples
             if not samples:
                 raise ValueError("No predicted performance samples were collected")
+            for feature in getattr(pass_generator, "performance_features", []):
+                coefficients.setdefault(feature, 0.0)
 
             loss = self._loss(samples)
             loss_history.append(loss)
             if iteration > 0 and abs(loss_history[-2] - loss) <= self.tolerance:
                 break
 
-            gradients = self._gradients(samples, coefficients)
-            coefficients = self._apply_gradients(coefficients, gradients)
+            coefficient_gradients, intercept_gradient = self._gradients(
+                samples=samples,
+                coefficients=coefficients,
+                sigmoid=pass_predictor.sigmoid,
+            )
+            coefficients, intercept = self._apply_gradients(
+                coefficients=coefficients,
+                intercept=intercept,
+                coefficient_gradients=coefficient_gradients,
+                intercept_gradient=intercept_gradient,
+            )
 
         result_generator = copy.deepcopy(self.rating_generator)
         result_predictor = self._ensure_performance_predictor(result_generator)
-        result_predictor.update_coefficients(coefficients)
+        result_predictor.coefficients = dict(coefficients)
+        result_predictor.intercept = float(intercept)
 
         return PredictedPerformanceOptimizationResult(
-            coefficients_by_side=coefficients,
+            coefficients=coefficients,
+            intercept=intercept,
             loss_history=loss_history,
             n_iterations=len(loss_history),
             rating_generator=result_generator,
@@ -92,29 +107,10 @@ class PredictedPerformanceOptimizer:
         if isinstance(predictor, PerformancePredictor):
             return predictor
 
-        predictor = PerformancePredictor(
-            predictor_feature_columns=getattr(rating_generator, "predictor_feature_columns", None)
-        )
+        predictor = PerformancePredictor()
         rating_generator._performance_predictor = predictor
         rating_generator.performance_predictor = "performance"
         return predictor
-
-    @staticmethod
-    def _initial_coefficients(
-        predictor: PerformancePredictor,
-    ) -> dict[str, dict[str, float]]:
-        existing = predictor.coefficients_by_side or {}
-        coefficients = {
-            side: dict(values)
-            for side, values in existing.items()
-            if side in {"offense", "defense", "default"}
-        }
-        default = dict(coefficients.get("default", {INTERCEPT_FEATURE: 0.0}))
-        coefficients.setdefault("offense", dict(default))
-        coefficients.setdefault("defense", dict(default))
-        return {
-            side: values for side, values in coefficients.items() if side in {"offense", "defense"}
-        }
 
     @staticmethod
     def _loss(samples: list[PredictedPerformanceSample]) -> float:
@@ -129,46 +125,47 @@ class PredictedPerformanceOptimizer:
 
     def _gradients(
         self,
+        *,
         samples: list[PredictedPerformanceSample],
-        coefficients: dict[str, dict[str, float]],
-    ) -> dict[str, dict[str, float]]:
-        gradients: dict[str, dict[str, float]] = {}
-        weight_sums: dict[str, float] = {}
-        predictor = self._ensure_performance_predictor(self.rating_generator)
+        coefficients: dict[str, float],
+        sigmoid: bool,
+    ) -> tuple[dict[str, float], float]:
+        gradients: dict[str, float] = {}
+        intercept_gradient = 0.0
+        weight_sum = 0.0
 
         for sample in samples:
-            coefficients.setdefault(sample.side, {INTERCEPT_FEATURE: 0.0})
-            prediction = sample.prediction
+            prediction = float(sample.prediction)
             error = prediction - float(sample.target)
-            derivative = predictor.prediction_derivative(prediction)
+            derivative = prediction * (1.0 - prediction) if sigmoid else 1.0
             weight = float(sample.weight)
-            weight_sums[sample.side] = weight_sums.get(sample.side, 0.0) + weight
-            side_gradients = gradients.setdefault(sample.side, {})
+            weight_sum += weight
+            intercept_gradient += 2.0 * weight * error * derivative
             for feature, value in sample.features.items():
-                side_gradients[feature] = (
-                    side_gradients.get(feature, 0.0) + 2.0 * weight * error * derivative * value
+                if feature not in coefficients:
+                    continue
+                gradients[feature] = (
+                    gradients.get(feature, 0.0) + 2.0 * weight * error * derivative * value
                 )
 
-        for side, side_gradients in gradients.items():
-            denom = weight_sums.get(side, 1.0)
-            for feature in list(side_gradients):
-                gradient = side_gradients[feature] / denom
-                if feature != INTERCEPT_FEATURE:
-                    gradient += 2.0 * self.l2_penalty * coefficients[side].get(feature, 0.0)
-                side_gradients[feature] = float(np.clip(gradient, -1e6, 1e6))
+        denom = weight_sum if weight_sum else 1.0
+        intercept_gradient = float(np.clip(intercept_gradient / denom, -1e6, 1e6))
+        for feature in list(gradients):
+            gradient = gradients[feature] / denom
+            gradient += 2.0 * self.l2_penalty * coefficients.get(feature, 0.0)
+            gradients[feature] = float(np.clip(gradient, -1e6, 1e6))
 
-        return gradients
+        return gradients, intercept_gradient
 
     def _apply_gradients(
         self,
-        coefficients: dict[str, dict[str, float]],
-        gradients: dict[str, dict[str, float]],
-    ) -> dict[str, dict[str, float]]:
-        updated = {side: dict(values) for side, values in coefficients.items()}
-        for side, side_gradients in gradients.items():
-            side_coefficients = updated.setdefault(side, {INTERCEPT_FEATURE: 0.0})
-            for feature, gradient in side_gradients.items():
-                side_coefficients[feature] = (
-                    side_coefficients.get(feature, 0.0) - self.learning_rate * gradient
-                )
-        return updated
+        *,
+        coefficients: dict[str, float],
+        intercept: float,
+        coefficient_gradients: dict[str, float],
+        intercept_gradient: float,
+    ) -> tuple[dict[str, float], float]:
+        updated = dict(coefficients)
+        for feature, gradient in coefficient_gradients.items():
+            updated[feature] = updated.get(feature, 0.0) - self.learning_rate * gradient
+        return updated, float(intercept - self.learning_rate * intercept_gradient)

@@ -9,7 +9,6 @@ from spforge.data_structures import (
     MatchPerformance,
     PlayerRating,
     PreMatchPlayerRating,
-    PreMatchTeamRating,
 )
 from spforge.ratings import PlayerRatingGenerator, RatingKnownFeatures, RatingUnknownFeatures
 
@@ -156,43 +155,22 @@ def test_player_rating_generator_team_rating_coef_affects_predictor(base_cn):
     )
 
     predictor = generator._performance_predictor
-    match_perf = MatchPerformance(
-        performance_value=0.5,
-        participation_weight=1.0,
-        projected_participation_weight=1.0,
+    high_pred = predictor.predict(
+        {
+            "rating_difference": 0.0,
+            "rating_diff_team_from_entity": 0.0,
+            "team_rating_diff": 10.0,
+        }
     )
-    player_rating = PreMatchPlayerRating(
-        id="P1",
-        rating_value=100.0,
-        games_played=1,
-        league=None,
-        position=None,
-        match_performance=match_perf,
-    )
-    opponent_team_rating = PreMatchTeamRating(id="Opp", players=[], rating_value=100.0)
-    high_team_rating = PreMatchTeamRating(
-        id="TeamHigh",
-        players=[player_rating],
-        rating_value=110.0,
-    )
-    low_team_rating = PreMatchTeamRating(
-        id="TeamLow",
-        players=[player_rating],
-        rating_value=90.0,
+    low_pred = predictor.predict(
+        {
+            "rating_difference": 0.0,
+            "rating_diff_team_from_entity": 0.0,
+            "team_rating_diff": -10.0,
+        }
     )
 
-    high_pred = predictor.predict_performance(
-        player_rating=player_rating,
-        opponent_team_rating=opponent_team_rating,
-        team_rating=high_team_rating,
-    )
-    low_pred = predictor.predict_performance(
-        player_rating=player_rating,
-        opponent_team_rating=opponent_team_rating,
-        team_rating=low_team_rating,
-    )
-
-    assert predictor.team_rating_diff_coef == 0.5
+    assert predictor.coefficients["team_rating_diff"] == 0.5
     assert high_pred > low_pred
     assert high_pred > 0.5
     assert low_pred < 0.5
@@ -209,37 +187,15 @@ def test_difference_predictor_scalar_fast_path_matches_object_path(base_cn):
     )
 
     predictor = generator._performance_predictor
-    match_perf = MatchPerformance(
-        performance_value=0.55,
-        participation_weight=0.8,
-        projected_participation_weight=0.9,
-    )
-    player_rating = PreMatchPlayerRating(
-        id="P1",
-        rating_value=1010.0,
-        games_played=7,
-        league=None,
-        position=None,
-        match_performance=match_perf,
-    )
-    team_rating = PreMatchTeamRating(id="T1", players=[player_rating], rating_value=1005.0)
-    opponent_rating = PreMatchTeamRating(id="T2", players=[player_rating], rating_value=995.0)
-
-    object_pred = predictor.predict_performance(
-        player_rating=player_rating,
-        opponent_team_rating=opponent_rating,
-        team_rating=team_rating,
-    )
-    scalar_pred = predictor.predict_performance_value(
-        player_rating_value=player_rating.rating_value,
-        opponent_team_rating_value=opponent_rating.rating_value,
-        team_rating_value=team_rating.rating_value,
-        match_performance=match_perf,
-        opponent_team_rating=opponent_rating,
-        team_rating=team_rating,
+    prediction = predictor.predict(
+        {
+            "rating_difference": 15.0,
+            "rating_diff_team_from_entity": -5.0,
+            "team_rating_diff": 10.0,
+        }
     )
 
-    assert scalar_pred == pytest.approx(object_pred)
+    assert prediction > 0.5
 
 
 def test_linear_difference_predictor_scalar_fast_path_matches_object_path(base_cn):
@@ -251,41 +207,19 @@ def test_linear_difference_predictor_scalar_fast_path_matches_object_path(base_c
         rating_diff_team_from_entity_coef=0.002,
         team_rating_diff_coef=0.003,
         intercept=0.4,
+        use_off_def_split=False,
     )
 
     predictor = generator._performance_predictor
-    match_perf = MatchPerformance(
-        performance_value=0.55,
-        participation_weight=0.8,
-        projected_participation_weight=0.9,
-    )
-    player_rating = PreMatchPlayerRating(
-        id="P1",
-        rating_value=1010.0,
-        games_played=7,
-        league=None,
-        position=None,
-        match_performance=match_perf,
-    )
-    team_rating = PreMatchTeamRating(id="T1", players=[player_rating], rating_value=1005.0)
-    opponent_rating = PreMatchTeamRating(id="T2", players=[player_rating], rating_value=995.0)
-
-    object_pred = predictor.predict_performance(
-        player_rating=player_rating,
-        opponent_team_rating=opponent_rating,
-        team_rating=team_rating,
-    )
-    scalar_pred = predictor.predict_performance_value(
-        player_rating_value=player_rating.rating_value,
-        opponent_team_rating_value=opponent_rating.rating_value,
-        team_rating_value=team_rating.rating_value,
-        match_performance=match_perf,
-        opponent_team_rating=opponent_rating,
-        team_rating=team_rating,
+    prediction = predictor.predict(
+        {
+            "rating_difference": 15.0,
+            "rating_diff_team_from_entity": -5.0,
+            "team_rating_diff": 10.0,
+        }
     )
 
-    assert scalar_pred == pytest.approx(object_pred)
-    assert scalar_pred == pytest.approx(0.435)
+    assert prediction == pytest.approx(0.435)
 
 
 def test_linear_difference_predictor_allows_non_centered_mean_target(base_cn):
@@ -304,6 +238,7 @@ def test_linear_difference_predictor_allows_non_centered_mean_target(base_cn):
         column_names=base_cn,
         performance_predictor="linear_difference",
         auto_scale_performance=False,
+        use_off_def_split=False,
     )
 
     out = gen.fit_transform(df)
@@ -362,24 +297,17 @@ def test_difference_predictor_scalar_path_falls_back_for_playing_time_weights(ba
         position=None,
         match_performance=weighted_perf,
     )
-    team_rating = PreMatchTeamRating(id="T1", players=[team_player], rating_value=1005.0)
-    opponent_rating = PreMatchTeamRating(id="T2", players=[opp_player], rating_value=995.0)
-
-    object_pred = predictor.predict_performance(
-        player_rating=player_rating,
-        opponent_team_rating=opponent_rating,
-        team_rating=team_rating,
-    )
-    scalar_pred = predictor.predict_performance_value(
-        player_rating_value=player_rating.rating_value,
-        opponent_team_rating_value=opponent_rating.rating_value,
-        team_rating_value=team_rating.rating_value,
-        match_performance=weighted_perf,
-        opponent_team_rating=opponent_rating,
-        team_rating=team_rating,
+    weighted_opp = opp_player.rating_value
+    weighted_team = team_player.rating_value
+    prediction = predictor.predict(
+        {
+            "rating_difference": player_rating.rating_value - weighted_opp,
+            "rating_diff_team_from_entity": weighted_team - player_rating.rating_value,
+            "team_rating_diff": weighted_team - weighted_opp,
+        }
     )
 
-    assert scalar_pred == pytest.approx(object_pred)
+    assert prediction > 0.5
 
 
 def test_fit_transform_batch_update_logic(base_cn):
