@@ -45,6 +45,112 @@ def test_performance_predictor__uses_injected_feature_coefficients():
     assert prediction == pytest.approx(0.4)
 
 
+def test_performance_predictor_fit__learns_linear_context_coefficient():
+    predictor = PerformancePredictor(
+        coefficients={"rating_difference": 0.0, "home": 0.0},
+        sigmoid=False,
+        fit_features=["home"],
+    )
+    df = pl.DataFrame({"home": [0, 0, 1, 1], "perf": [1.0, 1.0, 2.0, 2.0]})
+
+    predictor.fit(df, "perf")
+
+    assert predictor.intercept == pytest.approx(1.0)
+    assert predictor.coefficients["home"] == pytest.approx(1.0)
+    assert predictor.coefficients["rating_difference"] == pytest.approx(0.0)
+    assert predictor.target_mean == pytest.approx(1.5)
+    assert predictor.target_zero_fraction == pytest.approx(0.0)
+
+
+def test_performance_predictor_fit__learns_sigmoid_context_coefficient():
+    predictor = PerformancePredictor(
+        coefficients={"home": 0.0},
+        sigmoid=True,
+        fit_features=["home"],
+    )
+    df = pl.DataFrame({"home": [0, 0, 1, 1], "perf": [0.3, 0.3, 0.7, 0.7]})
+
+    predictor.fit(df, "perf")
+
+    assert predictor.predict({"home": 1.0}) > predictor.predict({"home": 0.0})
+
+
+def test_performance_predictor_fit__requires_fit_features_in_coefficients():
+    with pytest.raises(ValueError, match="fit_features"):
+        PerformancePredictor(coefficients={"rating_difference": 0.0}, fit_features=["home"])
+
+
+def test_performance_predictor_fit__missing_or_non_numeric_columns_raise():
+    predictor = PerformancePredictor(
+        coefficients={"home": 0.0},
+        sigmoid=False,
+        fit_features=["home"],
+    )
+
+    with pytest.raises(ValueError, match="home"):
+        predictor.fit(pl.DataFrame({"perf": [1.0]}), "perf")
+    with pytest.raises(ValueError, match="numeric"):
+        predictor.fit(pl.DataFrame({"home": ["yes"], "perf": [1.0]}), "perf")
+
+
+def test_performance_predictor_fit__sigmoid_requires_unit_target():
+    predictor = PerformancePredictor(
+        coefficients={"home": 0.0},
+        sigmoid=True,
+        fit_features=["home"],
+    )
+
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        predictor.fit(pl.DataFrame({"home": [1], "perf": [2.0]}), "perf")
+
+
+def test_performance_predictor_fit__log1p_learns_skewed_non_negative_target():
+    predictor = PerformancePredictor(
+        coefficients={"home": 0.0},
+        target_model="log1p",
+        fit_features=["home"],
+    )
+    df = pl.DataFrame({"home": [0, 0, 1, 1], "perf": [1.0, 1.0, 7.0, 7.0]})
+
+    predictor.fit(df, "perf")
+
+    assert predictor.selected_target_model == "log1p"
+    assert predictor.predict({"home": 0.0}) == pytest.approx(1.0, abs=1e-5)
+    assert predictor.predict({"home": 1.0}) == pytest.approx(7.0, abs=1e-5)
+
+
+def test_performance_predictor_fit__auto_selects_zero_inflated_log1p_for_sparse_rates():
+    predictor = PerformancePredictor(
+        coefficients={"home": 0.0},
+        target_model="auto",
+        fit_features=["home"],
+    )
+    df = pl.DataFrame(
+        {
+            "home": [0, 0, 0, 1, 0, 1, 0, 1],
+            "block_rate": [0.0, 0.0, 0.0, 0.04, 0.0, 0.05, 0.0, 0.06],
+        }
+    )
+
+    predictor.fit(df, "block_rate")
+
+    assert predictor.selected_target_model == "zero_inflated_log1p"
+    assert predictor.predict({"home": 1.0}) > 0.0
+
+
+def test_performance_predictor_fit__target_model_fits_without_fit_features():
+    predictor = PerformancePredictor(
+        coefficients={"rating_difference": 0.0},
+        target_model="auto",
+    )
+    df = pl.DataFrame({"block_rate": [0.0, 0.0, 0.0, 0.04]})
+
+    predictor.fit(df, "block_rate")
+
+    assert predictor.selected_target_model == "zero_inflated_log1p"
+    assert predictor.predict({"rating_difference": 0.0}) > 0.0
+
+
 def test_create_performance_predictor__keeps_supported_presets():
     difference = create_performance_predictor("difference", sigmoid=False)
     mean = create_performance_predictor("mean", sigmoid=False)
@@ -217,6 +323,38 @@ def test_player_rating_generator__performance_features_affect_rating_delta():
     assert gen._player_def_ratings["P1"].rating_value == pytest.approx(1000.0)
 
 
+def test_player_rating_generator__prefits_context_coefficients_before_rating_updates():
+    cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P3", "P4"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-05-01", "2024-05-01", "2024-05-02", "2024-05-02"],
+            "perf": [2.0, 1.0, 2.0, 1.0],
+            "home": [1, 0, 1, 0],
+        }
+    )
+    predictor = PerformancePredictor(
+        coefficients={"rating_difference": 0.0, "home": 0.0},
+        sigmoid=False,
+        requires_centered_target_mean=False,
+        fit_features=["home"],
+    )
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=predictor,
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+
+    gen.fit_transform(df)
+
+    assert gen._performance_predictor.coefficients["home"] == pytest.approx(1.0)
+    assert gen._performance_predictor.coefficients["rating_difference"] == pytest.approx(0.0)
+
+
 def test_team_rating_generator__performance_features_affect_rating_delta():
     cn = ColumnNames(team_id="tid", match_id="mid", start_date="dt")
     df = pl.DataFrame(
@@ -387,6 +525,89 @@ def test_predicted_performance_optimizer__updates_intercept():
     assert result.loss_history[-1] < result.loss_history[0]
 
 
+def test_predicted_performance_optimizer__uses_target_model_derivative():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2"],
+            "tid": ["T1", "T2"],
+            "mid": ["M1", "M1"],
+            "dt": ["2024-05-01", "2024-05-01"],
+            "perf": [4.0, 4.0],
+            "pw": [1.0, 1.0],
+        }
+    )
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"rating_difference": 0.0},
+            target_model="log1p",
+            fit_intercept=False,
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+    optimizer = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        learning_rate=0.05,
+        max_iterations=4,
+    )
+
+    result = optimizer.optimize(df)
+
+    assert result.loss_history[-1] < result.loss_history[0]
+
+
+def test_predicted_performance_optimizer__returns_fitted_auto_target_model():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P3", "P4"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-05-01", "2024-05-01", "2024-05-02", "2024-05-02"],
+            "perf": [0.0, 0.0, 0.0, 0.04],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+        }
+    )
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"rating_difference": 0.0},
+            target_model="auto",
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+    optimizer = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        learning_rate=0.01,
+        max_iterations=1,
+    )
+
+    result = optimizer.optimize(df)
+    predictor = result.rating_generator._performance_predictor
+
+    assert predictor.selected_target_model == "zero_inflated_log1p"
+    assert predictor.predict({"rating_difference": 0.0}) > 0.0
+
+
 def test_predicted_performance_optimizer__learns_context_feature_coefficient():
     cn = ColumnNames(
         player_id="pid",
@@ -427,3 +648,47 @@ def test_predicted_performance_optimizer__learns_context_feature_coefficient():
 
     assert result.loss_history[-1] < result.loss_history[0]
     assert result.coefficients["is_playoffs"] < 0.0
+
+
+def test_predicted_performance_optimizer__refines_prefit_context_coefficient():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P3", "P4"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-05-01", "2024-05-01", "2024-05-02", "2024-05-02"],
+            "perf": [2.0, 1.0, 2.0, 1.0],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+            "home": [1, 0, 1, 0],
+        }
+    )
+    predictor = PerformancePredictor(
+        coefficients={"rating_difference": 0.0, "home": 0.0},
+        sigmoid=False,
+        requires_centered_target_mean=False,
+        fit_features=["home"],
+    )
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=predictor,
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+    optimizer = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        learning_rate=0.01,
+        max_iterations=2,
+    )
+
+    result = optimizer.optimize(df)
+
+    assert result.coefficients["home"] == pytest.approx(1.0, abs=0.2)
+    assert result.rating_generator._performance_predictor.fit_features == []

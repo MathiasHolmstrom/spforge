@@ -346,6 +346,8 @@ class RatingGenerator(FeatureGenerator):
             df = nw.from_native(self.performance_manager.fit_transform(df))
             assert df[self.performance_manager.ori_performance_column].to_list() == ori_perf_values
 
+        self._performance_predictor.fit(df, self.performance_column)
+
         perf = df[self.performance_column]
         # Filter to finite values for validation (NaN/inf are treated as missing data)
         finite_perf = perf.filter(perf.is_finite())

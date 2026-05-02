@@ -15,7 +15,14 @@ from .league_start_rating_optimizer import (
     LeagueStartRatingOptimizer as LeagueStartRatingOptimizer,
 )
 from .player_performance_predictor import (
+    AutoTargetModel as AutoTargetModel,
+    LinearTargetModel as LinearTargetModel,
+    Log1pTargetModel as Log1pTargetModel,
+    LogisticTargetModel as LogisticTargetModel,
     PerformancePredictor as PerformancePredictor,
+    PerformanceTargetDiagnostics as PerformanceTargetDiagnostics,
+    PerformanceTargetModel as PerformanceTargetModel,
+    ZeroInflatedLog1pTargetModel as ZeroInflatedLog1pTargetModel,
 )
 from .predicted_performance_optimizer import (
     PredictedPerformanceOptimizationResult as PredictedPerformanceOptimizationResult,
