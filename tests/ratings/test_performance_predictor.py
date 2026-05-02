@@ -13,6 +13,8 @@ from spforge.ratings import (
     TeamRatingGenerator,
 )
 from spforge.ratings.player_performance_predictor import (
+    PlayerRatingNonOpponentPerformancePredictor,
+    RatingMeanPerformancePredictor,
     RatingPlayerDifferencePerformancePredictor,
     create_performance_predictor,
 )
@@ -94,6 +96,40 @@ def test_legacy_rating_difference_predictor__unpickles_as_current_predictor():
             "team_rating_diff": -1000.0,
         }
     ) == pytest.approx(0.1)
+
+
+def test_legacy_non_opponent_predictor__unpickles_with_read_only_coef_property():
+    restored = PlayerRatingNonOpponentPerformancePredictor.__new__(
+        PlayerRatingNonOpponentPerformancePredictor
+    )
+    restored.__setstate__(
+        {
+            "coef": 0.002,
+            "last_sample_count": 123,
+            "min_count_for_historical_average": 12,
+        }
+    )
+
+    assert isinstance(restored, PerformancePredictor)
+    assert restored.coef == pytest.approx(0.002)
+    assert restored.predict({"rating_over_reference": 0.0}) == pytest.approx(0.5)
+
+
+def test_legacy_rating_mean_predictor__unpickles_with_read_only_coef_property():
+    restored = RatingMeanPerformancePredictor.__new__(RatingMeanPerformancePredictor)
+    restored.__setstate__(
+        {
+            "coef": 0.003,
+            "max_predict_value": 0.8,
+            "last_sample_count": 50,
+            "sum_ratings": [990.0, 1010.0],
+        }
+    )
+
+    assert isinstance(restored, PerformancePredictor)
+    assert restored.coef == pytest.approx(0.003)
+    assert restored.min_prediction == pytest.approx(0.2)
+    assert restored.max_prediction == pytest.approx(0.8)
 
 
 def test_performance_predictor_fit__learns_linear_context_coefficient():

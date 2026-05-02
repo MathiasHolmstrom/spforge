@@ -505,7 +505,6 @@ class _LegacyPlayerRatingNonOpponentPerformancePredictor(PerformancePredictor):
             coefficients={"rating_over_reference": float(coef)},
             sigmoid=True,
         )
-        self.coef = float(coef)
         self.last_sample_count = int(last_sample_count)
         self.min_count_for_historical_average = int(min_count_for_historical_average)
 
@@ -543,7 +542,6 @@ class _LegacyRatingMeanPerformancePredictor(PerformancePredictor):
             min_prediction=_legacy_clamp_min(max_predict_value),
             max_prediction=_legacy_clamp_max(max_predict_value),
         )
-        self.coef = float(coef)
         self.max_predict_value = float(max_predict_value)
         self.last_sample_count = int(last_sample_count)
         self.sum_ratings: list[float] = []
