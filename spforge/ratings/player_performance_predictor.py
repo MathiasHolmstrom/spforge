@@ -592,7 +592,7 @@ for _alias_name, _alias_class in _legacy_aliases.items():
 
 def create_performance_predictor(
     performance_predictor: PerformancePredictor
-    | Literal["difference", "mean", "ignore_opponent"]
+    | Literal["difference", "mean", "ignore_opponent", "linear_difference"]
     | None = None,
     *,
     performance_coefficients: Mapping[str, float] | None = None,
@@ -649,7 +649,13 @@ def create_performance_predictor(
                 else target_model
             ),
         )
-    if performance_predictor not in {None, "difference", "mean", "ignore_opponent"}:
+    if performance_predictor not in {
+        None,
+        "difference",
+        "mean",
+        "ignore_opponent",
+        "linear_difference",
+    }:
         raise ValueError(f"performance_predictor {performance_predictor} is not supported")
 
     if performance_coefficients is not None:
@@ -668,6 +674,25 @@ def create_performance_predictor(
         )
 
     preset = "difference" if performance_predictor is None else performance_predictor
+    if preset == "linear_difference":
+        coefficients = {"rating_difference": rating_diff_coef}
+        if rating_diff_team_from_entity_coef:
+            coefficients["rating_diff_team_from_entity"] = rating_diff_team_from_entity_coef
+        if team_rating_diff_coef:
+            coefficients["team_rating_diff"] = team_rating_diff_coef
+        return PerformancePredictor(
+            coefficients=coefficients,
+            intercept=intercept,
+            sigmoid=False,
+            min_prediction=0.0 if min_prediction is None else min_prediction,
+            max_prediction=1.0 if max_prediction is None else max_prediction,
+            reference_rating=reference_rating,
+            requires_centered_target_mean=False,
+            fit_features=fit_features,
+            fit_intercept=fit_intercept,
+            fit_regularization=fit_regularization,
+            target_model=target_model,
+        )
     if preset == "mean":
         return PerformancePredictor(
             coefficients={

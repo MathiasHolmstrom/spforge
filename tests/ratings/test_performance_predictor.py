@@ -206,13 +206,19 @@ def test_create_performance_predictor__keeps_supported_presets():
     difference = create_performance_predictor("difference", sigmoid=False)
     mean = create_performance_predictor("mean", sigmoid=False)
     ignore_opponent = create_performance_predictor("ignore_opponent", sigmoid=False)
+    linear_difference = create_performance_predictor("linear_difference")
 
     assert difference.coefficients == {"rating_difference": pytest.approx(0.005757)}
     assert mean.coefficients == {"rating_mean_over_reference": pytest.approx(0.005757)}
     assert ignore_opponent.coefficients == {"rating_over_reference": pytest.approx(0.0015)}
+    assert linear_difference.coefficients == {"rating_difference": pytest.approx(0.005757)}
+    assert linear_difference.sigmoid is False
+    assert linear_difference.min_prediction == pytest.approx(0.0)
+    assert linear_difference.max_prediction == pytest.approx(1.0)
+    assert linear_difference.requires_centered_target_mean is False
 
 
-@pytest.mark.parametrize("preset", ["linear_difference", "performance", "learned_linear"])
+@pytest.mark.parametrize("preset", ["performance", "learned_linear"])
 def test_create_performance_predictor__rejects_removed_presets(preset):
     with pytest.raises(ValueError, match="not supported"):
         create_performance_predictor(preset)

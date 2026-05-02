@@ -47,7 +47,7 @@ BUILT_IN_PERFORMANCE_FEATURES = {
     "rating_mean_over_reference",
 }
 
-PerformancePredictorPreset = Literal["difference", "mean", "ignore_opponent"]
+PerformancePredictorPreset = Literal["difference", "mean", "ignore_opponent", "linear_difference"]
 
 
 class RatingGenerator(FeatureGenerator):
