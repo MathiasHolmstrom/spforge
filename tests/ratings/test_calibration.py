@@ -184,4 +184,4 @@ def test_calibration_not_applied_to_difference_predictor(calibration_cn):
     )
     gen.fit_transform(df)
 
-    assert not hasattr(gen._performance_predictor, "_reference_rating")
+    assert gen._performance_predictor._reference_rating == 1000.0
