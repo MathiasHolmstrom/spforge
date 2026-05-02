@@ -199,6 +199,17 @@ class RatingGenerator(FeatureGenerator):
             self._performance_features = [
                 feature for feature in coefficients if feature not in BUILT_IN_PERFORMANCE_FEATURES
             ]
+        if not hasattr(self, "_performance_predictor_preset"):
+            predictor = getattr(self, "_performance_predictor", None)
+            coefficient_keys = set(getattr(predictor, "coefficients", {}))
+            if coefficient_keys == {"rating_mean_over_reference"}:
+                self._performance_predictor_preset = "mean"
+            elif coefficient_keys == {"rating_over_reference"}:
+                self._performance_predictor_preset = "ignore_opponent"
+            elif getattr(predictor, "sigmoid", True):
+                self._performance_predictor_preset = "difference"
+            else:
+                self._performance_predictor_preset = "linear_difference"
 
     def _record_prediction_sample(
         self,
