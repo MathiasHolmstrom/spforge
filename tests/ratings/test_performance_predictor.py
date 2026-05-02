@@ -6,6 +6,7 @@ import pytest
 from spforge.data_structures import ColumnNames
 from spforge.ratings import (
     PerformancePredictor,
+    PlayerPerformanceRatingGenerator,
     PlayerRatingGenerator,
     PredictedPerformanceOptimizer,
     RatingKnownFeatures,
@@ -293,15 +294,16 @@ def test_create_performance_predictor__rejects_removed_presets_even_with_coeffic
         create_performance_predictor("performance", performance_coefficients={"is_playoffs": 0.0})
 
 
-def test_rating_generator__removed_participation_weight_coef_fails_fast():
+def test_rating_generator__legacy_participation_weight_coef_is_still_accepted():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
 
-    with pytest.raises(TypeError, match="participation_weight_coef"):
-        PlayerRatingGenerator(
-            performance_column="perf",
-            column_names=cn,
-            participation_weight_coef=0.1,
-        )
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        participation_weight_coef=0.1,
+    )
+
+    assert gen._performance_predictor.participation_weight_coef == pytest.approx(0.1)
 
 
 def test_create_performance_predictor__explicit_coefficients_override_predictor_coefficients():
@@ -329,7 +331,7 @@ def test_create_performance_predictor__max_predict_value_keeps_legacy_lower_clam
     assert predictor.predict({"rating_difference": -1000.0}) == pytest.approx(0.1)
 
 
-def test_rating_generator__coefficients_override_preset_compatibility_side_effects():
+def test_performance_rating_generator__coefficients_override_preset_side_effects():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
     df = pl.DataFrame(
         {
@@ -341,7 +343,7 @@ def test_rating_generator__coefficients_override_preset_compatibility_side_effec
             "is_playoffs": [1, 1],
         }
     )
-    gen = PlayerRatingGenerator(
+    gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
         performance_predictor="ignore_opponent",
@@ -401,7 +403,7 @@ def test_rating_generator__supported_presets_keep_legacy_default_features(preset
     assert gen.features_out == [f"{expected_feature}_perf"]
 
 
-def test_player_rating_generator__performance_features_affect_rating_delta():
+def test_performance_rating_generator__performance_features_affect_rating_delta():
     cn = ColumnNames(
         player_id="pid",
         team_id="tid",
@@ -420,7 +422,7 @@ def test_player_rating_generator__performance_features_affect_rating_delta():
             "is_playoffs": [1, 1, 1, 1],
         }
     )
-    gen = PlayerRatingGenerator(
+    gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
@@ -444,7 +446,7 @@ def test_player_rating_generator__performance_features_affect_rating_delta():
     assert gen._player_def_ratings["P1"].rating_value == pytest.approx(1000.0)
 
 
-def test_player_rating_generator__prefits_context_coefficients_before_rating_updates():
+def test_performance_rating_generator__prefits_context_coefficients_before_rating_updates():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
     df = pl.DataFrame(
         {
@@ -462,7 +464,7 @@ def test_player_rating_generator__prefits_context_coefficients_before_rating_upd
         requires_centered_target_mean=False,
         fit_features=["home"],
     )
-    gen = PlayerRatingGenerator(
+    gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
         performance_predictor=predictor,
@@ -476,36 +478,27 @@ def test_player_rating_generator__prefits_context_coefficients_before_rating_upd
     assert gen._performance_predictor.coefficients["rating_difference"] == pytest.approx(0.0)
 
 
-def test_team_rating_generator__performance_features_affect_rating_delta():
+def test_team_rating_generator__rejects_new_performance_predictor_api():
     cn = ColumnNames(team_id="tid", match_id="mid", start_date="dt")
-    df = pl.DataFrame(
-        {
-            "tid": ["T1", "T2"],
-            "mid": ["M1", "M1"],
-            "dt": ["2024-05-01", "2024-05-01"],
-            "perf": [0.4, 0.6],
-            "is_playoffs": [1, 1],
-        }
-    )
-    gen = TeamRatingGenerator(
-        performance_column="perf",
-        column_names=cn,
-        performance_predictor=PerformancePredictor(sigmoid=True),
-        performance_coefficients={"rating_difference": 0.0, "is_playoffs": -0.4054651081081643},
-        use_off_def_split=False,
-        start_harcoded_start_rating=1000.0,
-        rating_change_multiplier_offense=100.0,
-        rating_change_multiplier_defense=100.0,
-    )
-
-    gen.fit_transform(df)
-
-    assert gen._team_off_ratings["T1"].rating_value == pytest.approx(1000.0)
+    with pytest.raises(ValueError, match="not supported"):
+        TeamRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            performance_predictor=PerformancePredictor(sigmoid=True),
+            performance_coefficients={
+                "rating_difference": 0.0,
+                "is_playoffs": -0.4054651081081643,
+            },
+            use_off_def_split=False,
+            start_harcoded_start_rating=1000.0,
+            rating_change_multiplier_offense=100.0,
+            rating_change_multiplier_defense=100.0,
+        )
 
 
 def test_performance_features__missing_or_non_numeric_raises():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
-    gen = PlayerRatingGenerator(
+    gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
         performance_coefficients={"rating_difference": 0.0, "is_playoffs": 0.0},
@@ -529,7 +522,7 @@ def test_performance_features__missing_or_non_numeric_raises():
 
 def test_performance_coefficients__built_ins_do_not_require_dataframe_columns():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
-    gen = PlayerRatingGenerator(
+    gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
         performance_coefficients={"rating_difference": 0.0},
@@ -548,7 +541,7 @@ def test_performance_coefficients__built_ins_do_not_require_dataframe_columns():
     assert gen.fit_transform(df).height == 2
 
 
-def test_player_rating_generator__linear_predictor_accepts_unbounded_performance():
+def test_performance_rating_generator__linear_predictor_accepts_unbounded_performance():
     cn = ColumnNames(
         player_id="pid",
         team_id="tid",
@@ -566,7 +559,7 @@ def test_player_rating_generator__linear_predictor_accepts_unbounded_performance
             "pw": [1.0, 1.0],
         }
     )
-    gen = PlayerRatingGenerator(
+    gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
@@ -583,7 +576,7 @@ def test_player_rating_generator__linear_predictor_accepts_unbounded_performance
     assert out.height == 2
 
 
-def test_player_rating_generator__sigmoid_predictor_rejects_unbounded_performance():
+def test_performance_rating_generator__sigmoid_predictor_rejects_unbounded_performance():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
     df = pl.DataFrame(
         {
@@ -594,14 +587,14 @@ def test_player_rating_generator__sigmoid_predictor_rejects_unbounded_performanc
             "perf": [2.0, -1.0],
         }
     )
-    gen = PlayerRatingGenerator(
+    gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(),
         rating_mean_adjustment_enabled=False,
     )
 
-    with pytest.raises(ValueError, match="auto_scale_performance"):
+    with pytest.raises(ValueError, match="logistic performance target"):
         gen.fit_transform(df)
 
 
@@ -623,7 +616,7 @@ def test_predicted_performance_optimizer__updates_intercept():
             "pw": [1.0, 1.0],
         }
     )
-    gen = PlayerRatingGenerator(
+    gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
@@ -646,6 +639,75 @@ def test_predicted_performance_optimizer__updates_intercept():
     assert result.loss_history[-1] < result.loss_history[0]
 
 
+def test_predicted_performance_optimizer__supports_performance_rating_generator():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P1", "P2"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-05-01", "2024-05-01", "2024-05-02", "2024-05-02"],
+            "perf": [0.0, 1.0, 0.2, 0.8],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        use_off_def_split=False,
+    )
+    optimizer = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        learning_rate=0.01,
+        max_iterations=1,
+    )
+
+    result = optimizer.optimize(df)
+
+    assert isinstance(result.rating_generator, PlayerPerformanceRatingGenerator)
+    assert result.loss_history
+    assert result.coefficients["player_rating"] != 0.0
+
+
+def test_performance_rating_generator__prediction_samples_are_offense_only():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P1", "P2"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-05-01", "2024-05-01", "2024-05-02", "2024-05-02"],
+            "perf": [0.1, 0.2, 0.3, 0.4],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        rating_mean_adjustment_enabled=False,
+    )
+
+    gen.enable_prediction_sample_collection(True)
+    gen.fit_transform(df)
+
+    assert len(gen.prediction_samples) == df.height
+    assert sorted(sample.target for sample in gen.prediction_samples) == pytest.approx(
+        sorted(df["perf"].to_list())
+    )
+
+
 def test_predicted_performance_optimizer__uses_target_model_derivative():
     cn = ColumnNames(
         player_id="pid",
@@ -664,7 +726,7 @@ def test_predicted_performance_optimizer__uses_target_model_derivative():
             "pw": [1.0, 1.0],
         }
     )
-    gen = PlayerRatingGenerator(
+    gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
@@ -687,6 +749,50 @@ def test_predicted_performance_optimizer__uses_target_model_derivative():
     assert result.loss_history[-1] < result.loss_history[0]
 
 
+def test_predicted_performance_optimizer__rejects_non_offense_sample_target():
+    cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
+    gen = PlayerPerformanceRatingGenerator(performance_column="perf", column_names=cn)
+
+    with pytest.raises(ValueError, match="Only offense"):
+        PredictedPerformanceOptimizer(gen, sample_target="defense")
+
+
+def test_predicted_performance_optimizer__keeps_best_loss_with_aggressive_step():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P1", "P2"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-05-01", "2024-05-01", "2024-05-02", "2024-05-02"],
+            "perf": [0.01, 0.02, 0.03, 0.04],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        rating_mean_adjustment_enabled=False,
+    )
+    optimizer = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        learning_rate=100.0,
+        max_iterations=5,
+        backtracking_steps=0,
+    )
+
+    result = optimizer.optimize(df)
+
+    assert result.loss_history
+    assert result.loss_history[-1] == min(result.loss_history)
+
+
 def test_predicted_performance_optimizer__returns_fitted_auto_target_model():
     cn = ColumnNames(
         player_id="pid",
@@ -705,7 +811,7 @@ def test_predicted_performance_optimizer__returns_fitted_auto_target_model():
             "pw": [1.0, 1.0, 1.0, 1.0],
         }
     )
-    gen = PlayerRatingGenerator(
+    gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
@@ -748,7 +854,7 @@ def test_predicted_performance_optimizer__learns_context_feature_coefficient():
             "is_playoffs": [1, 1, 1, 1],
         }
     )
-    gen = PlayerRatingGenerator(
+    gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
@@ -796,7 +902,7 @@ def test_predicted_performance_optimizer__refines_prefit_context_coefficient():
         requires_centered_target_mean=False,
         fit_features=["home"],
     )
-    gen = PlayerRatingGenerator(
+    gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
         performance_predictor=predictor,

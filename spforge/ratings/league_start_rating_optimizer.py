@@ -174,9 +174,14 @@ class LeagueStartRatingOptimizer:
                 continue
             league = row[league_key]
             mean_error = row["mean_error"]
-            base_rating = updated.get(league, DEFAULT_START_RATING)
+            base_rating = updated.get(league, self._default_start_rating(rating_generator))
             updated[league] = base_rating + self.learning_rate * mean_error * scale
         return updated
+
+    def _default_start_rating(self, rating_generator: object) -> float:
+        start_gen = getattr(rating_generator, "start_rating_generator", None)
+        default_start = getattr(start_gen, "default_start_rating", DEFAULT_START_RATING)
+        return float(default_start)
 
     def _league_column_name(self, rating_generator: object) -> str:
         column_names = getattr(rating_generator, "column_names", None)

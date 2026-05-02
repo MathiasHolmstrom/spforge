@@ -4,7 +4,11 @@ from spforge.distributions import (
     StudentTDistributionEstimator,
 )
 from spforge.hyperparameter_tuning._tuner import ParamSpec
-from spforge.ratings import PlayerRatingGenerator, TeamRatingGenerator
+from spforge.ratings import (
+    PlayerPerformanceRatingGenerator,
+    PlayerRatingGenerator,
+    TeamRatingGenerator,
+)
 
 
 def _is_lightgbm_estimator(obj: object) -> bool:
@@ -174,6 +178,38 @@ def get_default_player_rating_search_space() -> dict[str, ParamSpec]:
     }
 
 
+def get_default_player_performance_rating_search_space() -> dict[str, ParamSpec]:
+    return {
+        "rating_change_multiplier_offense": ParamSpec(
+            param_type="float",
+            low=0.005,
+            high=0.5,
+            log=True,
+        ),
+        "rating_change_multiplier_defense": ParamSpec(
+            param_type="float",
+            low=0.005,
+            high=0.5,
+            log=True,
+        ),
+        "confidence_weight": ParamSpec(
+            param_type="float",
+            low=0.0,
+            high=0.3,
+        ),
+        "confidence_value_denom": ParamSpec(
+            param_type="float",
+            low=20.0,
+            high=300.0,
+        ),
+        "confidence_max_sum": ParamSpec(
+            param_type="float",
+            low=10.0,
+            high=150.0,
+        ),
+    }
+
+
 def get_full_player_rating_search_space() -> dict[str, ParamSpec]:
     """
     Full search space for PlayerRatingGenerator including all tunable parameters.
@@ -278,7 +314,9 @@ def get_default_search_space(
     Raises:
         TypeError: If rating_generator is not a recognized type
     """
-    if isinstance(rating_generator, PlayerRatingGenerator):
+    if isinstance(rating_generator, PlayerPerformanceRatingGenerator):
+        return get_default_player_performance_rating_search_space()
+    elif isinstance(rating_generator, PlayerRatingGenerator):
         return get_default_player_rating_search_space()
     elif isinstance(rating_generator, TeamRatingGenerator):
         return get_default_team_rating_search_space()
