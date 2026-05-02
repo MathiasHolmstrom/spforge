@@ -53,17 +53,30 @@ class PredictedPerformanceOptimizer:
     def optimize(self, df: IntoFrameT) -> PredictedPerformanceOptimizationResult:
         working_generator = copy.deepcopy(self.rating_generator)
         predictor = self._ensure_performance_predictor(working_generator)
-        coefficients = dict(predictor.coefficients)
-        intercept = float(predictor.intercept)
+        fit_features = list(getattr(predictor, "fit_features", []))
+        should_prefit = fit_features or getattr(predictor, "_target_model_explicit", False)
+        if should_prefit:
+            prefit_generator = copy.deepcopy(working_generator)
+            prefit_generator.fit_transform(df)
+            prefit_predictor = self._ensure_performance_predictor(prefit_generator)
+            coefficients = dict(prefit_predictor.coefficients)
+            intercept = float(prefit_predictor.intercept)
+        else:
+            coefficients = dict(predictor.coefficients)
+            intercept = float(predictor.intercept)
         loss_history: list[float] = []
+        fitted_predictor: PerformancePredictor | None = None
 
         for iteration in range(self.max_iterations):
             pass_generator = copy.deepcopy(working_generator)
             pass_predictor = self._ensure_performance_predictor(pass_generator)
             pass_predictor.coefficients = dict(coefficients)
             pass_predictor.intercept = float(intercept)
+            pass_predictor.fit_features = []
+            pass_predictor._target_model_explicit = False
             pass_generator.enable_prediction_sample_collection(True)
             pass_generator.fit_transform(df)
+            fitted_predictor = pass_predictor
 
             samples = pass_generator.prediction_samples
             if not samples:
@@ -77,7 +90,7 @@ class PredictedPerformanceOptimizer:
             coefficient_gradients, intercept_gradient = self._gradients(
                 samples=samples,
                 coefficients=coefficients,
-                sigmoid=pass_predictor.sigmoid,
+                predictor=pass_predictor,
             )
             coefficients, intercept = self._apply_gradients(
                 coefficients=coefficients,
@@ -90,6 +103,19 @@ class PredictedPerformanceOptimizer:
         result_predictor = self._ensure_performance_predictor(result_generator)
         result_predictor.coefficients = dict(coefficients)
         result_predictor.intercept = float(intercept)
+        if fitted_predictor is not None:
+            result_predictor.target_model = copy.deepcopy(fitted_predictor.target_model)
+            result_predictor.target_model_name = fitted_predictor.target_model_name
+            result_predictor.selected_target_model = fitted_predictor.selected_target_model
+            result_predictor.sigmoid = fitted_predictor.sigmoid
+            result_predictor.target_diagnostics = fitted_predictor.target_diagnostics
+            result_predictor.target_mean = fitted_predictor.target_mean
+            result_predictor.target_std = fitted_predictor.target_std
+            result_predictor.target_zero_fraction = fitted_predictor.target_zero_fraction
+            result_predictor.target_min = fitted_predictor.target_min
+            result_predictor.target_max = fitted_predictor.target_max
+        result_predictor.fit_features = []
+        result_predictor._target_model_explicit = False
 
         return PredictedPerformanceOptimizationResult(
             coefficients=coefficients,
@@ -126,7 +152,7 @@ class PredictedPerformanceOptimizer:
         *,
         samples: list[PredictedPerformanceSample],
         coefficients: dict[str, float],
-        sigmoid: bool,
+        predictor: PerformancePredictor,
     ) -> tuple[dict[str, float], float]:
         gradients: dict[str, float] = {}
         intercept_gradient = 0.0
@@ -135,7 +161,7 @@ class PredictedPerformanceOptimizer:
         for sample in samples:
             prediction = float(sample.prediction)
             error = prediction - float(sample.target)
-            derivative = prediction * (1.0 - prediction) if sigmoid else 1.0
+            derivative = predictor._prediction_derivative(sample.features)
             weight = float(sample.weight)
             weight_sum += weight
             intercept_gradient += 2.0 * weight * error * derivative
