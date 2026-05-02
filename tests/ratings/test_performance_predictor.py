@@ -13,6 +13,7 @@ from spforge.ratings import (
     TeamRatingGenerator,
 )
 from spforge.ratings.player_performance_predictor import (
+    LinearRatingDifferencePerformancePredictor,
     PlayerRatingNonOpponentPerformancePredictor,
     RatingMeanPerformancePredictor,
     RatingPlayerDifferencePerformancePredictor,
@@ -96,6 +97,33 @@ def test_legacy_rating_difference_predictor__unpickles_as_current_predictor():
             "team_rating_diff": -1000.0,
         }
     ) == pytest.approx(0.1)
+
+
+def test_legacy_linear_rating_difference_predictor__unpickles_as_current_predictor():
+    restored = LinearRatingDifferencePerformancePredictor.__new__(
+        LinearRatingDifferencePerformancePredictor
+    )
+    restored.__setstate__(
+        {
+            "rating_diff_coef": 0.01,
+            "rating_diff_team_from_entity_coef": 0.02,
+            "team_rating_diff_coef": 0.03,
+            "intercept": 0.4,
+            "min_predict_value": 0.1,
+            "max_predict_value": 0.9,
+        }
+    )
+
+    assert isinstance(restored, PerformancePredictor)
+    assert restored.sigmoid is False
+    assert restored.requires_centered_target_mean is False
+    assert restored.predict(
+        {
+            "rating_difference": 1.0,
+            "rating_diff_team_from_entity": 2.0,
+            "team_rating_diff": 3.0,
+        }
+    ) == pytest.approx(0.54)
 
 
 def test_legacy_non_opponent_predictor__unpickles_with_read_only_coef_property():

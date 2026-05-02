@@ -494,6 +494,68 @@ class _LegacyRatingPlayerDifferencePerformancePredictor(PerformancePredictor):
         )
 
 
+class _LegacyLinearRatingDifferencePerformancePredictor(PerformancePredictor):
+    requires_centered_target_mean = False
+
+    def __init__(
+        self,
+        rating_diff_coef: float = 0.001,
+        rating_diff_team_from_entity_coef: float = 0.0,
+        team_rating_diff_coef: float = 0.0,
+        intercept: float = 0.5,
+        min_predict_value: float = 0.0,
+        max_predict_value: float = 1.0,
+    ) -> None:
+        coefficients = {"rating_difference": float(rating_diff_coef)}
+        if rating_diff_team_from_entity_coef:
+            coefficients["rating_diff_team_from_entity"] = float(rating_diff_team_from_entity_coef)
+        if team_rating_diff_coef:
+            coefficients["team_rating_diff"] = float(team_rating_diff_coef)
+        super().__init__(
+            coefficients=coefficients,
+            intercept=intercept,
+            sigmoid=False,
+            min_prediction=min_predict_value,
+            max_prediction=max_predict_value,
+            requires_centered_target_mean=False,
+        )
+        self.rating_diff_coef = float(rating_diff_coef)
+        self.rating_diff_team_from_entity_coef = float(rating_diff_team_from_entity_coef)
+        self.team_rating_diff_coef = float(team_rating_diff_coef)
+        self.min_predict_value = float(min_predict_value)
+        self.max_predict_value = float(max_predict_value)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__init__(
+            rating_diff_coef=float(state.get("rating_diff_coef", 0.001)),
+            rating_diff_team_from_entity_coef=float(
+                state.get("rating_diff_team_from_entity_coef", 0.0)
+            ),
+            team_rating_diff_coef=float(state.get("team_rating_diff_coef", 0.0)),
+            intercept=float(state.get("intercept", 0.5)),
+            min_predict_value=float(state.get("min_predict_value", 0.0)),
+            max_predict_value=float(state.get("max_predict_value", 1.0)),
+        )
+        for key, value in state.items():
+            if not hasattr(self, key):
+                setattr(self, key, value)
+
+    def predict_performance_value(
+        self,
+        player_rating_value: float,
+        opponent_team_rating_value: float,
+        team_rating_value: float,
+        **_: Any,
+    ) -> float:
+        return self.predict(
+            {
+                "rating_difference": player_rating_value - opponent_team_rating_value,
+                "rating_diff_team_from_entity": team_rating_value - player_rating_value,
+                "team_rating_diff": team_rating_value - opponent_team_rating_value,
+            }
+        )
+
+
 class _LegacyPlayerRatingNonOpponentPerformancePredictor(PerformancePredictor):
     def __init__(
         self,
@@ -577,6 +639,7 @@ class _LegacyRatingMeanPerformancePredictor(PerformancePredictor):
 _legacy_aliases = {
     "PlayerPerformancePredictor": PerformancePredictor,
     "RatingPlayerDifferencePerformancePredictor": _LegacyRatingPlayerDifferencePerformancePredictor,
+    "LinearRatingDifferencePerformancePredictor": _LegacyLinearRatingDifferencePerformancePredictor,
     "PlayerRatingNonOpponentPerformancePredictor": _LegacyPlayerRatingNonOpponentPerformancePredictor,
     "RatingMeanPerformancePredictor": _LegacyRatingMeanPerformancePredictor,
 }
