@@ -608,3 +608,37 @@ def test_full_player_rating_search_space__includes_all_params():
     assert "start_min_match_count_team_rating" in full
     assert "rating_change_multiplier_offense" in full
     assert "confidence_weight" in full
+
+
+def test_rating_tuner__filters_difference_coefficients_for_mean_predictor(
+    player_column_names,
+    cross_validator,
+    scorer,
+):
+    from spforge.hyperparameter_tuning._default_search_spaces import (
+        get_full_player_rating_search_space,
+    )
+
+    generator = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=player_column_names,
+        performance_predictor="mean",
+        auto_scale_performance=True,
+    )
+    tuner = RatingHyperparameterTuner(
+        rating_generator=generator,
+        cross_validator=cross_validator,
+        scorer=scorer,
+        direction="minimize",
+        n_trials=1,
+        show_progress_bar=False,
+    )
+
+    filtered = tuner._filter_performance_coefficient_search_space(
+        get_full_player_rating_search_space()
+    )
+
+    assert "rating_diff_coef" not in filtered
+    assert "rating_diff_team_from_entity_coef" not in filtered
+    assert "team_rating_diff_coef" not in filtered
+    assert "coef" in filtered

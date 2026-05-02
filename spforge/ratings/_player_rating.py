@@ -378,7 +378,7 @@ class PlayerRatingGenerator(RatingGenerator):
         self._player_def_ratings = {}
         self._matches_since_last_adjustment_check = 0
         self.start_rating_generator.reset()
-        self._performance_predictor.reset()
+        self._reset_performance_predictor_state()
 
     def _apply_rating_mean_adjustment(self, current_day_number: int) -> None:
         """Adjust active player ratings to maintain target mean."""
@@ -1154,6 +1154,8 @@ class PlayerRatingGenerator(RatingGenerator):
         )
         rating_mean = 0.5 * player_rating_value + 0.5 * opponent_rating_value
         reference_rating = self._performance_predictor.reference_rating
+        if self._performance_predictor_preset == "mean":
+            reference_rating = self._rating_mean_reference(player_rating_value)
         team_rating_diff = team_rating_value - opponent_rating_value
 
         features = {

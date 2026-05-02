@@ -8,6 +8,7 @@ from typing import Literal
 DEFAULT_RATING_DIFFERENCE_COEF = 0.005757
 DEFAULT_REFERENCE_RATING_COEF = 0.0015
 DEFAULT_REFERENCE_RATING = 1000.0
+DEFAULT_RATING_MEAN_COEF = 0.005757
 
 
 @dataclass(slots=True)
@@ -95,7 +96,7 @@ def create_performance_predictor(
     rating_diff_coef: float = DEFAULT_RATING_DIFFERENCE_COEF,
     rating_diff_team_from_entity_coef: float = 0.0,
     team_rating_diff_coef: float = 0.0,
-    coef: float = DEFAULT_REFERENCE_RATING_COEF,
+    coef: float | None = None,
     intercept: float = 0.0,
     sigmoid: bool = True,
     min_prediction: float | None = None,
@@ -104,11 +105,19 @@ def create_performance_predictor(
     max_predict_value: float | None = None,
     reference_rating: float = DEFAULT_REFERENCE_RATING,
     requires_centered_target_mean: bool = True,
+    last_sample_count: int = 1500,
+    min_count_for_historical_average: int = 200,
 ) -> PerformancePredictor:
     if min_predict_value is not None:
         min_prediction = min_predict_value
     if max_predict_value is not None:
+        if min_prediction is None:
+            min_prediction = 1 - max_predict_value
         max_prediction = max_predict_value
+    if last_sample_count < 1:
+        raise ValueError("last_sample_count must be positive")
+    if min_count_for_historical_average < 1:
+        raise ValueError("min_count_for_historical_average must be positive")
 
     if isinstance(performance_predictor, PerformancePredictor):
         if performance_coefficients is None:
@@ -122,6 +131,8 @@ def create_performance_predictor(
             reference_rating=performance_predictor.reference_rating,
             requires_centered_target_mean=performance_predictor.requires_centered_target_mean,
         )
+    if performance_predictor not in {None, "difference", "mean", "ignore_opponent"}:
+        raise ValueError(f"performance_predictor {performance_predictor} is not supported")
 
     if performance_coefficients is not None:
         return PerformancePredictor(
@@ -137,19 +148,9 @@ def create_performance_predictor(
     preset = "difference" if performance_predictor is None else performance_predictor
     if preset == "mean":
         return PerformancePredictor(
-            coefficients={"rating_mean_over_reference": coef},
-            intercept=intercept,
-            sigmoid=sigmoid,
-            min_prediction=(
-                1 - max_predict_value if max_predict_value is not None else min_prediction
-            ),
-            max_prediction=max_prediction,
-            reference_rating=reference_rating,
-            requires_centered_target_mean=requires_centered_target_mean,
-        )
-    if preset == "ignore_opponent":
-        return PerformancePredictor(
-            coefficients={"rating_over_reference": coef},
+            coefficients={
+                "rating_mean_over_reference": (DEFAULT_RATING_MEAN_COEF if coef is None else coef)
+            },
             intercept=intercept,
             sigmoid=sigmoid,
             min_prediction=min_prediction,
@@ -157,9 +158,18 @@ def create_performance_predictor(
             reference_rating=reference_rating,
             requires_centered_target_mean=requires_centered_target_mean,
         )
-    if preset != "difference":
-        raise ValueError(f"performance_predictor {performance_predictor} is not supported")
-
+    if preset == "ignore_opponent":
+        return PerformancePredictor(
+            coefficients={
+                "rating_over_reference": DEFAULT_REFERENCE_RATING_COEF if coef is None else coef
+            },
+            intercept=intercept,
+            sigmoid=sigmoid,
+            min_prediction=min_prediction,
+            max_prediction=max_prediction,
+            reference_rating=reference_rating,
+            requires_centered_target_mean=requires_centered_target_mean,
+        )
     coefficients = {"rating_difference": rating_diff_coef}
     if rating_diff_team_from_entity_coef:
         coefficients["rating_diff_team_from_entity"] = rating_diff_team_from_entity_coef

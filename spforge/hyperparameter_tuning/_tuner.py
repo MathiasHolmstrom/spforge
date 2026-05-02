@@ -187,6 +187,7 @@ class RatingHyperparameterTuner:
 
         default_search_space = get_default_search_space(self.rating_generator)
         search_space = self._merge_search_spaces(self.custom_search_space, default_search_space)
+        search_space = self._filter_performance_coefficient_search_space(search_space)
 
         study = optuna.create_study(
             direction=self.direction,
@@ -328,6 +329,39 @@ class RatingHyperparameterTuner:
             merged.pop(param_name, None)
 
         return merged
+
+    def _filter_performance_coefficient_search_space(
+        self, search_space: dict[str, ParamSpec]
+    ) -> dict[str, ParamSpec]:
+        predictor = getattr(self.rating_generator, "_performance_predictor", None)
+        coefficients = getattr(predictor, "coefficients", None)
+        if not isinstance(coefficients, dict):
+            return search_space
+
+        filtered = dict(search_space)
+        coefficient_params = {
+            "rating_diff_coef": "rating_difference",
+            "rating_diff_team_from_entity_coef": "rating_diff_team_from_entity",
+            "team_rating_diff_coef": "team_rating_diff",
+        }
+        for param_name, feature_name in coefficient_params.items():
+            if feature_name not in coefficients:
+                filtered.pop(param_name, None)
+
+        if len(coefficients) == 1:
+            feature_name = next(iter(coefficients))
+            if feature_name in {"rating_mean_over_reference", "rating_over_reference"}:
+                filtered.setdefault(
+                    "coef",
+                    ParamSpec(
+                        param_type="float",
+                        low=0.0005,
+                        high=0.02,
+                        log=True,
+                    ),
+                )
+
+        return filtered
 
     @staticmethod
     def _aggregate_score(score: float | dict) -> float:

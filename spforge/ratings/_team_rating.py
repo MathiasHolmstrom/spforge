@@ -210,6 +210,8 @@ class TeamRatingGenerator(RatingGenerator):
         rating_difference = float(rating_value - opponent_team_rating_value)
         rating_mean = float(0.5 * rating_value + 0.5 * opponent_team_rating_value)
         reference_rating = self._performance_predictor.reference_rating
+        if self._performance_predictor_preset == "mean":
+            reference_rating = self._rating_mean_reference(rating_value)
         features = {
             "team_rating": float(rating_value),
             "rating": float(rating_value),

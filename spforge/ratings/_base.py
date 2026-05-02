@@ -80,9 +80,12 @@ class RatingGenerator(FeatureGenerator):
                 "performance_features has been removed; include dataframe context feature names "
                 "in performance_coefficients instead"
             )
-        if isinstance(performance_predictor, str) and (
-            performance_coefficients is None or performance_predictor != "difference"
-        ):
+        if "participation_weight_coef" in kwargs:
+            raise TypeError(
+                "participation_weight_coef is no longer supported; include participation context "
+                "as a performance coefficient feature instead"
+            )
+        if isinstance(performance_predictor, str) and performance_coefficients is None:
             self._performance_predictor_preset: PerformancePredictorPreset | None = (
                 performance_predictor
             )
@@ -144,6 +147,8 @@ class RatingGenerator(FeatureGenerator):
             for feature in self._performance_predictor.coefficients
             if feature not in BUILT_IN_PERFORMANCE_FEATURES
         ]
+        self._performance_mean_last_sample_count = int(kwargs.get("last_sample_count", 1500))
+        self._performance_mean_ratings: list[float] = []
 
         self.auto_scale_performance = bool(auto_scale_performance)
         self.performance_manager = performance_manager
@@ -241,6 +246,19 @@ class RatingGenerator(FeatureGenerator):
 
     def _performance_prediction_is_bounded(self) -> bool:
         return bool(self._performance_predictor.sigmoid)
+
+    def _rating_mean_reference(self, rating_value: float) -> float:
+        self._performance_mean_ratings.append(float(rating_value))
+        start_index = max(
+            0,
+            len(self._performance_mean_ratings) - self._performance_mean_last_sample_count,
+        )
+        self._performance_mean_ratings = self._performance_mean_ratings[start_index:]
+        return sum(self._performance_mean_ratings) / len(self._performance_mean_ratings)
+
+    def _reset_performance_predictor_state(self) -> None:
+        self._performance_predictor.reset()
+        self._performance_mean_ratings = []
 
     @property
     def rating_diff_coef(self) -> float:
