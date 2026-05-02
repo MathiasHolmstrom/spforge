@@ -97,13 +97,13 @@ class PlayerRatingGenerator(RatingGenerator):
         | Literal["difference", "mean", "ignore_opponent"]
         | None = "difference",
         use_off_def_split: bool = True,
-        rating_change_multiplier_offense: float = 50,
-        rating_change_multiplier_defense: float = 50,
+        rating_change_multiplier_offense: float | None = None,
+        rating_change_multiplier_defense: float | None = None,
         confidence_days_ago_multiplier: float = 0.06,
         confidence_max_days: int = 90,
         confidence_value_denom: float = 140,
         confidence_max_sum: float = 150,
-        confidence_weight: float = 0.9,
+        confidence_weight: float | None = None,
         features_out: list[RatingKnownFeatures] | None = None,
         non_predictor_features_out: list[RatingKnownFeatures | RatingUnknownFeatures] | None = None,
         min_rating_change_multiplier_ratio: float = 0.1,
@@ -133,8 +133,35 @@ class PlayerRatingGenerator(RatingGenerator):
         defense_lower_is_better: bool = False,
         extra_granularity: list[str] | None = None,
         performance_coefficients: Mapping[str, float] | None = None,
+        rating_scale: Literal["rating", "performance"] = "rating",
+        sigmoid: bool | None = None,
+        requires_centered_target_mean: bool | None = None,
         **kwargs: Any,
     ):
+        if rating_scale not in {"rating", "performance"}:
+            raise ValueError("rating_scale must be either 'rating' or 'performance'")
+        self.rating_scale = rating_scale
+        if rating_change_multiplier_offense is None:
+            rating_change_multiplier_offense = 1.0 if self.rating_scale == "performance" else 50.0
+        if rating_change_multiplier_defense is None:
+            rating_change_multiplier_defense = 1.0 if self.rating_scale == "performance" else 50.0
+        if confidence_weight is None:
+            confidence_weight = 0.0 if self.rating_scale == "performance" else 0.9
+        if sigmoid is None:
+            sigmoid = self.rating_scale != "performance"
+        if requires_centered_target_mean is None:
+            requires_centered_target_mean = self.rating_scale != "performance"
+
+        if self.rating_scale == "performance":
+            if performance_coefficients is None and performance_predictor in (None, "difference"):
+                performance_coefficients = {"player_rating": 1.0}
+                performance_predictor = None
+            if rating_mean_adjustment_enabled is None:
+                rating_mean_adjustment_enabled = False
+
+        kwargs["sigmoid"] = sigmoid
+        kwargs["requires_centered_target_mean"] = requires_centered_target_mean
+
         super().__init__(
             performance_column=performance_column,
             column_names=column_names,
@@ -325,6 +352,39 @@ class PlayerRatingGenerator(RatingGenerator):
             )
 
         return None
+
+    def _prepare_rating_start_values(self, df: nw.DataFrame) -> None:
+        if getattr(self, "rating_scale", "rating") != "performance":
+            return
+        if self.start_hardcoded_start_rating is not None or self.start_league_ratings:
+            return
+
+        pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
+        if self.performance_column not in pl_df.columns:
+            return
+
+        valid = pl_df.filter(pl.col(self.performance_column).is_finite())
+        if valid.is_empty():
+            return
+
+        cn = self.column_names
+        if cn and cn.league and cn.league in valid.columns:
+            league_means = (
+                valid.group_by(cn.league)
+                .agg(pl.col(self.performance_column).mean().alias("__performance_mean"))
+                .iter_rows(named=True)
+            )
+            self.start_rating_generator.league_ratings = {
+                row[cn.league]: float(row["__performance_mean"]) for row in league_means
+            }
+        else:
+            self.start_rating_generator.league_ratings = {
+                None: float(valid.select(pl.col(self.performance_column).mean()).item())
+            }
+
+        overall_mean = float(valid.select(pl.col(self.performance_column).mean()).item())
+        self._rating_mean_adjustment_target = overall_mean
+        self._performance_predictor.reference_rating = overall_mean
 
     @to_polars
     @nw.narwhalify

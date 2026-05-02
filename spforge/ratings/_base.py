@@ -278,6 +278,9 @@ class RatingGenerator(FeatureGenerator):
     def _performance_prediction_is_bounded(self) -> bool:
         return bool(self._performance_predictor.sigmoid)
 
+    def _prepare_rating_start_values(self, df: DataFrame) -> None:
+        pass
+
     def _rating_mean_reference(self, rating_value: float) -> float:
         self._performance_mean_ratings.append(float(rating_value))
         start_index = max(
@@ -378,6 +381,7 @@ class RatingGenerator(FeatureGenerator):
             assert df[self.performance_manager.ori_performance_column].to_list() == ori_perf_values
 
         self._performance_predictor.fit(df, self.performance_column)
+        self._prepare_rating_start_values(df)
 
         perf = df[self.performance_column]
         # Filter to finite values for validation (NaN/inf are treated as missing data)

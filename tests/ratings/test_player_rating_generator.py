@@ -85,6 +85,112 @@ def test_fit_transform_updates_internal_state(base_cn, sample_df):
     assert "P1" in gen._player_def_ratings
 
 
+def test_performance_scale_rating__starts_from_performance_mean_and_predicts_from_rating(base_cn):
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P1", "P2"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-01-01", "2024-01-01", "2024-01-02", "2024-01-02"],
+            "perf": [0.5, 0.1, 0.5, 0.1],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+        }
+    )
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        rating_scale="performance",
+        use_off_def_split=False,
+        features_out=[
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE,
+        ],
+    )
+
+    out = gen.fit_transform(df).sort(["mid", "pid"])
+
+    p1_first = out.filter((pl.col("mid") == "M1") & (pl.col("pid") == "P1")).row(0, named=True)
+    p1_second = out.filter((pl.col("mid") == "M2") & (pl.col("pid") == "P1")).row(0, named=True)
+
+    assert p1_first["player_off_rating_perf"] == pytest.approx(0.3)
+    assert p1_first["player_predicted_off_performance_perf"] == pytest.approx(0.3)
+    assert p1_second["player_off_rating_perf"] == pytest.approx(0.5)
+    assert p1_second["player_predicted_off_performance_perf"] == pytest.approx(0.5)
+
+
+def test_performance_scale_rating__uses_explicit_update_parameters(base_cn):
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P1", "P2"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-01-01", "2024-01-01", "2024-01-02", "2024-01-02"],
+            "perf": [0.5, 0.1, 0.5, 0.1],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+        }
+    )
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        rating_scale="performance",
+        use_off_def_split=False,
+        rating_change_multiplier_offense=0.5,
+        rating_change_multiplier_defense=0.5,
+        confidence_weight=0.0,
+        features_out=[
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE,
+        ],
+    )
+
+    out = gen.fit_transform(df).sort(["mid", "pid"])
+
+    p1_second = out.filter((pl.col("mid") == "M2") & (pl.col("pid") == "P1")).row(0, named=True)
+    assert gen.rating_change_multiplier_offense == pytest.approx(0.5)
+    assert gen.rating_change_multiplier_defense == pytest.approx(0.5)
+    assert gen.confidence_weight == pytest.approx(0.0)
+    assert p1_second["player_off_rating_perf"] == pytest.approx(0.4)
+    assert p1_second["player_predicted_off_performance_perf"] == pytest.approx(0.4)
+
+
+def test_performance_scale_rating__future_new_player_uses_fitted_performance_mean(base_cn):
+    train = pl.DataFrame(
+        {
+            "pid": ["P1", "P2"],
+            "tid": ["T1", "T2"],
+            "mid": ["M1", "M1"],
+            "dt": ["2024-01-01", "2024-01-01"],
+            "perf": [0.6, 0.2],
+            "pw": [1.0, 1.0],
+        }
+    )
+    future = pl.DataFrame(
+        {
+            "pid": ["P3", "P4"],
+            "tid": ["T1", "T2"],
+            "mid": ["M2", "M2"],
+            "dt": ["2024-01-02", "2024-01-02"],
+            "pw": [1.0, 1.0],
+        }
+    )
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        rating_scale="performance",
+        use_off_def_split=False,
+        features_out=[
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE,
+        ],
+    )
+
+    gen.fit_transform(train)
+    out = gen.future_transform(future).sort("pid")
+
+    assert out["player_off_rating_perf"].to_list() == pytest.approx([0.4, 0.4])
+    assert out["player_predicted_off_performance_perf"].to_list() == pytest.approx([0.4, 0.4])
+
+
 def test_pre_match_collection_parses_playing_time_json(base_cn):
     """JSON strings in the team/opponent playing time columns should become dicts."""
     from dataclasses import replace
