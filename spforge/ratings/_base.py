@@ -184,6 +184,22 @@ class RatingGenerator(FeatureGenerator):
     def prediction_samples(self) -> list[PredictedPerformanceSample]:
         return list(self._prediction_samples)
 
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._ensure_compatible_state()
+
+    def _ensure_compatible_state(self) -> None:
+        if not hasattr(self, "_prediction_samples"):
+            self._prediction_samples = []
+        if not hasattr(self, "_collect_prediction_samples"):
+            self._collect_prediction_samples = False
+        if not hasattr(self, "_performance_features"):
+            predictor = getattr(self, "_performance_predictor", None)
+            coefficients = getattr(predictor, "coefficients", {})
+            self._performance_features = [
+                feature for feature in coefficients if feature not in BUILT_IN_PERFORMANCE_FEATURES
+            ]
+
     def _record_prediction_sample(
         self,
         *,

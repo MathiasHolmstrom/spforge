@@ -1,4 +1,5 @@
 import copy
+import pickle
 from datetime import datetime, timedelta
 
 import polars as pl
@@ -371,6 +372,23 @@ def test_future_transform_no_state_mutation(base_cn, sample_df):
 
     off_state_after = gen._player_off_ratings["P1"].rating_value
     assert off_state_before == off_state_after
+
+
+def test_unpickled_legacy_generator_backfills_performance_features(base_cn, sample_df):
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        auto_scale_performance=True,
+    )
+    gen.fit_transform(sample_df)
+    delattr(gen, "_performance_features")
+
+    restored = pickle.loads(pickle.dumps(gen))
+    future_df = sample_df.with_columns(pl.lit("M-FUTURE").alias("mid"))
+    result = restored.future_transform(future_df)
+
+    assert restored._performance_features == []
+    assert result.height == future_df.height
 
 
 def test_create_match_df_respects_extra_granularity_in_opponent_pairing(base_cn):
