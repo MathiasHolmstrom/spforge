@@ -178,7 +178,7 @@ def get_full_player_rating_search_space() -> dict[str, ParamSpec]:
     """
     Full search space for PlayerRatingGenerator including all tunable parameters.
 
-    Includes performance_predictor and team-based start rating parameters.
+    Includes performance predictor coefficients and team-based start rating parameters.
     Use this when you want to tune all parameters.
 
     Returns:
@@ -187,9 +187,21 @@ def get_full_player_rating_search_space() -> dict[str, ParamSpec]:
     base = get_default_player_rating_search_space()
     base.update(
         {
-            "performance_predictor": ParamSpec(
-                param_type="categorical",
-                choices=["difference", "mean", "ignore_opponent", "linear_difference"],
+            "rating_diff_coef": ParamSpec(
+                param_type="float",
+                low=0.0005,
+                high=0.02,
+                log=True,
+            ),
+            "rating_diff_team_from_entity_coef": ParamSpec(
+                param_type="float",
+                low=-0.01,
+                high=0.01,
+            ),
+            "team_rating_diff_coef": ParamSpec(
+                param_type="float",
+                low=-0.01,
+                high=0.01,
             ),
             "start_team_rating_subtract": ParamSpec(
                 param_type="float",

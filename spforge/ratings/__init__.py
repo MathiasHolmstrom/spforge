@@ -14,3 +14,10 @@ from .league_start_rating_optimizer import (
     LeagueStartRatingOptimizationResult as LeagueStartRatingOptimizationResult,
     LeagueStartRatingOptimizer as LeagueStartRatingOptimizer,
 )
+from .player_performance_predictor import (
+    PerformancePredictor as PerformancePredictor,
+)
+from .predicted_performance_optimizer import (
+    PredictedPerformanceOptimizationResult as PredictedPerformanceOptimizationResult,
+    PredictedPerformanceOptimizer as PredictedPerformanceOptimizer,
+)

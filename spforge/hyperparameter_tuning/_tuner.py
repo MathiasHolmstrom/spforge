@@ -76,6 +76,25 @@ class OptunaResult:
     study: optuna.Study
 
 
+def _set_nested_param(obj: Any, param_name: str, param_value: Any) -> None:
+    if "__" not in param_name:
+        setattr(obj, param_name, param_value)
+        return
+
+    root_name, nested_name = param_name.split("__", 1)
+    if not hasattr(obj, root_name):
+        raise ValueError(f"Cannot set nested parameter '{param_name}': '{root_name}' is missing")
+
+    target = getattr(obj, root_name)
+    if target is None:
+        raise ValueError(f"Cannot set nested parameter '{param_name}': '{root_name}' is None")
+
+    if hasattr(target, "set_params"):
+        target.set_params(**{nested_name: param_value})
+    else:
+        _set_nested_param(target, nested_name, param_value)
+
+
 class RatingHyperparameterTuner:
     """
     Main tuning orchestrator for rating generator hyperparameters.
@@ -168,6 +187,7 @@ class RatingHyperparameterTuner:
 
         default_search_space = get_default_search_space(self.rating_generator)
         search_space = self._merge_search_spaces(self.custom_search_space, default_search_space)
+        search_space = self._filter_performance_coefficient_search_space(search_space)
 
         study = optuna.create_study(
             direction=self.direction,
@@ -211,12 +231,12 @@ class RatingHyperparameterTuner:
             copied_gen = copy.deepcopy(self.rating_generator)
 
             for param_name, param_value in self.fixed_params.items():
-                setattr(copied_gen, param_name, param_value)
+                _set_nested_param(copied_gen, param_name, param_value)
 
             trial_params = self._suggest_params(trial, search_space)
 
             for param_name, param_value in trial_params.items():
-                setattr(copied_gen, param_name, param_value)
+                _set_nested_param(copied_gen, param_name, param_value)
 
             df_with_features = copied_gen.fit_transform(df)
 
@@ -309,6 +329,39 @@ class RatingHyperparameterTuner:
             merged.pop(param_name, None)
 
         return merged
+
+    def _filter_performance_coefficient_search_space(
+        self, search_space: dict[str, ParamSpec]
+    ) -> dict[str, ParamSpec]:
+        predictor = getattr(self.rating_generator, "_performance_predictor", None)
+        coefficients = getattr(predictor, "coefficients", None)
+        if not isinstance(coefficients, dict):
+            return search_space
+
+        filtered = dict(search_space)
+        coefficient_params = {
+            "rating_diff_coef": "rating_difference",
+            "rating_diff_team_from_entity_coef": "rating_diff_team_from_entity",
+            "team_rating_diff_coef": "team_rating_diff",
+        }
+        for param_name, feature_name in coefficient_params.items():
+            if feature_name not in coefficients:
+                filtered.pop(param_name, None)
+
+        if len(coefficients) == 1:
+            feature_name = next(iter(coefficients))
+            if feature_name in {"rating_mean_over_reference", "rating_over_reference"}:
+                filtered.setdefault(
+                    "coef",
+                    ParamSpec(
+                        param_type="float",
+                        low=0.0005,
+                        high=0.02,
+                        log=True,
+                    ),
+                )
+
+        return filtered
 
     @staticmethod
     def _aggregate_score(score: float | dict) -> float:

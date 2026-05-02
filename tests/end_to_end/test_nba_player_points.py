@@ -62,7 +62,7 @@ def test_nba_player_points(dataframe_type):
     total_points_rating_generator = TeamRatingGenerator(
         performance_column="total_points",
         auto_scale_performance=True,
-        performance_predictor="mean",
+        performance_coefficients={"rating_mean_over_reference": 0.0015},
     )
 
     player_points_rating_generator = PlayerRatingGenerator(
