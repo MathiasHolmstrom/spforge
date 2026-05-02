@@ -221,6 +221,18 @@ def test_linear_performance_predictor_scalar_fast_path_matches_object_path(base_
     assert prediction == pytest.approx(0.435)
 
 
+def test_linear_difference_preset_allows_default_off_def_split_without_defense_column(base_cn):
+    generator = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        performance_predictor="linear_difference",
+    )
+
+    assert generator.use_off_def_split is True
+    assert generator.defense_performance_column is None
+    assert generator._performance_predictor.sigmoid is False
+
+
 def test_linear_performance_predictor_allows_non_centered_mean_target(base_cn):
     df = pl.DataFrame(
         {

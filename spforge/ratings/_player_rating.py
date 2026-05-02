@@ -271,16 +271,6 @@ class PlayerRatingGenerator(RatingGenerator):
         )
         if self._defense_performance_manager:
             self.defense_performance_column = self._defense_performance_manager.performance_column
-        if (
-            self.use_off_def_split
-            and not self._performance_prediction_is_bounded()
-            and not self.defense_performance_column
-        ):
-            raise ValueError(
-                "defense_performance_column is required when sigmoid=False and "
-                "use_off_def_split=True"
-            )
-
         self.start_rating_generator = StartRatingGenerator(
             league_ratings=self.start_league_ratings,
             league_quantile=self.start_league_quantile,
