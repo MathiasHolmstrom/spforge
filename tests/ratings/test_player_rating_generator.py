@@ -383,6 +383,8 @@ def test_unpickled_legacy_generator_backfills_performance_features(base_cn, samp
     gen.fit_transform(sample_df)
     delattr(gen, "_performance_features")
     delattr(gen, "_performance_predictor_preset")
+    delattr(gen, "_performance_mean_last_sample_count")
+    delattr(gen, "_performance_mean_ratings")
 
     restored = pickle.loads(pickle.dumps(gen))
     future_df = sample_df.with_columns(pl.lit("M-FUTURE").alias("mid"))
@@ -390,6 +392,8 @@ def test_unpickled_legacy_generator_backfills_performance_features(base_cn, samp
 
     assert restored._performance_features == []
     assert restored._performance_predictor_preset == "difference"
+    assert restored._performance_mean_last_sample_count == 1500
+    assert isinstance(restored._performance_mean_ratings, list)
     assert result.height == future_df.height
 
 

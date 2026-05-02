@@ -210,6 +210,10 @@ class RatingGenerator(FeatureGenerator):
                 self._performance_predictor_preset = "difference"
             else:
                 self._performance_predictor_preset = "linear_difference"
+        if not hasattr(self, "_performance_mean_last_sample_count"):
+            self._performance_mean_last_sample_count = int(getattr(self, "last_sample_count", 1500))
+        if not hasattr(self, "_performance_mean_ratings"):
+            self._performance_mean_ratings = []
 
     def _record_prediction_sample(
         self,
