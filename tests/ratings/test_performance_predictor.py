@@ -1,3 +1,5 @@
+import pickle
+
 import polars as pl
 import pytest
 
@@ -10,7 +12,10 @@ from spforge.ratings import (
     RatingUnknownFeatures,
     TeamRatingGenerator,
 )
-from spforge.ratings.player_performance_predictor import create_performance_predictor
+from spforge.ratings.player_performance_predictor import (
+    RatingPlayerDifferencePerformancePredictor,
+    create_performance_predictor,
+)
 
 
 def test_performance_predictor__uses_sigmoid_by_default():
@@ -43,6 +48,52 @@ def test_performance_predictor__uses_injected_feature_coefficients():
     prediction = predictor.predict({"rating_difference": 0.0, "is_playoffs": 1.0})
 
     assert prediction == pytest.approx(0.4)
+
+
+def test_performance_predictor__unpickles_state_without_target_model_fields():
+    predictor = PerformancePredictor(coefficients={"rating_difference": 0.01})
+    for attr in [
+        "_target_model_explicit",
+        "target_model_name",
+        "target_model",
+        "fit_features",
+        "fit_intercept",
+        "fit_regularization",
+        "selected_target_model",
+    ]:
+        delattr(predictor, attr)
+
+    restored = pickle.loads(pickle.dumps(predictor))
+
+    assert restored.predict({"rating_difference": 0.0}) == pytest.approx(0.5)
+    assert restored.selected_target_model == "logistic"
+
+
+def test_legacy_rating_difference_predictor__unpickles_as_current_predictor():
+    predictor = RatingPlayerDifferencePerformancePredictor.__new__(
+        RatingPlayerDifferencePerformancePredictor
+    )
+    predictor.rating_diff_coef = 0.01
+    predictor.rating_diff_team_from_entity_coef = 0.02
+    predictor.team_rating_diff_coef = 0.03
+    predictor.max_predict_value = 0.9
+    predictor.participation_weight_coef = None
+
+    restored = pickle.loads(pickle.dumps(predictor))
+
+    assert isinstance(restored, PerformancePredictor)
+    assert restored.coefficients == {
+        "rating_difference": pytest.approx(0.01),
+        "rating_diff_team_from_entity": pytest.approx(0.02),
+        "team_rating_diff": pytest.approx(0.03),
+    }
+    assert restored.predict(
+        {
+            "rating_difference": 0.0,
+            "rating_diff_team_from_entity": 0.0,
+            "team_rating_diff": -1000.0,
+        }
+    ) == pytest.approx(0.1)
 
 
 def test_performance_predictor_fit__learns_linear_context_coefficient():
