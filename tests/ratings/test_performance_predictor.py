@@ -6,9 +6,11 @@ from spforge.ratings import (
     PerformancePredictor,
     PlayerRatingGenerator,
     PredictedPerformanceOptimizer,
+    RatingKnownFeatures,
     RatingUnknownFeatures,
     TeamRatingGenerator,
 )
+from spforge.ratings.player_performance_predictor import create_performance_predictor
 
 
 def test_performance_predictor__uses_sigmoid_by_default():
@@ -43,6 +45,61 @@ def test_performance_predictor__uses_injected_feature_coefficients():
     assert prediction == pytest.approx(0.4)
 
 
+def test_create_performance_predictor__keeps_supported_presets():
+    difference = create_performance_predictor("difference", sigmoid=False)
+    mean = create_performance_predictor("mean", sigmoid=False)
+    ignore_opponent = create_performance_predictor("ignore_opponent", sigmoid=False)
+
+    assert difference.coefficients == {"rating_difference": pytest.approx(0.005757)}
+    assert mean.coefficients == {"rating_mean_over_reference": pytest.approx(0.0015)}
+    assert ignore_opponent.coefficients == {"rating_over_reference": pytest.approx(0.0015)}
+
+
+@pytest.mark.parametrize("preset", ["linear_difference", "performance", "learned_linear"])
+def test_create_performance_predictor__rejects_removed_presets(preset):
+    with pytest.raises(ValueError, match="not supported"):
+        create_performance_predictor(preset)
+
+
+def test_create_performance_predictor__explicit_coefficients_override_predictor_coefficients():
+    predictor = PerformancePredictor(
+        coefficients={"rating_difference": 0.01},
+        intercept=0.2,
+        sigmoid=False,
+        requires_centered_target_mean=False,
+    )
+
+    resolved = create_performance_predictor(
+        predictor,
+        performance_coefficients={"rating_difference": 0.0, "is_playoffs": -0.1},
+    )
+
+    assert resolved.coefficients == {"rating_difference": 0.0, "is_playoffs": -0.1}
+    assert resolved.intercept == pytest.approx(0.2)
+    assert resolved.sigmoid is False
+    assert resolved.requires_centered_target_mean is False
+
+
+@pytest.mark.parametrize(
+    "preset, expected_feature",
+    [
+        ("difference", RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED),
+        ("mean", RatingKnownFeatures.RATING_MEAN_PROJECTED),
+        ("ignore_opponent", RatingKnownFeatures.TEAM_RATING_PROJECTED),
+    ],
+)
+def test_rating_generator__supported_presets_keep_legacy_default_features(preset, expected_feature):
+    cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
+
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=preset,
+    )
+
+    assert gen.features_out == [f"{expected_feature}_perf"]
+
+
 def test_player_rating_generator__performance_features_affect_rating_delta():
     cn = ColumnNames(
         player_id="pid",
@@ -66,12 +123,11 @@ def test_player_rating_generator__performance_features_affect_rating_delta():
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
-            coefficients={"rating_difference": 0.0, "is_playoffs": -0.1},
             intercept=0.5,
             sigmoid=False,
             requires_centered_target_mean=False,
         ),
-        performance_features=["is_playoffs"],
+        performance_coefficients={"rating_difference": 0.0, "is_playoffs": -0.1},
         use_off_def_split=False,
         start_harcoded_start_rating=1000.0,
         rating_change_multiplier_offense=100.0,
@@ -101,11 +157,8 @@ def test_team_rating_generator__performance_features_affect_rating_delta():
     gen = TeamRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        performance_predictor=PerformancePredictor(
-            coefficients={"rating_difference": 0.0, "is_playoffs": -0.4054651081081643},
-            sigmoid=True,
-        ),
-        performance_features=["is_playoffs"],
+        performance_predictor=PerformancePredictor(sigmoid=True),
+        performance_coefficients={"rating_difference": 0.0, "is_playoffs": -0.4054651081081643},
         use_off_def_split=False,
         start_harcoded_start_rating=1000.0,
         rating_change_multiplier_offense=100.0,
@@ -122,8 +175,7 @@ def test_performance_features__missing_or_non_numeric_raises():
     gen = PlayerRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        performance_predictor="performance",
-        performance_features=["is_playoffs"],
+        performance_coefficients={"rating_difference": 0.0, "is_playoffs": 0.0},
     )
     missing_df = pl.DataFrame(
         {
@@ -142,15 +194,25 @@ def test_performance_features__missing_or_non_numeric_raises():
         gen.fit_transform(bad_df)
 
 
-def test_performance_features__cannot_collide_with_built_ins():
+def test_performance_coefficients__built_ins_do_not_require_dataframe_columns():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_coefficients={"rating_difference": 0.0},
+    )
 
-    with pytest.raises(ValueError, match="built-in"):
-        PlayerRatingGenerator(
-            performance_column="perf",
-            column_names=cn,
-            performance_features=["rating_difference"],
-        )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2"],
+            "tid": ["T1", "T2"],
+            "mid": ["M1", "M1"],
+            "dt": ["2024-05-01", "2024-05-01"],
+            "perf": [0.4, 0.6],
+        }
+    )
+
+    assert gen.fit_transform(df).height == 2
 
 
 def test_player_rating_generator__linear_predictor_accepts_unbounded_performance():
@@ -274,10 +336,9 @@ def test_predicted_performance_optimizer__learns_context_feature_coefficient():
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
-            coefficients={"rating_difference": 0.0},
             requires_centered_target_mean=False,
         ),
-        performance_features=["is_playoffs"],
+        performance_coefficients={"rating_difference": 0.0, "is_playoffs": 0.0},
         use_off_def_split=False,
         start_harcoded_start_rating=1000.0,
         rating_mean_adjustment_enabled=False,

@@ -68,8 +68,6 @@ class PredictedPerformanceOptimizer:
             samples = pass_generator.prediction_samples
             if not samples:
                 raise ValueError("No predicted performance samples were collected")
-            for feature in getattr(pass_generator, "performance_features", []):
-                coefficients.setdefault(feature, 0.0)
 
             loss = self._loss(samples)
             loss_history.append(loss)
@@ -109,7 +107,7 @@ class PredictedPerformanceOptimizer:
 
         predictor = PerformancePredictor()
         rating_generator._performance_predictor = predictor
-        rating_generator.performance_predictor = "performance"
+        rating_generator.performance_predictor = predictor
         return predictor
 
     @staticmethod

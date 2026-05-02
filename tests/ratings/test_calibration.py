@@ -100,26 +100,19 @@ def calibration_cn():
 
 
 def test_ignore_opponent_calibration_applied_on_fit_transform(calibration_cn):
-    """Calibration runs automatically with ignore_opponent predictor."""
     np.random.seed(42)
-    n_matches = 300  # Enough to get > 100 unique players
+    n_matches = 300
 
     data = {"pid": [], "tid": [], "mid": [], "dt": [], "perf": []}
-
     for i in range(n_matches):
         date = (datetime(2020, 1, 1) + timedelta(days=i)).strftime("%Y-%m-%d")
         mid = f"M{i}"
-        # 4 players per match, 2 per team
         for k in range(4):
-            pid = f"P{i * 4 + k}"
-            tid = f"T{k // 2}"
-            data["pid"].append(pid)
-            data["tid"].append(tid)
+            data["pid"].append(f"P{i * 4 + k}")
+            data["tid"].append(f"T{k // 2}")
             data["mid"].append(mid)
             data["dt"].append(date)
-            data["perf"].append(np.random.beta(2, 2))  # Mean ~0.5
-
-    df = pl.DataFrame(data)
+            data["perf"].append(np.random.beta(2, 2))
 
     gen = PlayerRatingGenerator(
         performance_column="perf",
@@ -127,21 +120,29 @@ def test_ignore_opponent_calibration_applied_on_fit_transform(calibration_cn):
         performance_predictor="ignore_opponent",
         auto_scale_performance=True,
     )
-    gen.fit_transform(df)
+    gen.fit_transform(pl.DataFrame(data))
 
-    # Verify calibration happened: mean prediction should be ~0.5
     ratings = [r.rating_value for r in gen._player_off_ratings.values()]
     coef = gen._performance_predictor.coef
     anchor = gen._performance_predictor._reference_rating
-
     predictions = [sigmoid(coef, r, anchor) for r in ratings]
-    mean_pred = sum(predictions) / len(predictions)
 
-    assert abs(mean_pred - 0.5) < 0.02
+    assert abs(sum(predictions) / len(predictions) - 0.5) < 0.02
 
 
-def test_calibration_skipped_for_small_datasets(calibration_cn):
-    """Calibration is skipped when fewer than 100 players."""
+def test_reference_rating_coefficient_predictor_uses_explicit_reference(calibration_cn):
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=calibration_cn,
+        performance_coefficients={"rating_over_reference": 0.0015},
+        auto_scale_performance=True,
+        start_harcoded_start_rating=1100.0,
+    )
+
+    assert gen._performance_predictor._reference_rating == 1100.0
+
+
+def test_ignore_opponent_calibration_skipped_for_small_datasets(calibration_cn):
     df = pl.DataFrame(
         {
             "pid": ["P1", "P2", "P3", "P4"],
@@ -161,7 +162,28 @@ def test_calibration_skipped_for_small_datasets(calibration_cn):
     )
     gen.fit_transform(df)
 
-    # Reference rating should remain at default (1000)
+    assert gen._performance_predictor._reference_rating == 1000.0
+
+
+def test_reference_rating_coefficients_do_not_trigger_calibration(calibration_cn):
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P3", "P4"],
+            "tid": ["T1", "T1", "T2", "T2"],
+            "mid": ["M1", "M1", "M1", "M1"],
+            "dt": ["2020-01-01"] * 4,
+            "perf": [0.6, 0.4, 0.5, 0.5],
+        }
+    )
+
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=calibration_cn,
+        performance_coefficients={"rating_over_reference": 0.0015},
+        auto_scale_performance=False,
+    )
+    gen.fit_transform(df)
+
     assert gen._performance_predictor._reference_rating == 1000.0
 
 
@@ -180,7 +202,6 @@ def test_calibration_not_applied_to_difference_predictor(calibration_cn):
     gen = PlayerRatingGenerator(
         performance_column="perf",
         column_names=calibration_cn,
-        performance_predictor="difference",
     )
     gen.fit_transform(df)
 

@@ -41,14 +41,12 @@ def test_rating_mean_adjustment_enabled_by_default_for_difference(base_cn):
     gen = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        performance_predictor="difference",
         auto_scale_performance=True,
     )
     assert gen._rating_mean_adjustment_enabled is True
 
 
 def test_rating_mean_adjustment_enabled_by_default_for_mean(base_cn):
-    """Verify that rating mean adjustment is enabled by default for mean predictor."""
     gen = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
@@ -59,7 +57,6 @@ def test_rating_mean_adjustment_enabled_by_default_for_mean(base_cn):
 
 
 def test_rating_mean_adjustment_disabled_by_default_for_ignore_opponent(base_cn):
-    """Verify that rating mean adjustment is disabled by default for ignore_opponent predictor."""
     gen = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
@@ -67,6 +64,16 @@ def test_rating_mean_adjustment_disabled_by_default_for_ignore_opponent(base_cn)
         auto_scale_performance=True,
     )
     assert gen._rating_mean_adjustment_enabled is False
+
+
+def test_rating_mean_adjustment_enabled_by_default_for_reference_rating_feature(base_cn):
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        performance_coefficients={"rating_over_reference": 0.0015},
+        auto_scale_performance=True,
+    )
+    assert gen._rating_mean_adjustment_enabled is True
 
 
 def test_rating_mean_adjustment_params_stored(base_cn):

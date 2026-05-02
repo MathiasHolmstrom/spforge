@@ -39,7 +39,6 @@ _SCALED_PW = "__scaled_participation_weight__"
 _SCALED_PPW = "__scaled_projected_participation_weight__"
 _SCALED_DPW = "__scaled_defense_participation_weight__"
 _SCALED_PDPW = "__scaled_projected_defense_participation_weight__"
-
 _MIN_CALIBRATION_SAMPLES = 100
 
 
@@ -95,15 +94,7 @@ class PlayerRatingGenerator(RatingGenerator):
         performance_manager: PerformanceManager | None = None,
         auto_scale_performance: bool = False,
         performance_predictor: PerformancePredictor
-        | dict[str, float]
-        | Literal[
-            "difference",
-            "mean",
-            "ignore_opponent",
-            "linear_difference",
-            "performance",
-            "learned_linear",
-        ]
+        | Literal["difference", "mean", "ignore_opponent"]
         | None = "difference",
         use_off_def_split: bool = True,
         rating_change_multiplier_offense: float = 50,
@@ -141,7 +132,7 @@ class PlayerRatingGenerator(RatingGenerator):
         defense_performance_manager: PerformanceManager | None = None,
         defense_lower_is_better: bool = False,
         extra_granularity: list[str] | None = None,
-        performance_features: list[str] | None = None,
+        performance_coefficients: Mapping[str, float] | None = None,
         **kwargs: Any,
     ):
         super().__init__(
@@ -165,7 +156,7 @@ class PlayerRatingGenerator(RatingGenerator):
             non_predictor_features_out=non_predictor_features_out,  # unsuffixed (enums)
             league_rating_adjustor_multiplier=league_rating_adjustor_multiplier,
             league_rating_change_update_threshold=league_rating_change_update_threshold,
-            performance_features=performance_features,
+            performance_coefficients=performance_coefficients,
             **kwargs,
         )
 
@@ -254,8 +245,9 @@ class PlayerRatingGenerator(RatingGenerator):
         if rating_mean_adjustment_enabled is not None:
             self._rating_mean_adjustment_enabled = bool(rating_mean_adjustment_enabled)
         else:
-            # Disable by default for ignore_opponent predictor
-            self._rating_mean_adjustment_enabled = performance_predictor != "ignore_opponent"
+            self._rating_mean_adjustment_enabled = (
+                self._performance_predictor_preset != "ignore_opponent"
+            )
         self._rating_mean_adjustment_check_frequency = int(rating_mean_adjustment_check_frequency)
         self._rating_mean_adjustment_active_days = int(rating_mean_adjustment_active_days)
         self._matches_since_last_adjustment_check: int = 0
@@ -367,8 +359,7 @@ class PlayerRatingGenerator(RatingGenerator):
                     )
                 )
 
-        # Calibration pass for ignore_opponent predictor
-        if self.performance_predictor == "ignore_opponent":
+        if self._performance_predictor_preset == "ignore_opponent":
             self._calibrate_reference_rating(df)
 
         # super().fit_transform already handles was_lazy via _to_polars_eager,
@@ -417,37 +408,23 @@ class PlayerRatingGenerator(RatingGenerator):
             self._player_def_ratings[player_id].rating_value += adjustment
 
     def _run_ratings_pass(self, df: pl.DataFrame) -> None:
-        """Run rating computation pass without assembling output DataFrame.
-
-        After this method completes, self._player_off_ratings and
-        self._player_def_ratings contain the final computed ratings.
-        """
         self._validate_playing_time_columns(df)
         scaled_df = self._scale_participation_weight_columns(df)
         match_df = self._create_match_df(scaled_df)
-        self._calculate_ratings(match_df)  # Side effect: populates rating dicts
+        self._calculate_ratings(match_df)
 
     def _calibrate_reference_rating(self, df: DataFrame) -> None:
-        """Run calibration pass and set reference rating for ignore_opponent predictor."""
         from spforge.ratings.calibration import calibrate_reference_rating
 
-        # Convert to polars for internal processing
         pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
 
-        # First pass: compute ratings
         self._run_ratings_pass(pl_df)
-
-        # Extract ratings for calibration
         ratings = [r.rating_value for r in self._player_off_ratings.values()]
-
-        # Skip calibration on small datasets
         if len(ratings) < _MIN_CALIBRATION_SAMPLES:
             self._reset_rating_state()
             return
 
         coef = self._performance_predictor.coef
-
-        # Compute bounds from actual rating distribution
         min_r, max_r = min(ratings), max(ratings)
         margin = (max_r - min_r) * 0.5 or 200.0
 
@@ -461,9 +438,8 @@ class PlayerRatingGenerator(RatingGenerator):
             )
             self._performance_predictor._reference_rating = anchor
         except ValueError:
-            pass  # Keep existing reference if calibration fails
+            pass
 
-        # Reset state for second pass
         self._reset_rating_state()
 
     def _maybe_enable_participation_weight_scaling(self, df: DataFrame) -> None:
@@ -1438,7 +1414,7 @@ class PlayerRatingGenerator(RatingGenerator):
         if self.defense_performance_column and self.defense_performance_column in df.columns:
             player_stat_cols.append(self.defense_performance_column)
 
-        for feature in self.performance_features:
+        for feature in self._performance_features:
             if feature not in player_stat_cols:
                 player_stat_cols.append(feature)
 

@@ -47,6 +47,8 @@ BUILT_IN_PERFORMANCE_FEATURES = {
     "rating_mean_over_reference",
 }
 
+PerformancePredictorPreset = Literal["difference", "mean", "ignore_opponent"]
+
 
 class RatingGenerator(FeatureGenerator):
     def __init__(
@@ -57,17 +59,7 @@ class RatingGenerator(FeatureGenerator):
         features_out: list[str] | None,
         performance_manager: PerformanceManager | None,
         auto_scale_performance: bool,
-        performance_predictor: PerformancePredictor
-        | dict[str, float]
-        | Literal[
-            "difference",
-            "mean",
-            "ignore_opponent",
-            "linear_difference",
-            "performance",
-            "learned_linear",
-        ]
-        | None,
+        performance_predictor: PerformancePredictor | PerformancePredictorPreset | None,
         rating_change_multiplier_offense: float,
         rating_change_multiplier_defense: float,
         confidence_days_ago_multiplier: float,
@@ -80,24 +72,31 @@ class RatingGenerator(FeatureGenerator):
         league_rating_change_update_threshold: float,
         league_rating_adjustor_multiplier: float,
         output_suffix: str | None = None,
-        performance_coefficients: dict[str, float] | None = None,
-        performance_features: list[str] | None = None,
+        performance_coefficients: Mapping[str, float] | None = None,
         **kwargs: Any,
     ):
-        if performance_predictor == "mean":
+        if "performance_features" in kwargs:
+            raise TypeError(
+                "performance_features has been removed; include dataframe context feature names "
+                "in performance_coefficients instead"
+            )
+        if isinstance(performance_predictor, str) and (
+            performance_coefficients is None or performance_predictor != "difference"
+        ):
+            self._performance_predictor_preset: PerformancePredictorPreset | None = (
+                performance_predictor
+            )
+        elif performance_predictor is None and performance_coefficients is None:
+            self._performance_predictor_preset = "difference"
+        else:
+            self._performance_predictor_preset = None
+
+        if self._performance_predictor_preset == "mean":
             default_features = [RatingKnownFeatures.RATING_MEAN_PROJECTED]
-        elif performance_predictor in (
-            None,
-            "difference",
-            "linear_difference",
-            "performance",
-            "learned_linear",
-        ) or isinstance(performance_predictor, (PerformancePredictor, dict)):
-            default_features = [RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED]
-        elif performance_predictor == "ignore_opponent":
+        elif self._performance_predictor_preset == "ignore_opponent":
             default_features = [RatingKnownFeatures.TEAM_RATING_PROJECTED]
         else:
-            raise ValueError(f"performance_predictor {performance_predictor} is not supported")
+            default_features = [RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED]
 
         self.output_suffix = performance_column if output_suffix is None else output_suffix
         if features_out is None:
@@ -106,26 +105,9 @@ class RatingGenerator(FeatureGenerator):
             _features_out = [self._suffix(str(f)) for f in features_out]
         super().__init__(features_out=_features_out)
 
-        self.performance_predictor = performance_predictor
         self._prediction_samples: list[PredictedPerformanceSample] = []
         self._collect_prediction_samples = False
         self.performance_weights = performance_weights
-        self.performance_features = list(performance_features or [])
-        if len(set(self.performance_features)) != len(self.performance_features):
-            duplicates = sorted(
-                {
-                    feature
-                    for feature in self.performance_features
-                    if self.performance_features.count(feature) > 1
-                }
-            )
-            raise ValueError(f"performance_features must not contain duplicates: {duplicates}")
-        builtin_collisions = sorted(set(self.performance_features) & BUILT_IN_PERFORMANCE_FEATURES)
-        if builtin_collisions:
-            raise ValueError(
-                "performance_features cannot override built-in performance features: "
-                f"{builtin_collisions}"
-            )
 
         self.league_rating_adjustor_multiplier = league_rating_adjustor_multiplier
         self.league_rating_change_update_threshold = league_rating_change_update_threshold
@@ -156,6 +138,12 @@ class RatingGenerator(FeatureGenerator):
             performance_coefficients=performance_coefficients,
             **predictor_params,
         )
+        self.performance_predictor = self._performance_predictor
+        self._performance_features = [
+            feature
+            for feature in self._performance_predictor.coefficients
+            if feature not in BUILT_IN_PERFORMANCE_FEATURES
+        ]
 
         self.auto_scale_performance = bool(auto_scale_performance)
         self.performance_manager = performance_manager
@@ -218,20 +206,20 @@ class RatingGenerator(FeatureGenerator):
 
     def _validate_performance_features(self, df: pl.DataFrame) -> None:
         columns = list(df.columns)
-        missing = [feature for feature in self.performance_features if feature not in columns]
+        missing = [feature for feature in self._performance_features if feature not in columns]
         if missing:
-            raise ValueError(f"Missing performance_features columns: {missing}")
-        for feature in self.performance_features:
+            raise ValueError(f"Missing performance coefficient feature columns: {missing}")
+        for feature in self._performance_features:
             try:
                 df.select(pl.col(feature).cast(pl.Float64, strict=True))
             except Exception as exc:
                 raise ValueError(
-                    f"performance_features column '{feature}' must be numeric or boolean"
+                    f"performance coefficient feature column '{feature}' must be numeric or boolean"
                 ) from exc
 
     def _extract_performance_context(self, source: Mapping[str, Any]) -> dict[str, float]:
         context: dict[str, float] = {}
-        for feature in self.performance_features:
+        for feature in self._performance_features:
             if feature not in source:
                 raise ValueError(f"Missing performance feature {feature!r}")
             value = source[feature]

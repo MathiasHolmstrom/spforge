@@ -148,7 +148,6 @@ def test_player_rating_generator_team_rating_coef_affects_predictor(base_cn):
     generator = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        performance_predictor="difference",
         team_rating_diff_coef=0.5,
         rating_diff_coef=0.0,
         rating_diff_team_from_entity_coef=0.0,
@@ -180,7 +179,6 @@ def test_difference_predictor_scalar_fast_path_matches_object_path(base_cn):
     generator = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        performance_predictor="difference",
         rating_diff_coef=0.01,
         rating_diff_team_from_entity_coef=0.02,
         team_rating_diff_coef=0.03,
@@ -198,15 +196,16 @@ def test_difference_predictor_scalar_fast_path_matches_object_path(base_cn):
     assert prediction > 0.5
 
 
-def test_linear_difference_predictor_scalar_fast_path_matches_object_path(base_cn):
+def test_linear_performance_predictor_scalar_fast_path_matches_object_path(base_cn):
     generator = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        performance_predictor="linear_difference",
         rating_diff_coef=0.001,
         rating_diff_team_from_entity_coef=0.002,
         team_rating_diff_coef=0.003,
         intercept=0.4,
+        sigmoid=False,
+        requires_centered_target_mean=False,
         use_off_def_split=False,
     )
 
@@ -222,7 +221,7 @@ def test_linear_difference_predictor_scalar_fast_path_matches_object_path(base_c
     assert prediction == pytest.approx(0.435)
 
 
-def test_linear_difference_predictor_allows_non_centered_mean_target(base_cn):
+def test_linear_performance_predictor_allows_non_centered_mean_target(base_cn):
     df = pl.DataFrame(
         {
             "pid": ["P1", "P2", "P3", "P4"],
@@ -236,8 +235,9 @@ def test_linear_difference_predictor_allows_non_centered_mean_target(base_cn):
     gen = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        performance_predictor="linear_difference",
         auto_scale_performance=False,
+        sigmoid=False,
+        requires_centered_target_mean=False,
         use_off_def_split=False,
     )
 
@@ -251,7 +251,6 @@ def test_difference_predictor_scalar_path_falls_back_for_playing_time_weights(ba
     generator = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        performance_predictor="difference",
         rating_diff_coef=0.01,
         rating_diff_team_from_entity_coef=0.02,
         team_rating_diff_coef=0.03,
@@ -2045,7 +2044,6 @@ def test_player_rating_team_with_strong_offense_and_weak_defense_gets_expected_r
         auto_scale_performance=True,
         performance_column="team_points",
         column_names=base_cn,
-        performance_predictor="difference",
         confidence_weight=0.0,  # keep updates simple/deterministic
         rating_change_multiplier_offense=50.0,
         rating_change_multiplier_defense=50.0,
@@ -2521,7 +2519,6 @@ def test_fit_transform_weighted_calculation_with_playing_time(base_cn):
         performance_column="perf",
         column_names=cn,
         use_off_def_split=True,
-        performance_predictor="difference",
         start_harcoded_start_rating=1000.0,
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE],
     )
@@ -2757,9 +2754,9 @@ def test_fit_transform_backward_compatible_without_playing_time_columns(base_cn)
     assert gen._player_off_ratings["P3"].rating_value > gen._player_off_ratings["P4"].rating_value
 
 
-def test_fit_transform_ignore_opponent_predictor_adapts_to_performance_drift(base_cn):
+def test_fit_transform_reference_rating_predictor_adapts_to_performance_drift(base_cn):
     """
-    Test that PlayerRatingNonOpponentPerformancePredictor converges to actual
+    Test that reference-rating feature predictor converges to actual
     performance with fixed reference (not stuck at 0.5 like rolling average).
 
     With pre-scaled data (mean=0.48 ≠ 0.5), predictions should converge to 0.48,
@@ -2811,12 +2808,12 @@ def test_fit_transform_ignore_opponent_predictor_adapts_to_performance_drift(bas
     input_mean = sum(data["perf"]) / len(data["perf"])
     assert abs(input_mean - target_mean) < 0.01, f"Input data mean should be ~{target_mean}"
 
-    # Use ignore_opponent predictor with fixed reference
+    # Use reference-rating feature predictor with fixed reference
     # CRITICAL: auto_scale_performance=False to preserve the input mean
     gen = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        performance_predictor="ignore_opponent",
+        performance_coefficients={"rating_over_reference": 0.0015},
         auto_scale_performance=False,  # Keep input mean at 0.48
         start_harcoded_start_rating=1000.0,
         rating_change_multiplier_offense=100,  # Faster convergence for test
@@ -2853,7 +2850,7 @@ def test_fit_transform_ignore_opponent_predictor_adapts_to_performance_drift(bas
     )
 
 
-def test_fit_transform_ignore_opponent_with_autoscale_and_temporal_drift(base_cn):
+def test_fit_transform_reference_rating_feature_with_autoscale_and_temporal_drift(base_cn):
     """
     Test that fixed reference works with auto_scale_performance=True and temporal drift.
 
@@ -2909,7 +2906,7 @@ def test_fit_transform_ignore_opponent_with_autoscale_and_temporal_drift(base_cn
     gen = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        performance_predictor="ignore_opponent",
+        performance_coefficients={"rating_over_reference": 0.0015},
         auto_scale_performance=True,  # ← Key: with auto_scale
         start_harcoded_start_rating=1000.0,
         rating_change_multiplier_offense=100,
@@ -2982,16 +2979,16 @@ def test_fit_transform_ignore_opponent_with_autoscale_and_temporal_drift(base_cn
     )
 
 
-def test_ignore_opponent_predictor_reference_rating_set_correctly(base_cn):
+def test_reference_rating_predictor_reference_rating_set_correctly(base_cn):
     """
-    Test that PlayerRatingNonOpponentPerformancePredictor._reference_rating
+    Test that reference-rating feature predictor._reference_rating
     is set correctly from start rating parameters.
     """
     # Test 1: With hardcoded start rating
     gen1 = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        performance_predictor="ignore_opponent",
+        performance_coefficients={"rating_over_reference": 0.0015},
         auto_scale_performance=True,
         start_harcoded_start_rating=1100.0,
     )
@@ -3003,7 +3000,7 @@ def test_ignore_opponent_predictor_reference_rating_set_correctly(base_cn):
     gen2 = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        performance_predictor="ignore_opponent",
+        performance_coefficients={"rating_over_reference": 0.0015},
         auto_scale_performance=True,
     )
     assert gen2._performance_predictor._reference_rating == 1000.0, (
@@ -3014,7 +3011,7 @@ def test_ignore_opponent_predictor_reference_rating_set_correctly(base_cn):
     gen3 = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        performance_predictor="ignore_opponent",
+        performance_coefficients={"rating_over_reference": 0.0015},
         auto_scale_performance=True,
         start_league_ratings={"NBA": 1150},
     )
@@ -3026,7 +3023,7 @@ def test_ignore_opponent_predictor_reference_rating_set_correctly(base_cn):
     gen4 = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        performance_predictor="ignore_opponent",
+        performance_coefficients={"rating_over_reference": 0.0015},
         auto_scale_performance=True,
         start_league_ratings={"NBA": 1100, "G-League": 900, "EuroLeague": 1000},
     )
@@ -3039,7 +3036,7 @@ def test_ignore_opponent_predictor_reference_rating_set_correctly(base_cn):
     gen5 = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        performance_predictor="ignore_opponent",
+        performance_coefficients={"rating_over_reference": 0.0015},
         auto_scale_performance=True,
         start_harcoded_start_rating=1200.0,
         start_league_ratings={"NBA": 1100},
@@ -3441,7 +3438,6 @@ def test_opponent_players_playing_time_uses_def_ratings_for_offense_prediction(b
         performance_column="perf",
         column_names=cn,
         use_off_def_split=True,
-        performance_predictor="difference",
         start_harcoded_start_rating=1000.0,
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE],
     )

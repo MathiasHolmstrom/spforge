@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 DEFAULT_RATING_DIFFERENCE_COEF = 0.005757
 DEFAULT_REFERENCE_RATING_COEF = 0.0015
@@ -86,7 +87,9 @@ class PerformancePredictor:
 
 
 def create_performance_predictor(
-    performance_predictor: PerformancePredictor | Mapping[str, float] | str | None = None,
+    performance_predictor: PerformancePredictor
+    | Literal["difference", "mean", "ignore_opponent"]
+    | None = None,
     *,
     performance_coefficients: Mapping[str, float] | None = None,
     rating_diff_coef: float = DEFAULT_RATING_DIFFERENCE_COEF,
@@ -100,28 +103,25 @@ def create_performance_predictor(
     min_predict_value: float | None = None,
     max_predict_value: float | None = None,
     reference_rating: float = DEFAULT_REFERENCE_RATING,
+    requires_centered_target_mean: bool = True,
 ) -> PerformancePredictor:
-    if isinstance(performance_predictor, PerformancePredictor):
-        if performance_coefficients is not None:
-            raise ValueError(
-                "performance_coefficients cannot be set when performance_predictor is already "
-                "a PerformancePredictor"
-            )
-        return performance_predictor
-
-    if isinstance(performance_predictor, Mapping):
-        if performance_coefficients is not None:
-            raise ValueError(
-                "performance_coefficients cannot be set when performance_predictor is "
-                "a coefficient mapping"
-            )
-        performance_coefficients = performance_predictor
-        performance_predictor = None
-
     if min_predict_value is not None:
         min_prediction = min_predict_value
     if max_predict_value is not None:
         max_prediction = max_predict_value
+
+    if isinstance(performance_predictor, PerformancePredictor):
+        if performance_coefficients is None:
+            return performance_predictor
+        return PerformancePredictor(
+            coefficients=performance_coefficients,
+            intercept=performance_predictor.intercept,
+            sigmoid=performance_predictor.sigmoid,
+            min_prediction=performance_predictor.min_prediction,
+            max_prediction=performance_predictor.max_prediction,
+            reference_rating=performance_predictor.reference_rating,
+            requires_centered_target_mean=performance_predictor.requires_centered_target_mean,
+        )
 
     if performance_coefficients is not None:
         return PerformancePredictor(
@@ -131,65 +131,46 @@ def create_performance_predictor(
             min_prediction=min_prediction,
             max_prediction=max_prediction,
             reference_rating=reference_rating,
+            requires_centered_target_mean=requires_centered_target_mean,
         )
 
     preset = "difference" if performance_predictor is None else performance_predictor
-    if preset in {"difference", "performance", "learned_linear"}:
-        coefficients = {"rating_difference": rating_diff_coef}
-        if rating_diff_team_from_entity_coef:
-            coefficients["rating_diff_team_from_entity"] = rating_diff_team_from_entity_coef
-        if team_rating_diff_coef:
-            coefficients["team_rating_diff"] = team_rating_diff_coef
-        return PerformancePredictor(
-            coefficients=coefficients,
-            intercept=intercept,
-            sigmoid=True,
-            min_prediction=(
-                1 - max_predict_value if max_predict_value is not None else min_prediction
-            ),
-            max_prediction=max_prediction,
-            reference_rating=reference_rating,
-        )
-
-    if preset == "linear_difference":
-        coefficients = {"rating_difference": rating_diff_coef}
-        if rating_diff_team_from_entity_coef:
-            coefficients["rating_diff_team_from_entity"] = rating_diff_team_from_entity_coef
-        if team_rating_diff_coef:
-            coefficients["team_rating_diff"] = team_rating_diff_coef
-        return PerformancePredictor(
-            coefficients=coefficients,
-            intercept=intercept,
-            sigmoid=False,
-            min_prediction=0.0 if min_prediction is None else min_prediction,
-            max_prediction=1.0 if max_prediction is None else max_prediction,
-            reference_rating=reference_rating,
-            requires_centered_target_mean=False,
-        )
-
-    if preset == "ignore_opponent":
-        return PerformancePredictor(
-            coefficients={"rating_over_reference": coef},
-            intercept=intercept,
-            sigmoid=True,
-            min_prediction=min_prediction,
-            max_prediction=max_prediction,
-            reference_rating=reference_rating,
-        )
-
     if preset == "mean":
         return PerformancePredictor(
             coefficients={"rating_mean_over_reference": coef},
             intercept=intercept,
-            sigmoid=True,
+            sigmoid=sigmoid,
             min_prediction=(
                 1 - max_predict_value if max_predict_value is not None else min_prediction
             ),
             max_prediction=max_prediction,
             reference_rating=reference_rating,
+            requires_centered_target_mean=requires_centered_target_mean,
         )
+    if preset == "ignore_opponent":
+        return PerformancePredictor(
+            coefficients={"rating_over_reference": coef},
+            intercept=intercept,
+            sigmoid=sigmoid,
+            min_prediction=min_prediction,
+            max_prediction=max_prediction,
+            reference_rating=reference_rating,
+            requires_centered_target_mean=requires_centered_target_mean,
+        )
+    if preset != "difference":
+        raise ValueError(f"performance_predictor {performance_predictor} is not supported")
 
-    raise ValueError(f"performance_predictor {performance_predictor} is not supported")
-
-
-LearnedLinearPerformancePredictor = PerformancePredictor
+    coefficients = {"rating_difference": rating_diff_coef}
+    if rating_diff_team_from_entity_coef:
+        coefficients["rating_diff_team_from_entity"] = rating_diff_team_from_entity_coef
+    if team_rating_diff_coef:
+        coefficients["team_rating_diff"] = team_rating_diff_coef
+    return PerformancePredictor(
+        coefficients=coefficients,
+        intercept=intercept,
+        sigmoid=sigmoid,
+        min_prediction=min_prediction,
+        max_prediction=max_prediction,
+        reference_rating=reference_rating,
+        requires_centered_target_mean=requires_centered_target_mean,
+    )

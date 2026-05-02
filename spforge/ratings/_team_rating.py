@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Literal
 
 import narwhals.stable.v2 as nw
@@ -29,8 +30,7 @@ class TeamRatingGenerator(RatingGenerator):
         performance_manager: PerformanceManager | None = None,
         auto_scale_performance: bool = False,
         performance_predictor: PerformancePredictor
-        | dict[str, float]
-        | Literal["difference", "mean", "ignore_opponent", "performance", "learned_linear"]
+        | Literal["difference", "mean", "ignore_opponent"]
         | None = "difference",
         use_off_def_split: bool = True,
         rating_change_multiplier_offense: float = 50,
@@ -51,7 +51,7 @@ class TeamRatingGenerator(RatingGenerator):
         start_league_ratings: dict[str, float] | None = None,
         start_league_quantile: float = 0.2,
         start_min_count_for_percentiles: int = 50,
-        performance_features: list[str] | None = None,
+        performance_coefficients: Mapping[str, float] | None = None,
         **kwargs,
     ):
         # Handle GameColumnNames vs ColumnNames
@@ -89,7 +89,7 @@ class TeamRatingGenerator(RatingGenerator):
             min_rating_change_multiplier_ratio=min_rating_change_multiplier_ratio,
             league_rating_change_update_threshold=league_rating_change_update_threshold,
             league_rating_adjustor_multiplier=league_rating_adjustor_multiplier,
-            performance_features=performance_features,
+            performance_coefficients=performance_coefficients,
             **kwargs,
         )
 
@@ -250,7 +250,7 @@ class TeamRatingGenerator(RatingGenerator):
             base_cols.append(gcn.league)
         if gcn.update_match_id and gcn.update_match_id != gcn.match_id:
             base_cols.append(gcn.update_match_id)
-        for feature in self.performance_features:
+        for feature in self._performance_features:
             if feature in df.columns and feature not in base_cols:
                 base_cols.append(feature)
 
@@ -299,7 +299,7 @@ class TeamRatingGenerator(RatingGenerator):
             base_cols.append(self.performance_column)
         if self.column_names.league:
             base_cols.append(self.column_names.league)
-        for feature in self.performance_features:
+        for feature in self._performance_features:
             if feature not in base_cols:
                 base_cols.append(feature)
         team_rows = df.select([c for c in base_cols if c in df.columns]).unique(

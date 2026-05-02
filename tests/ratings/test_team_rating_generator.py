@@ -50,7 +50,7 @@ def test_init_when_default_params_are_used_then_generator_initializes_with_expec
     When default parameters are used, then we should expect to see:
     - start_team_rating = 1000.0 (default)
     - rating_center = 1000.0 (same as start_team_rating when not specified)
-    - performance_predictor = "difference" (default)
+    - performance_predictor is a PerformancePredictor
     - rating_change_multiplier_offense = 50 (default)
     - rating_change_multiplier_defense = 50 (default)
     because these are the standard defaults for team rating generation.
@@ -61,20 +61,14 @@ def test_init_when_default_params_are_used_then_generator_initializes_with_expec
     )
 
     assert generator.start_rating_generator is not None
-    assert generator.performance_predictor == "difference"
+    assert isinstance(generator.performance_predictor, PerformancePredictor)
     assert generator.rating_change_multiplier_offense == 50.0
     assert generator.rating_change_multiplier_defense == 50.0
 
 
-@pytest.mark.parametrize("predictor", ["difference", "mean", "ignore_opponent"])
-def test_init_when_performance_predictor_is_set_then_it_is_stored_correctly(
-    column_names, predictor
-):
-    """
-    When a performance_predictor is set, then we should expect to see
-    it stored correctly because the predictor type determines how performance
-    is predicted based on team and opponent ratings.
-    """
+def test_init_when_performance_predictor_is_set_then_it_is_stored_correctly(column_names):
+    predictor = PerformancePredictor(coefficients={"rating_difference": 0.01})
+
     generator = TeamRatingGenerator(
         performance_column="won",
         column_names=column_names,
@@ -430,7 +424,6 @@ def test_fit_transform_when_difference_predictor_used_then_rating_changes_reflec
     generator = TeamRatingGenerator(
         performance_column="won",
         column_names=column_names,
-        performance_predictor="difference",
         confidence_weight=0.0,
         rating_change_multiplier_offense=50.0,
         output_suffix="",
@@ -466,7 +459,6 @@ def test_fit_transform_when_difference_predictor_used_then_rating_changes_reflec
     generator2 = TeamRatingGenerator(
         performance_column="won",
         column_names=column_names,
-        performance_predictor="difference",
         confidence_weight=0.0,
         rating_change_multiplier_offense=50.0,
         output_suffix="",
@@ -506,15 +498,15 @@ def test_fit_transform_when_mean_predictor_used_then_prediction_reflects_mean_vs
     column_names,
 ):
     """
-    When using mean predictor, then we should expect to see
-    prediction reflects mean rating vs rating_center because the mean predictor
+    When using rating-mean coefficient predictor, then we should expect to see
+    prediction reflects mean rating vs rating_center because the rating-mean coefficient predictor
     compares the average of both teams' ratings to the center, affecting
     rating changes accordingly.
     """
     generator = TeamRatingGenerator(
         performance_column="won",
         column_names=column_names,
-        performance_predictor="mean",
+        performance_coefficients={"rating_mean_over_reference": 0.0015},
         confidence_weight=0.0,
         rating_change_multiplier_offense=50.0,
         output_suffix="",
@@ -562,13 +554,13 @@ def test_fit_transform_when_mean_predictor_used_then_prediction_reflects_mean_vs
     assert rating_change < 30.0
 
 
-def test_fit_transform_when_ignore_opponent_predictor_used_then_opponent_rating_does_not_matter(
+def test_fit_transform_when_reference_rating_predictor_used_then_opponent_rating_does_not_matter(
     column_names,
 ):
     generator = TeamRatingGenerator(
         performance_column="won",
         column_names=column_names,
-        performance_predictor="ignore_opponent",
+        performance_coefficients={"rating_over_reference": 0.0015},
         confidence_weight=0.0,
         rating_change_multiplier_offense=50.0,
         output_suffix="",
@@ -594,7 +586,6 @@ def test_fit_transform_when_prediction_would_exceed_bounds_then_it_is_clamped_to
     generator = TeamRatingGenerator(
         performance_column="won",
         column_names=column_names,
-        performance_predictor="difference",
         confidence_weight=0.0,
         rating_change_multiplier_offense=50.0,
         output_suffix="",
@@ -2454,7 +2445,6 @@ def test_team_with_strong_offense_and_weak_defense_gets_expected_ratings_and_pre
         auto_scale_performance=True,
         performance_column="team_points",
         column_names=column_names,
-        performance_predictor="difference",
         confidence_weight=0.0,  # keep updates simple/deterministic
         rating_change_multiplier_offense=50.0,
         rating_change_multiplier_defense=50.0,
