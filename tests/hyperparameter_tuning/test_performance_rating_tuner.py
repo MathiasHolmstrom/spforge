@@ -110,6 +110,7 @@ def test_performance_rating_tuner__respects_fit_features(player_perf_generator):
     initial_opponent = player_perf_generator._performance_predictor.coefficients[
         "opponent_team_rating"
     ]
+    initial_player = player_perf_generator._performance_predictor.coefficients["player_rating"]
 
     tuner = PerformanceRatingTuner(
         player_perf_generator,
@@ -125,6 +126,7 @@ def test_performance_rating_tuner__respects_fit_features(player_perf_generator):
 
     assert result.best_coefficients["team_rating"] == initial_team
     assert result.best_coefficients["opponent_team_rating"] == initial_opponent
+    assert result.best_coefficients["player_rating"] != initial_player
 
 
 def test_performance_rating_tuner__deep_copies_generator_per_trial(player_perf_generator):
@@ -158,3 +160,8 @@ def test_performance_rating_tuner__rejects_forbidden_optimizer_kwargs(player_per
             player_perf_generator,
             optimizer_kwargs={"fit_features": ["player_rating"]},
         )
+
+
+def test_performance_rating_tuner__rejects_empty_fit_features(player_perf_generator):
+    with pytest.raises(ValueError, match="fit_features must be non-empty"):
+        PerformanceRatingTuner(player_perf_generator, fit_features=[])

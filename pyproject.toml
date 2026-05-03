@@ -81,12 +81,13 @@ exclude = [
 
 [tool.ruff.lint]
 select = [
-  "E",   # pycodestyle errors
-  "F",   # pyflakes
-  "I",   # import sorting
-  "B",   # bugbear
-  "UP",  # pyupgrade
-  "SIM", # simplify
+  "E",       # pycodestyle errors
+  "F",       # pyflakes
+  "I",       # import sorting
+  "B",       # bugbear
+  "UP",      # pyupgrade
+  "SIM",     # simplify
+  "PLC0415", # pylint: import outside top level
 ]
 ignore = [
   "E501", # line length handled by black

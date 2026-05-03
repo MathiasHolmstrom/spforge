@@ -832,7 +832,7 @@ def test_predicted_performance_optimizer__prepared_numba_path_matches_batch_fall
     assert fast_result.coefficients == pytest.approx(fallback_result.coefficients)
 
 
-def _three_coefficient_optimizer_fixture():
+def _build_three_coefficient_optimizer():
     cn = ColumnNames(
         player_id="pid",
         team_id="tid",
@@ -871,7 +871,7 @@ def _three_coefficient_optimizer_fixture():
 
 
 def test_predicted_performance_optimizer__fit_features_freezes_excluded_coefficients():
-    gen, df = _three_coefficient_optimizer_fixture()
+    gen, df = _build_three_coefficient_optimizer()
     initial_team = gen._performance_predictor.coefficients["team_rating"]
     initial_opponent = gen._performance_predictor.coefficients["opponent_team_rating"]
     initial_player = gen._performance_predictor.coefficients["player_rating"]
@@ -889,6 +889,7 @@ def test_predicted_performance_optimizer__fit_features_freezes_excluded_coeffici
     assert result.coefficients["team_rating"] == initial_team
     assert result.coefficients["opponent_team_rating"] == initial_opponent
     assert result.coefficients["player_rating"] != initial_player
+    assert result.loss_history[-1] < result.loss_history[0]
 
 
 def test_predicted_performance_optimizer__fit_intercept_false_keeps_intercept():
@@ -932,10 +933,11 @@ def test_predicted_performance_optimizer__fit_intercept_false_keeps_intercept():
     result = optimizer.optimize(df)
 
     assert result.intercept == initial_intercept
+    assert result.loss_history[-1] <= result.loss_history[0]
 
 
 def test_predicted_performance_optimizer__fit_features_respected_in_prepared_path():
-    gen, df = _three_coefficient_optimizer_fixture()
+    gen, df = _build_three_coefficient_optimizer()
     initial_team = gen._performance_predictor.coefficients["team_rating"]
     initial_opponent = gen._performance_predictor.coefficients["opponent_team_rating"]
     initial_player = gen._performance_predictor.coefficients["player_rating"]
@@ -961,7 +963,7 @@ def test_predicted_performance_optimizer__fit_features_respected_in_prepared_pat
 
 
 def test_predicted_performance_optimizer__rejects_unknown_fit_feature():
-    gen, df = _three_coefficient_optimizer_fixture()
+    gen, df = _build_three_coefficient_optimizer()
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
         max_iterations=1,
@@ -969,6 +971,12 @@ def test_predicted_performance_optimizer__rejects_unknown_fit_feature():
     )
     with pytest.raises(ValueError, match="fit_features"):
         optimizer.optimize(df)
+
+
+def test_predicted_performance_optimizer__rejects_empty_fit_features():
+    gen, _ = _build_three_coefficient_optimizer()
+    with pytest.raises(ValueError, match="fit_features must be non-empty"):
+        PredictedPerformanceOptimizer(rating_generator=gen, fit_features=[])
 
 
 def test_performance_rating_generator__prediction_samples_are_offense_only():

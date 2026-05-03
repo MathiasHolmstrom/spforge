@@ -20,10 +20,11 @@ import numpy as np
 import optuna
 import polars as pl
 
-from spforge.hyperparameter_tuning._tuner import (
-    ParamSpec,
-    _set_nested_param,
+from spforge.hyperparameter_tuning._default_search_spaces import (
+    get_default_search_space,
 )
+from spforge.hyperparameter_tuning._param_spec import ParamSpec
+from spforge.hyperparameter_tuning._tuner import _set_nested_param
 from spforge.ratings.predicted_performance_optimizer import (
     OptimizerLoss,
     PredictedPerformanceOptimizer,
@@ -102,6 +103,8 @@ class PerformanceRatingTuner:
         self.validation_loss = validation_loss
         self.fit_features = list(fit_features) if fit_features is not None else None
         self.fit_intercept = bool(fit_intercept)
+        if self.fit_features is not None and not self.fit_features:
+            raise ValueError("fit_features must be non-empty; pass None to fit all coefficients")
         self.optimizer_kwargs = opt_kwargs
         self.custom_search_space = param_search_space
         self.param_ranges = param_ranges
@@ -117,10 +120,6 @@ class PerformanceRatingTuner:
         self.show_progress_bar = show_progress_bar
 
     def optimize(self, train: Any, validation: Any) -> PerformanceRatingTunerResult:
-        from spforge.hyperparameter_tuning._default_search_spaces import (
-            get_default_search_space,
-        )
-
         defaults = get_default_search_space(self.rating_generator)
         search_space = self._merge_search_spaces(self.custom_search_space, defaults)
 

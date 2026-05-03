@@ -3,7 +3,7 @@ from spforge.distributions import (
     NormalDistributionPredictor,
     StudentTDistributionEstimator,
 )
-from spforge.hyperparameter_tuning._tuner import ParamSpec
+from spforge.hyperparameter_tuning._param_spec import ParamSpec
 from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
     PlayerRatingGenerator,

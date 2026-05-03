@@ -115,6 +115,8 @@ class PredictedPerformanceOptimizer:
         self.loss = loss
         self.fit_features = list(fit_features) if fit_features is not None else None
         self.fit_intercept = bool(fit_intercept)
+        if self.fit_features is not None and not self.fit_features:
+            raise ValueError("fit_features must be non-empty; pass None to fit all coefficients")
         self.learning_rate = (
             float(learning_rate) if learning_rate is not None else self._default_learning_rate(loss)
         )
@@ -375,8 +377,6 @@ class PredictedPerformanceOptimizer:
         }
         result_generator = copy.deepcopy(self.rating_generator)
         result_predictor = self._ensure_performance_predictor(result_generator)
-        result_predictor.coefficients = dict(best_coefficients_dict)
-        result_predictor.intercept = float(best_intercept)
         self._restore_predictor_state(result_predictor, best_predictor_state)
         result_predictor.coefficients = dict(best_coefficients_dict)
         result_predictor.intercept = float(best_intercept)
