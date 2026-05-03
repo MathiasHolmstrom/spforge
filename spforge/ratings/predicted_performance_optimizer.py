@@ -11,6 +11,7 @@ from narwhals.typing import IntoFrameT
 from spforge.ratings.player_performance_predictor import (
     PerformancePredictor,
     PredictedPerformanceSample,
+    PredictedPerformanceSampleBatch,
 )
 
 OptimizerLoss = Literal["weighted_mse", "binomial"]
@@ -231,13 +232,29 @@ class PredictedPerformanceOptimizer:
         working_generator: Any,
         coefficients: dict[str, float],
         intercept: float,
-    ) -> tuple[float, list[PredictedPerformanceSample], PerformancePredictor]:
+    ) -> tuple[
+        float,
+        list[PredictedPerformanceSample] | PredictedPerformanceSampleBatch,
+        PerformancePredictor,
+    ]:
         pass_generator = copy.deepcopy(working_generator)
         pass_predictor = self._ensure_performance_predictor(pass_generator)
         pass_predictor.coefficients = dict(coefficients)
         pass_predictor.intercept = float(intercept)
         pass_predictor.fit_features = []
         pass_predictor._target_model_explicit = False
+        if hasattr(pass_generator, "enable_prediction_sample_batch_collection") and hasattr(
+            pass_generator, "prediction_sample_batch"
+        ):
+            pass_generator.enable_prediction_sample_batch_collection(
+                True,
+                sample_target=self.sample_target,
+            )
+            pass_generator.fit_transform(df)
+            sample_batch = pass_generator.prediction_sample_batch
+            if sample_batch is not None and sample_batch.targets.size:
+                return self._loss(sample_batch), sample_batch, pass_predictor
+
         pass_generator.enable_prediction_sample_collection(True, sample_target=self.sample_target)
         pass_generator.fit_transform(df)
 
@@ -258,10 +275,43 @@ class PredictedPerformanceOptimizer:
         rating_generator.performance_predictor = predictor
         return predictor
 
-    def _loss(self, samples: list[PredictedPerformanceSample]) -> float:
+    def _loss(
+        self,
+        samples: list[PredictedPerformanceSample] | PredictedPerformanceSampleBatch,
+    ) -> float:
+        if isinstance(samples, PredictedPerformanceSampleBatch):
+            return self._batch_loss(samples)
         if self.loss == "binomial":
             return self._binomial_loss(samples)
         return self._weighted_mse_loss(samples)
+
+    def _batch_loss(self, samples: PredictedPerformanceSampleBatch) -> float:
+        if self.loss == "binomial":
+            return self._batch_binomial_loss(samples)
+        return self._batch_weighted_mse_loss(samples)
+
+    @staticmethod
+    def _batch_weighted_mse_loss(samples: PredictedPerformanceSampleBatch) -> float:
+        error = samples.predictions - samples.targets
+        weight_sum = float(np.sum(samples.weights))
+        return (
+            float(np.sum(samples.weights * error * error) / weight_sum) if weight_sum else math.inf
+        )
+
+    @staticmethod
+    def _batch_binomial_loss(samples: PredictedPerformanceSampleBatch) -> float:
+        if bool(np.any((samples.targets < 0.0) | (samples.targets > 1.0))):
+            raise ValueError("binomial loss requires target rates between 0 and 1")
+        predictions = np.clip(
+            samples.predictions,
+            _PROBABILITY_EPSILON,
+            1.0 - _PROBABILITY_EPSILON,
+        )
+        successes = samples.weights * samples.targets
+        failures = samples.weights * (1.0 - samples.targets)
+        log_likelihood = successes * np.log(predictions) + failures * np.log(1.0 - predictions)
+        exposure_sum = float(np.sum(samples.weights))
+        return float(-np.sum(log_likelihood) / exposure_sum) if exposure_sum else math.inf
 
     @staticmethod
     def _weighted_mse_loss(samples: list[PredictedPerformanceSample]) -> float:
@@ -296,10 +346,17 @@ class PredictedPerformanceOptimizer:
     def _gradients(
         self,
         *,
-        samples: list[PredictedPerformanceSample],
+        samples: list[PredictedPerformanceSample] | PredictedPerformanceSampleBatch,
         coefficients: dict[str, float],
         predictor: PerformancePredictor,
     ) -> tuple[dict[str, float], float]:
+        if isinstance(samples, PredictedPerformanceSampleBatch):
+            return self._batch_gradients(
+                samples=samples,
+                coefficients=coefficients,
+                predictor=predictor,
+            )
+
         gradients: dict[str, float] = {}
         intercept_gradient = 0.0
         weight_sum = 0.0
@@ -329,6 +386,54 @@ class PredictedPerformanceOptimizer:
             gradients[feature] = float(np.clip(gradient, -1e6, 1e6))
 
         return gradients, intercept_gradient
+
+    def _batch_gradients(
+        self,
+        *,
+        samples: PredictedPerformanceSampleBatch,
+        coefficients: dict[str, float],
+        predictor: PerformancePredictor,
+    ) -> tuple[dict[str, float], float]:
+        coefficient_values = np.asarray(
+            [coefficients[feature] for feature in samples.feature_names],
+            dtype=np.float64,
+        )
+        scores = predictor.intercept + samples.features @ coefficient_values
+        derivatives = np.asarray(
+            [
+                predictor.target_model.derivative(float(score), float(prediction))
+                for score, prediction in zip(scores, samples.predictions, strict=True)
+            ],
+            dtype=np.float64,
+        )
+        sample_gradients = self._batch_sample_gradient(
+            predictions=samples.predictions,
+            targets=samples.targets,
+            derivatives=derivatives,
+        )
+        weighted_gradients = samples.weights * sample_gradients
+        denom = float(np.sum(samples.weights)) or 1.0
+        intercept_gradient = float(np.clip(np.sum(weighted_gradients) / denom, -1e6, 1e6))
+        raw_gradients = weighted_gradients @ samples.features / denom
+        gradients = {}
+        for feature, gradient in zip(samples.feature_names, raw_gradients, strict=True):
+            gradient = float(gradient) + 2.0 * self.l2_penalty * coefficients.get(feature, 0.0)
+            gradients[feature] = float(np.clip(gradient, -1e6, 1e6))
+        return gradients, intercept_gradient
+
+    def _batch_sample_gradient(
+        self,
+        *,
+        predictions: np.ndarray,
+        targets: np.ndarray,
+        derivatives: np.ndarray,
+    ) -> np.ndarray:
+        if self.loss == "weighted_mse":
+            return 2.0 * (predictions - targets) * derivatives
+        if bool(np.any((targets < 0.0) | (targets > 1.0))):
+            raise ValueError("binomial loss requires target rates between 0 and 1")
+        probabilities = np.clip(predictions, _PROBABILITY_EPSILON, 1.0 - _PROBABILITY_EPSILON)
+        return (probabilities - targets) * derivatives / (probabilities * (1.0 - probabilities))
 
     def _sample_gradient(self, *, prediction: float, target: float, derivative: float) -> float:
         if self.loss == "weighted_mse":
