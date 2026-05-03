@@ -5,5 +5,7 @@ from .hyperparameter_tuning import (
     EstimatorHyperparameterTuner as EstimatorHyperparameterTuner,
     OptunaResult as OptunaResult,
     ParamSpec as ParamSpec,
+    PerformanceRatingTuner as PerformanceRatingTuner,
+    PerformanceRatingTunerResult as PerformanceRatingTunerResult,
     RatingHyperparameterTuner as RatingHyperparameterTuner,
 )
