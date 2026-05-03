@@ -35,7 +35,7 @@ class _MappingPathPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenera
         player_rating_value: float,
         opponent_team,
         team,
-        _record_sample: bool = False,
+        **_kwargs,
     ) -> float:
         features = self._build_performance_features(
             player=player,
