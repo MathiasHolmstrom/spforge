@@ -15,6 +15,14 @@ from spforge.ratings.player_performance_predictor import (
 
 OptimizerLoss = Literal["weighted_mse", "binomial"]
 _PROBABILITY_EPSILON = 1e-12
+_WEIGHTED_MSE_LEARNING_RATE = 0.01
+_WEIGHTED_MSE_MAX_ITERATIONS = 25
+_WEIGHTED_MSE_TOLERANCE = 1e-6
+_WEIGHTED_MSE_BACKTRACKING_STEPS = 3
+_BINOMIAL_LEARNING_RATE = 50.0
+_BINOMIAL_MAX_ITERATIONS = 50
+_BINOMIAL_TOLERANCE = 1e-10
+_BINOMIAL_BACKTRACKING_STEPS = 8
 
 
 @dataclass
@@ -34,28 +42,40 @@ class PredictedPerformanceOptimizer:
     def __init__(
         self,
         rating_generator: Any,
-        learning_rate: float = 0.01,
+        learning_rate: float | None = None,
         l2_penalty: float = 0.0,
-        max_iterations: int = 25,
-        tolerance: float = 1e-6,
+        max_iterations: int | None = None,
+        tolerance: float | None = None,
         sample_target: str = "offense",
         patience: int = 2,
         max_gradient_norm: float = 1.0,
-        backtracking_steps: int = 3,
+        backtracking_steps: int | None = None,
         backtracking_factor: float = 0.5,
         loss: OptimizerLoss = "weighted_mse",
     ):
+        if loss not in {"weighted_mse", "binomial"}:
+            raise ValueError("loss must be 'weighted_mse' or 'binomial'")
         self.rating_generator = rating_generator
-        self.learning_rate = learning_rate
+        self.loss = loss
+        self.learning_rate = (
+            float(learning_rate) if learning_rate is not None else self._default_learning_rate(loss)
+        )
         self.l2_penalty = l2_penalty
-        self.max_iterations = max_iterations
-        self.tolerance = tolerance
+        self.max_iterations = (
+            max_iterations if max_iterations is not None else self._default_max_iterations(loss)
+        )
+        self.tolerance = (
+            float(tolerance) if tolerance is not None else self._default_tolerance(loss)
+        )
         self.sample_target = sample_target
         self.patience = patience
         self.max_gradient_norm = max_gradient_norm
-        self.backtracking_steps = backtracking_steps
+        self.backtracking_steps = (
+            backtracking_steps
+            if backtracking_steps is not None
+            else self._default_backtracking_steps(loss)
+        )
         self.backtracking_factor = backtracking_factor
-        self.loss = loss
         if self.learning_rate <= 0:
             raise ValueError("learning_rate must be positive")
         if self.l2_penalty < 0:
@@ -74,8 +94,6 @@ class PredictedPerformanceOptimizer:
             raise ValueError("backtracking_steps must be non-negative")
         if not 0 < self.backtracking_factor < 1:
             raise ValueError("backtracking_factor must be between 0 and 1")
-        if self.loss not in {"weighted_mse", "binomial"}:
-            raise ValueError("loss must be 'weighted_mse' or 'binomial'")
 
     def optimize(self, df: IntoFrameT) -> PredictedPerformanceOptimizationResult:
         working_generator = copy.deepcopy(self.rating_generator)
@@ -181,6 +199,30 @@ class PredictedPerformanceOptimizer:
             n_iterations=len(loss_history),
             rating_generator=result_generator,
         )
+
+    @staticmethod
+    def _default_learning_rate(loss: OptimizerLoss) -> float:
+        if loss == "binomial":
+            return _BINOMIAL_LEARNING_RATE
+        return _WEIGHTED_MSE_LEARNING_RATE
+
+    @staticmethod
+    def _default_max_iterations(loss: OptimizerLoss) -> int:
+        if loss == "binomial":
+            return _BINOMIAL_MAX_ITERATIONS
+        return _WEIGHTED_MSE_MAX_ITERATIONS
+
+    @staticmethod
+    def _default_tolerance(loss: OptimizerLoss) -> float:
+        if loss == "binomial":
+            return _BINOMIAL_TOLERANCE
+        return _WEIGHTED_MSE_TOLERANCE
+
+    @staticmethod
+    def _default_backtracking_steps(loss: OptimizerLoss) -> int:
+        if loss == "binomial":
+            return _BINOMIAL_BACKTRACKING_STEPS
+        return _WEIGHTED_MSE_BACKTRACKING_STEPS
 
     def _evaluate(
         self,
