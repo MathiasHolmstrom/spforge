@@ -254,6 +254,10 @@ def is_sorted_by_day_match_team(
     return bool(_is_sorted_by_day_match_team(day_numbers, match_codes, team_codes))
 
 
+def densify_nonnegative_indices(indices: np.ndarray) -> tuple[np.ndarray, int]:
+    return _densify_nonnegative_indices(indices)
+
+
 def run_historical_rating_kernel(
     *,
     compiled_predictor: CompiledPerformancePredictor,
@@ -465,6 +469,31 @@ def compiled_predictor_signature(
     extra_features: list[str],
 ) -> tuple:
     return CompiledPerformancePredictor.from_predictor(predictor, extra_features).signature
+
+
+@njit(cache=True)
+def _densify_nonnegative_indices(indices: np.ndarray) -> tuple[np.ndarray, int]:
+    n_indices = indices.shape[0]
+    remapped = np.empty(n_indices, dtype=np.int64)
+    if n_indices == 0:
+        return remapped, 0
+
+    max_index = 0
+    for index in range(n_indices):
+        if indices[index] > max_index:
+            max_index = indices[index]
+
+    mapping = np.full(max_index + 1, -1, dtype=np.int64)
+    n_unique = 0
+    for index in range(n_indices):
+        raw_index = indices[index]
+        dense_index = mapping[raw_index]
+        if dense_index < 0:
+            dense_index = n_unique
+            mapping[raw_index] = dense_index
+            n_unique += 1
+        remapped[index] = dense_index
+    return remapped, n_unique
 
 
 @njit(cache=True)

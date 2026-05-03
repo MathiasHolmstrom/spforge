@@ -1208,6 +1208,109 @@ def test_performance_rating_generator__compiled_match_kernel_matches_mapping_pat
     compiled_out = compiled.fit_transform(df).sort(["mid", "tid", "pid"])
     mapping_out = mapping.fit_transform(df).sort(["mid", "tid", "pid"])
 
+    assert compiled_out.columns == mapping_out.columns
+    assert compiled_out.select(mapping_out.columns).rows() == pytest.approx(mapping_out.rows())
+    for player_id in ["P1", "P2", "P3", "P4"]:
+        assert compiled._player_off_ratings[player_id].rating_value == pytest.approx(
+            mapping._player_off_ratings[player_id].rating_value
+        )
+        assert compiled._player_def_ratings[player_id].rating_value == pytest.approx(
+            mapping._player_def_ratings[player_id].rating_value
+        )
+
+
+@pytest.mark.parametrize("row_order", ["sorted", "unsorted"])
+def test_performance_rating_generator__direct_encoded_path_matches_mapping_path(row_order):
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        update_match_id="mid",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+        defense_participation_weight="dpw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P3", "P4"] * 4,
+            "tid": ["T1", "T1", "T2", "T2"] * 4,
+            "mid": ["M1"] * 4 + ["M2"] * 4 + ["M3"] * 4 + ["M4"] * 4,
+            "dt": ["2024-05-01"] * 4 + ["2024-05-02"] * 4 + ["2024-05-03"] * 4 + ["2024-05-04"] * 4,
+            "perf": [
+                0.55,
+                0.35,
+                0.62,
+                0.48,
+                0.60,
+                0.30,
+                0.50,
+                0.40,
+                0.44,
+                0.52,
+                0.58,
+                0.34,
+                0.49,
+                0.42,
+                0.57,
+                0.39,
+            ],
+            "def_perf": [
+                0.51,
+                0.46,
+                0.54,
+                0.49,
+                0.48,
+                0.42,
+                0.57,
+                0.45,
+                0.50,
+                0.55,
+                0.52,
+                0.40,
+                0.46,
+                0.43,
+                0.56,
+                0.41,
+            ],
+            "pw": [1.0, 0.65, 1.0, 0.75] * 4,
+            "ppw": [0.95, 0.7, 1.0, 0.8] * 4,
+            "dpw": [0.9, 0.5, 0.85, 0.6] * 4,
+            "home": [1.0, 1.0, 0.0, 0.0] * 4,
+        }
+    )
+    if row_order == "unsorted":
+        df = df[[8, 9, 10, 11, 0, 1, 2, 3, 12, 13, 14, 15, 4, 5, 6, 7]]
+
+    generator_kwargs = dict(
+        performance_column="perf",
+        defense_performance_column="def_perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={
+                "player_rating": 0.35,
+                "team_rating_diff": 0.2,
+                "rating_mean_over_reference": -0.15,
+                "home": 0.04,
+            },
+            intercept=0.3,
+            target_model="logistic",
+            requires_centered_target_mean=False,
+        ),
+        start_harcoded_start_rating=0.5,
+        rating_change_multiplier_offense=0.2,
+        rating_change_multiplier_defense=0.15,
+        confidence_weight=0.35,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED],
+    )
+    compiled = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+    mapping = _MappingPathPlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+
+    compiled_out = compiled.fit_transform(df).sort(["mid", "tid", "pid"])
+    mapping_out = mapping.fit_transform(df).sort(["mid", "tid", "pid"])
+
+    assert compiled_out.columns == mapping_out.columns
     assert compiled_out.select(mapping_out.columns).rows() == pytest.approx(mapping_out.rows())
     for player_id in ["P1", "P2", "P3", "P4"]:
         assert compiled._player_off_ratings[player_id].rating_value == pytest.approx(

@@ -5,7 +5,7 @@ import json
 import logging
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import narwhals.stable.v2 as nw
@@ -30,11 +30,13 @@ from spforge.ratings._compiled_performance_predictor import (
     MatchPredictionResult,
     apply_player_rating_updates,
     build_match_side_spans,
+    densify_nonnegative_indices,
     is_sorted_by_day_match_team,
     predict_match_player_changes,
     run_historical_rating_kernel,
     scatter_historical_outputs,
 )
+from spforge.ratings._player_rating_state import ArrayPlayerRatingState, ArrayRatingMapping
 from spforge.ratings.player_performance_predictor import (
     PerformancePredictor,
     PredictedPerformanceSample,
@@ -76,6 +78,8 @@ _BUILT_IN_PERFORMANCE_FEATURES = {
     "rating_over_reference",
     "rating_mean_over_reference",
 }
+_HistoricalTransformMode = Literal["sample_collection", "direct_encoded", "match_df"]
+_RatingCalculationMode = Literal["sample_collection", "encoded_kernel", "array_fallback"]
 
 
 def _safe_log_rating(value: float) -> float:
@@ -110,182 +114,6 @@ class _PreMatchTeamView:
     id: str
     players: list[_PreMatchPlayerView]
     rating_value: float
-
-
-@dataclass(slots=True)
-class _ArrayPlayerRatingState:
-    ids: list[str] = field(default_factory=list)
-    id_to_index: dict[str, int] = field(default_factory=dict)
-    most_recent_team_ids: list[str | None] = field(default_factory=list)
-    leagues: list[str | None] = field(default_factory=list)
-    capacity: int = 0
-    off_rating: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
-    def_rating: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
-    off_confidence: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
-    def_confidence: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
-    off_games: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
-    def_games: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
-    off_last_day: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
-    def_last_day: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
-
-    def reset(self) -> None:
-        self.ids = []
-        self.id_to_index = {}
-        self.most_recent_team_ids = []
-        self.leagues = []
-        self.capacity = 0
-        self.off_rating = np.empty(0, dtype=np.float64)
-        self.def_rating = np.empty(0, dtype=np.float64)
-        self.off_confidence = np.empty(0, dtype=np.float64)
-        self.def_confidence = np.empty(0, dtype=np.float64)
-        self.off_games = np.empty(0, dtype=np.float64)
-        self.def_games = np.empty(0, dtype=np.float64)
-        self.off_last_day = np.empty(0, dtype=np.int64)
-        self.def_last_day = np.empty(0, dtype=np.int64)
-
-    def ensure_player(self, player_id: str, start_rating: float, league: str | None = None) -> int:
-        existing_index = self.id_to_index.get(player_id)
-        if existing_index is not None:
-            if self.leagues[existing_index] is None and league is not None:
-                self.leagues[existing_index] = league
-            return existing_index
-
-        index = len(self.ids)
-        if index >= self.capacity:
-            self._grow(max(16, self.capacity * 2 if self.capacity else 16))
-        self.ids.append(player_id)
-        self.id_to_index[player_id] = index
-        self.most_recent_team_ids.append(None)
-        self.leagues.append(league)
-        self.off_rating[index] = float(start_rating)
-        self.def_rating[index] = float(start_rating)
-        self.off_confidence[index] = 0.0
-        self.def_confidence[index] = 0.0
-        self.off_games[index] = 0.0
-        self.def_games[index] = 0.0
-        self.off_last_day[index] = -1
-        self.def_last_day[index] = -1
-        return index
-
-    def _grow(self, new_capacity: int) -> None:
-        old_size = len(self.ids)
-        self.capacity = int(new_capacity)
-        self.off_rating = self._grow_float_array(self.off_rating, old_size, self.capacity)
-        self.def_rating = self._grow_float_array(self.def_rating, old_size, self.capacity)
-        self.off_confidence = self._grow_float_array(self.off_confidence, old_size, self.capacity)
-        self.def_confidence = self._grow_float_array(self.def_confidence, old_size, self.capacity)
-        self.off_games = self._grow_float_array(self.off_games, old_size, self.capacity)
-        self.def_games = self._grow_float_array(self.def_games, old_size, self.capacity)
-        self.off_last_day = self._grow_int_array(self.off_last_day, old_size, self.capacity)
-        self.def_last_day = self._grow_int_array(self.def_last_day, old_size, self.capacity)
-
-    @staticmethod
-    def _grow_float_array(values: np.ndarray, old_size: int, new_capacity: int) -> np.ndarray:
-        new_values = np.empty(new_capacity, dtype=np.float64)
-        if old_size:
-            new_values[:old_size] = values[:old_size]
-        return new_values
-
-    @staticmethod
-    def _grow_int_array(values: np.ndarray, old_size: int, new_capacity: int) -> np.ndarray:
-        new_values = np.empty(new_capacity, dtype=np.int64)
-        if old_size:
-            new_values[:old_size] = values[:old_size]
-        return new_values
-
-    def sync_from_rating_dicts(
-        self,
-        off_ratings: Mapping[str, PlayerRating],
-        def_ratings: Mapping[str, PlayerRating],
-    ) -> None:
-        self.reset()
-        for player_id, off_state in off_ratings.items():
-            def_state = def_ratings[player_id]
-            index = self.ensure_player(player_id, float(off_state.rating_value))
-            self.def_rating[index] = float(def_state.rating_value)
-            self.off_confidence[index] = float(off_state.confidence_sum)
-            self.def_confidence[index] = float(def_state.confidence_sum)
-            self.off_games[index] = float(off_state.games_played)
-            self.def_games[index] = float(def_state.games_played)
-            self.off_last_day[index] = (
-                -1
-                if off_state.last_match_day_number is None
-                else int(off_state.last_match_day_number)
-            )
-            self.def_last_day[index] = (
-                -1
-                if def_state.last_match_day_number is None
-                else int(def_state.last_match_day_number)
-            )
-            self.most_recent_team_ids[index] = off_state.most_recent_team_id
-
-    def to_rating_dicts(self) -> tuple[dict[str, PlayerRating], dict[str, PlayerRating]]:
-        off_ratings: dict[str, PlayerRating] = {}
-        def_ratings: dict[str, PlayerRating] = {}
-        for index, player_id in enumerate(self.ids):
-            off_last = int(self.off_last_day[index])
-            def_last = int(self.def_last_day[index])
-            team_id = self.most_recent_team_ids[index]
-            off_ratings[player_id] = PlayerRating(
-                id=player_id,
-                rating_value=float(self.off_rating[index]),
-                confidence_sum=float(self.off_confidence[index]),
-                games_played=float(self.off_games[index]),
-                last_match_day_number=None if off_last < 0 else off_last,
-                most_recent_team_id=team_id,
-            )
-            def_ratings[player_id] = PlayerRating(
-                id=player_id,
-                rating_value=float(self.def_rating[index]),
-                confidence_sum=float(self.def_confidence[index]),
-                games_played=float(self.def_games[index]),
-                last_match_day_number=None if def_last < 0 else def_last,
-                most_recent_team_id=team_id,
-            )
-        return off_ratings, def_ratings
-
-
-@dataclass(slots=True)
-class _ArrayRatingMapping(Mapping[str, PlayerRating]):
-    state: _ArrayPlayerRatingState
-    use_defense_rating: bool = False
-
-    def __getitem__(self, player_id: str) -> PlayerRating:
-        index = self.state.id_to_index[player_id]
-        last_day = (
-            self.state.def_last_day[index]
-            if self.use_defense_rating
-            else self.state.off_last_day[index]
-        )
-        return PlayerRating(
-            id=player_id,
-            rating_value=float(
-                self.state.def_rating[index]
-                if self.use_defense_rating
-                else self.state.off_rating[index]
-            ),
-            confidence_sum=float(
-                self.state.def_confidence[index]
-                if self.use_defense_rating
-                else self.state.off_confidence[index]
-            ),
-            games_played=float(
-                self.state.def_games[index]
-                if self.use_defense_rating
-                else self.state.off_games[index]
-            ),
-            last_match_day_number=None if int(last_day) < 0 else int(last_day),
-            most_recent_team_id=self.state.most_recent_team_ids[index],
-        )
-
-    def __iter__(self):
-        return iter(self.state.ids)
-
-    def __len__(self) -> int:
-        return len(self.state.ids)
-
-    def __contains__(self, player_id: object) -> bool:
-        return player_id in self.state.id_to_index
 
 
 class PlayerRatingGenerator(RatingGenerator):
@@ -2376,7 +2204,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self._performance_mean_last_sample_count = int(kwargs.get("last_sample_count", 1500))
         self._performance_mean_ratings: list[float] = []
         self._compiled_performance_predictor: CompiledPerformancePredictor | None = None
-        self._array_player_state = _ArrayPlayerRatingState()
+        self._array_player_state = ArrayPlayerRatingState()
         self.start_use_league_quantile = bool(start_use_league_quantile)
         self.start_rating_generator.use_league_quantile = self.start_use_league_quantile
         self._set_explicit_default_start_reference()
@@ -2406,10 +2234,11 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self._array_player_state.reset()
 
     def _historical_transform(self, df: pl.DataFrame) -> pl.DataFrame:
-        if self._collect_prediction_samples:
+        mode = self._historical_transform_mode(df)
+        if mode == "sample_collection":
             return super()._historical_transform(df)
         df = self._scale_participation_weight_columns(df)
-        if self._can_use_direct_encoded_historical_transform(df):
+        if mode == "direct_encoded":
             return self._historical_transform_encoded_direct(df)
         match_df = self._create_match_df(df)
         ratings = self._calculate_ratings(match_df)
@@ -2443,10 +2272,11 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         return self._remove_internal_scaled_columns(result)
 
     def _calculate_ratings(self, match_df: pl.DataFrame) -> pl.DataFrame:
-        if self._collect_prediction_samples:
+        mode = self._rating_calculation_mode()
+        if mode == "sample_collection":
             return super()._calculate_ratings(match_df)
 
-        if self._can_use_encoded_historical_kernel():
+        if mode == "encoded_kernel":
             return self._calculate_ratings_encoded(match_df)
 
         if self._player_off_ratings and not self._array_player_state.ids:
@@ -2593,6 +2423,20 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         )
         self._sync_array_ratings_to_public()
         return pl.DataFrame(out, strict=False)
+
+    def _historical_transform_mode(self, df: pl.DataFrame) -> _HistoricalTransformMode:
+        if self._collect_prediction_samples:
+            return "sample_collection"
+        if self._can_use_direct_encoded_historical_transform(df):
+            return "direct_encoded"
+        return "match_df"
+
+    def _rating_calculation_mode(self) -> _RatingCalculationMode:
+        if self._collect_prediction_samples:
+            return "sample_collection"
+        if self._can_use_encoded_historical_kernel():
+            return "encoded_kernel"
+        return "array_fallback"
 
     def _can_use_encoded_historical_kernel(self) -> bool:
         cn = self.column_names
@@ -2820,14 +2664,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
 
         self._sync_array_ratings_to_public()
         self._sync_start_generator_from_array_state()
-        result = df.with_columns(
-            pl.Series(self.PLAYER_OFF_RATING_COL, off_out),
-            pl.Series(self.PLAYER_DEF_RATING_COL, def_out),
-            pl.Series(self.PLAYER_PRED_OFF_PERF_COL, pred_off_out),
-            pl.Series(self.PLAYER_PRED_DEF_PERF_COL, pred_def_out),
-            pl.Series(self.PLAYER_RATING_COL, off_out),
-            pl.Series(self.PLAYER_PRED_PERF_COL, pred_off_out),
-        )
         direct_feature_cols = set(
             (self._features_out or []) + (self.non_predictor_features_out or [])
         )
@@ -2841,16 +2677,54 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             self.PLAYER_PRED_PERF_COL,
         }
         if direct_feature_cols <= directly_available:
-            if self.DIFF_PROJ_COL in direct_feature_cols:
-                result = result.with_columns(
-                    pl.Series(
-                        self.DIFF_PROJ_COL,
-                        kernel_result.team_ratings - kernel_result.opponent_ratings,
-                    )
-                )
+            direct_series = self._direct_output_feature_series(
+                requested_cols=direct_feature_cols,
+                off_ratings=off_out,
+                def_ratings=def_out,
+                predicted_offense=pred_off_out,
+                predicted_defense=pred_def_out,
+                rating_difference=kernel_result.team_ratings - kernel_result.opponent_ratings,
+            )
+            result = df.with_columns(*direct_series) if direct_series else df
             return self._remove_internal_scaled_columns(result)
+
+        result = df.with_columns(
+            pl.Series(self.PLAYER_OFF_RATING_COL, off_out),
+            pl.Series(self.PLAYER_DEF_RATING_COL, def_out),
+            pl.Series(self.PLAYER_PRED_OFF_PERF_COL, pred_off_out),
+            pl.Series(self.PLAYER_PRED_DEF_PERF_COL, pred_def_out),
+            pl.Series(self.PLAYER_RATING_COL, off_out),
+            pl.Series(self.PLAYER_PRED_PERF_COL, pred_off_out),
+        )
         result = self._add_rating_features(result)
         return self._remove_internal_scaled_columns(result)
+
+    def _direct_output_feature_series(
+        self,
+        *,
+        requested_cols: set[str],
+        off_ratings: np.ndarray,
+        def_ratings: np.ndarray,
+        predicted_offense: np.ndarray,
+        predicted_defense: np.ndarray,
+        rating_difference: np.ndarray,
+    ) -> list[pl.Series]:
+        series = []
+        if self.PLAYER_OFF_RATING_COL in requested_cols:
+            series.append(pl.Series(self.PLAYER_OFF_RATING_COL, off_ratings))
+        if self.PLAYER_DEF_RATING_COL in requested_cols:
+            series.append(pl.Series(self.PLAYER_DEF_RATING_COL, def_ratings))
+        if self.PLAYER_PRED_OFF_PERF_COL in requested_cols:
+            series.append(pl.Series(self.PLAYER_PRED_OFF_PERF_COL, predicted_offense))
+        if self.PLAYER_PRED_DEF_PERF_COL in requested_cols:
+            series.append(pl.Series(self.PLAYER_PRED_DEF_PERF_COL, predicted_defense))
+        if self.PLAYER_RATING_COL in requested_cols:
+            series.append(pl.Series(self.PLAYER_RATING_COL, off_ratings))
+        if self.PLAYER_PRED_PERF_COL in requested_cols:
+            series.append(pl.Series(self.PLAYER_PRED_PERF_COL, predicted_offense))
+        if self.DIFF_PROJ_COL in requested_cols:
+            series.append(pl.Series(self.DIFF_PROJ_COL, rating_difference))
+        return series
 
     def _historical_transform_encoded_direct_fresh(self, df: pl.DataFrame) -> pl.DataFrame:
         cn = self.column_names
@@ -2895,18 +2769,17 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_codes = work_df[match_code_col].to_numpy().astype(np.int64, copy=False)
             team_codes = work_df[team_code_col].to_numpy().astype(np.int64, copy=False)
             day_values = work_df["__day_number"].to_numpy().astype(np.int64, copy=False)
-        n_players = int(np.max(player_indices)) + 1 if player_indices.size else 0
+        player_indices, n_players = densify_nonnegative_indices(player_indices)
         n_teams = int(np.max(team_codes)) + 1 if team_codes.size else 0
         state = self._array_player_state
         state.reset()
         state._grow(max(16, n_players))
         state.ids = [""] * n_players
-        for row in (
-            work_df.select(player_code_col, cn.player_id)
-            .unique(subset=[player_code_col], maintain_order=True)
-            .iter_rows()
+        for player_index, player_id in zip(
+            player_indices, work_df[cn.player_id].to_list(), strict=False
         ):
-            state.ids[int(row[0])] = str(row[1])
+            if not state.ids[int(player_index)]:
+                state.ids[int(player_index)] = str(player_id)
         state.id_to_index = {player_id: index for index, player_id in enumerate(state.ids)}
         state.most_recent_team_ids = [None] * n_players
         state.leagues = [None] * n_players
@@ -3038,14 +2911,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
 
         self._sync_array_ratings_to_public()
         self._sync_start_generator_from_array_state()
-        result = df.with_columns(
-            pl.Series(self.PLAYER_OFF_RATING_COL, output_arrays.off_ratings),
-            pl.Series(self.PLAYER_DEF_RATING_COL, output_arrays.def_ratings),
-            pl.Series(self.PLAYER_PRED_OFF_PERF_COL, output_arrays.predicted_offense),
-            pl.Series(self.PLAYER_PRED_DEF_PERF_COL, output_arrays.predicted_defense),
-            pl.Series(self.PLAYER_RATING_COL, output_arrays.off_ratings),
-            pl.Series(self.PLAYER_PRED_PERF_COL, output_arrays.predicted_offense),
-        )
         direct_feature_cols = set(
             (self._features_out or []) + (self.non_predictor_features_out or [])
         )
@@ -3059,11 +2924,25 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             self.PLAYER_PRED_PERF_COL,
         }
         if direct_feature_cols <= directly_available:
-            if self.DIFF_PROJ_COL in direct_feature_cols:
-                result = result.with_columns(
-                    pl.Series(self.DIFF_PROJ_COL, output_arrays.rating_difference)
-                )
+            direct_series = self._direct_output_feature_series(
+                requested_cols=direct_feature_cols,
+                off_ratings=output_arrays.off_ratings,
+                def_ratings=output_arrays.def_ratings,
+                predicted_offense=output_arrays.predicted_offense,
+                predicted_defense=output_arrays.predicted_defense,
+                rating_difference=output_arrays.rating_difference,
+            )
+            result = df.with_columns(*direct_series) if direct_series else df
             return self._remove_internal_scaled_columns(result)
+
+        result = df.with_columns(
+            pl.Series(self.PLAYER_OFF_RATING_COL, output_arrays.off_ratings),
+            pl.Series(self.PLAYER_DEF_RATING_COL, output_arrays.def_ratings),
+            pl.Series(self.PLAYER_PRED_OFF_PERF_COL, output_arrays.predicted_offense),
+            pl.Series(self.PLAYER_PRED_DEF_PERF_COL, output_arrays.predicted_defense),
+            pl.Series(self.PLAYER_RATING_COL, output_arrays.off_ratings),
+            pl.Series(self.PLAYER_PRED_PERF_COL, output_arrays.predicted_offense),
+        )
         result = self._add_rating_features(result)
         return self._remove_internal_scaled_columns(result)
 
@@ -3661,8 +3540,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
 
     def _sync_array_ratings_to_public(self) -> None:
         self._player_off_ratings, self._player_def_ratings = (  # type: ignore[assignment]
-            _ArrayRatingMapping(self._array_player_state, use_defense_rating=False),
-            _ArrayRatingMapping(self._array_player_state, use_defense_rating=True),
+            ArrayRatingMapping(self._array_player_state, use_defense_rating=False),
+            ArrayRatingMapping(self._array_player_state, use_defense_rating=True),
         )
 
     def _calculate_collection_player_updates_numba(

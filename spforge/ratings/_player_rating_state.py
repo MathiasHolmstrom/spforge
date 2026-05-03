@@ -1,0 +1,184 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from spforge.data_structures import PlayerRating
+
+
+@dataclass(slots=True)
+class ArrayPlayerRatingState:
+    ids: list[str] = field(default_factory=list)
+    id_to_index: dict[str, int] = field(default_factory=dict)
+    most_recent_team_ids: list[str | None] = field(default_factory=list)
+    leagues: list[str | None] = field(default_factory=list)
+    capacity: int = 0
+    off_rating: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
+    def_rating: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
+    off_confidence: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
+    def_confidence: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
+    off_games: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
+    def_games: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
+    off_last_day: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
+    def_last_day: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
+
+    def reset(self) -> None:
+        self.ids = []
+        self.id_to_index = {}
+        self.most_recent_team_ids = []
+        self.leagues = []
+        self.capacity = 0
+        self.off_rating = np.empty(0, dtype=np.float64)
+        self.def_rating = np.empty(0, dtype=np.float64)
+        self.off_confidence = np.empty(0, dtype=np.float64)
+        self.def_confidence = np.empty(0, dtype=np.float64)
+        self.off_games = np.empty(0, dtype=np.float64)
+        self.def_games = np.empty(0, dtype=np.float64)
+        self.off_last_day = np.empty(0, dtype=np.int64)
+        self.def_last_day = np.empty(0, dtype=np.int64)
+
+    def ensure_player(self, player_id: str, start_rating: float, league: str | None = None) -> int:
+        existing_index = self.id_to_index.get(player_id)
+        if existing_index is not None:
+            if self.leagues[existing_index] is None and league is not None:
+                self.leagues[existing_index] = league
+            return existing_index
+
+        index = len(self.ids)
+        if index >= self.capacity:
+            self._grow(max(16, self.capacity * 2 if self.capacity else 16))
+        self.ids.append(player_id)
+        self.id_to_index[player_id] = index
+        self.most_recent_team_ids.append(None)
+        self.leagues.append(league)
+        self.off_rating[index] = float(start_rating)
+        self.def_rating[index] = float(start_rating)
+        self.off_confidence[index] = 0.0
+        self.def_confidence[index] = 0.0
+        self.off_games[index] = 0.0
+        self.def_games[index] = 0.0
+        self.off_last_day[index] = -1
+        self.def_last_day[index] = -1
+        return index
+
+    def _grow(self, new_capacity: int) -> None:
+        old_size = len(self.ids)
+        self.capacity = int(new_capacity)
+        self.off_rating = self._grow_float_array(self.off_rating, old_size, self.capacity)
+        self.def_rating = self._grow_float_array(self.def_rating, old_size, self.capacity)
+        self.off_confidence = self._grow_float_array(self.off_confidence, old_size, self.capacity)
+        self.def_confidence = self._grow_float_array(self.def_confidence, old_size, self.capacity)
+        self.off_games = self._grow_float_array(self.off_games, old_size, self.capacity)
+        self.def_games = self._grow_float_array(self.def_games, old_size, self.capacity)
+        self.off_last_day = self._grow_int_array(self.off_last_day, old_size, self.capacity)
+        self.def_last_day = self._grow_int_array(self.def_last_day, old_size, self.capacity)
+
+    @staticmethod
+    def _grow_float_array(values: np.ndarray, old_size: int, new_capacity: int) -> np.ndarray:
+        new_values = np.empty(new_capacity, dtype=np.float64)
+        if old_size:
+            new_values[:old_size] = values[:old_size]
+        return new_values
+
+    @staticmethod
+    def _grow_int_array(values: np.ndarray, old_size: int, new_capacity: int) -> np.ndarray:
+        new_values = np.empty(new_capacity, dtype=np.int64)
+        if old_size:
+            new_values[:old_size] = values[:old_size]
+        return new_values
+
+    def sync_from_rating_dicts(
+        self,
+        off_ratings: Mapping[str, PlayerRating],
+        def_ratings: Mapping[str, PlayerRating],
+    ) -> None:
+        self.reset()
+        for player_id, off_state in off_ratings.items():
+            def_state = def_ratings[player_id]
+            index = self.ensure_player(player_id, float(off_state.rating_value))
+            self.def_rating[index] = float(def_state.rating_value)
+            self.off_confidence[index] = float(off_state.confidence_sum)
+            self.def_confidence[index] = float(def_state.confidence_sum)
+            self.off_games[index] = float(off_state.games_played)
+            self.def_games[index] = float(def_state.games_played)
+            self.off_last_day[index] = (
+                -1
+                if off_state.last_match_day_number is None
+                else int(off_state.last_match_day_number)
+            )
+            self.def_last_day[index] = (
+                -1
+                if def_state.last_match_day_number is None
+                else int(def_state.last_match_day_number)
+            )
+            self.most_recent_team_ids[index] = off_state.most_recent_team_id
+
+    def to_rating_dicts(self) -> tuple[dict[str, PlayerRating], dict[str, PlayerRating]]:
+        off_ratings: dict[str, PlayerRating] = {}
+        def_ratings: dict[str, PlayerRating] = {}
+        for index, player_id in enumerate(self.ids):
+            off_last = int(self.off_last_day[index])
+            def_last = int(self.def_last_day[index])
+            team_id = self.most_recent_team_ids[index]
+            off_ratings[player_id] = PlayerRating(
+                id=player_id,
+                rating_value=float(self.off_rating[index]),
+                confidence_sum=float(self.off_confidence[index]),
+                games_played=float(self.off_games[index]),
+                last_match_day_number=None if off_last < 0 else off_last,
+                most_recent_team_id=team_id,
+            )
+            def_ratings[player_id] = PlayerRating(
+                id=player_id,
+                rating_value=float(self.def_rating[index]),
+                confidence_sum=float(self.def_confidence[index]),
+                games_played=float(self.def_games[index]),
+                last_match_day_number=None if def_last < 0 else def_last,
+                most_recent_team_id=team_id,
+            )
+        return off_ratings, def_ratings
+
+
+@dataclass(slots=True)
+class ArrayRatingMapping(Mapping[str, PlayerRating]):
+    state: ArrayPlayerRatingState
+    use_defense_rating: bool = False
+
+    def __getitem__(self, player_id: str) -> PlayerRating:
+        index = self.state.id_to_index[player_id]
+        last_day = (
+            self.state.def_last_day[index]
+            if self.use_defense_rating
+            else self.state.off_last_day[index]
+        )
+        return PlayerRating(
+            id=player_id,
+            rating_value=float(
+                self.state.def_rating[index]
+                if self.use_defense_rating
+                else self.state.off_rating[index]
+            ),
+            confidence_sum=float(
+                self.state.def_confidence[index]
+                if self.use_defense_rating
+                else self.state.off_confidence[index]
+            ),
+            games_played=float(
+                self.state.def_games[index]
+                if self.use_defense_rating
+                else self.state.off_games[index]
+            ),
+            last_match_day_number=None if int(last_day) < 0 else int(last_day),
+            most_recent_team_id=self.state.most_recent_team_ids[index],
+        )
+
+    def __iter__(self):
+        return iter(self.state.ids)
+
+    def __len__(self) -> int:
+        return len(self.state.ids)
+
+    def __contains__(self, player_id: object) -> bool:
+        return player_id in self.state.id_to_index
