@@ -56,6 +56,10 @@ class StartRatingGenerator:
         self._league_to_player_index: dict[str, dict[str, int]] = {}
         self._start_rating_cache: dict[tuple[str, int], float] = {}
 
+    @property
+    def fallback_league_rating(self) -> float:
+        return float(self.default_start_rating)
+
     def reset(self):
         self._league_to_last_day_number = {}
         self._league_to_player_ids = {}
