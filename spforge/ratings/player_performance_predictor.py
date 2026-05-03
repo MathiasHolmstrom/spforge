@@ -447,6 +447,37 @@ class PerformancePredictor:
             value = min(float(self.max_prediction), value)
         return float(value)
 
+    def predict_performance_value(
+        self,
+        player_rating_value: float,
+        opponent_team_rating_value: float,
+        team_rating_value: float,
+        **_: Any,
+    ) -> float:
+        """Scalar-input variant used by ``PlayerRatingGenerator`` view loops.
+
+        Builds the standard preset features (``rating_difference``,
+        ``team_rating_diff``, ``rating_over_reference``,
+        ``rating_mean_over_reference``, ``rating_diff_team_from_entity``)
+        from scalar rating values and delegates to :meth:`predict`. Legacy
+        subclasses override this with bespoke feature construction; the
+        modern presets returned by :func:`create_performance_predictor`
+        (``"difference"``, ``"mean"``, ``"ignore_opponent"``,
+        ``"linear_difference"``) all consume one of these features.
+        """
+        player_rating = float(player_rating_value)
+        opp_rating = float(opponent_team_rating_value)
+        team_rating = float(team_rating_value)
+        rating_mean = 0.5 * player_rating + 0.5 * opp_rating
+        features: dict[str, float] = {
+            "rating_difference": player_rating - opp_rating,
+            "rating_diff_team_from_entity": team_rating - player_rating,
+            "team_rating_diff": team_rating - opp_rating,
+            "rating_over_reference": player_rating - self.reference_rating,
+            "rating_mean_over_reference": rating_mean - self.reference_rating,
+        }
+        return self.predict(features)
+
 
 def _legacy_clamp_min(max_predict_value: float | None) -> float | None:
     if max_predict_value is None:
