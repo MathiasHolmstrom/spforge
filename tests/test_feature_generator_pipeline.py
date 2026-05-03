@@ -1,3 +1,6 @@
+import gc
+import weakref
+
 import pandas as pd
 import polars as pl
 import pytest
@@ -38,6 +41,31 @@ class PolarsOnlyGenerator:
         return self.transform(df)
 
 
+class InputReleaseProbeGenerator:
+    def __init__(self, feature_name, check_release=False):
+        self._features_out = [feature_name]
+        self._check_release = check_release
+        self._input_ref = None
+
+    @property
+    def features_out(self):
+        if self._check_release and self._input_ref is not None:
+            gc.collect()
+            assert self._input_ref() is None
+        return self._features_out
+
+    def fit_transform(self, df, column_names=None):
+        self._input_ref = weakref.ref(df)
+        return df.with_columns(pl.lit(1).alias(self._features_out[0]))
+
+    def transform(self, df):
+        self._input_ref = weakref.ref(df)
+        return df.with_columns(pl.lit(1).alias(self._features_out[0]))
+
+    def future_transform(self, df):
+        return self.transform(df)
+
+
 def test_feature_generator_pipeline__passes_native_polars_to_custom_generator(column_names):
     data = pl.DataFrame(
         {
@@ -57,6 +85,47 @@ def test_feature_generator_pipeline__passes_native_polars_to_custom_generator(co
     result = pipeline.fit_transform(data, column_names=column_names)
 
     assert "polars_only_feature" in result.columns
+
+
+@pytest.mark.parametrize("method", ["fit_transform", "transform", "future_transform"])
+def test_feature_generator_pipeline__releases_previous_native_frame_before_validation(
+    method, column_names
+):
+    pipeline = FeatureGeneratorPipeline(
+        feature_generators=[
+            InputReleaseProbeGenerator("probe_1"),
+            InputReleaseProbeGenerator("probe_2", check_release=True),
+        ],
+        column_names=column_names,
+    )
+
+    if method in {"transform", "future_transform"}:
+        pipeline.fit_transform(
+            pl.DataFrame(
+                {
+                    "game_id": [1, 1],
+                    "team_id": ["A", "B"],
+                    "player_id": ["p1", "p2"],
+                    "date": pd.to_datetime(["2023-01-01", "2023-01-01"]),
+                    "points": [10, 15],
+                }
+            ),
+            column_names=column_names,
+        )
+
+    result = getattr(pipeline, method)(
+        pl.DataFrame(
+            {
+                "game_id": [2, 2],
+                "team_id": ["A", "B"],
+                "player_id": ["p1", "p2"],
+                "date": pd.to_datetime(["2023-01-02", "2023-01-02"]),
+                "points": [12, 18],
+            }
+        )
+    )
+
+    assert "probe_2" in result.columns
 
 
 @pytest.mark.parametrize("df_type", [pd.DataFrame, pl.DataFrame])

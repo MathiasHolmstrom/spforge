@@ -1,3 +1,5 @@
+import gc
+from collections.abc import Callable
 from itertools import chain
 
 import narwhals.stable.v2 as nw
@@ -89,6 +91,17 @@ class FeatureGeneratorPipeline(FeatureGenerator):
             return None
         return len(df)
 
+    def _apply_transformer(
+        self, df: nw.DataFrame, transform: Callable[..., IntoFrameT], **kwargs
+    ) -> nw.DataFrame:
+        native_df = df.to_native()
+        out = transform(native_df, **kwargs)
+        del native_df
+        df = nw.from_native(out)
+        del out
+        gc.collect()
+        return df
+
     @nw.narwhalify
     def fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
         """
@@ -104,8 +117,11 @@ class FeatureGeneratorPipeline(FeatureGenerator):
 
         for transformer in self.feature_generators:
             pre_row_count = self._maybe_row_count(df)
-            native_df = df.to_native()
-            df = nw.from_native(transformer.fit_transform(native_df, column_names=column_names))
+            df = self._apply_transformer(
+                df,
+                transformer.fit_transform,
+                column_names=column_names,
+            )
             if pre_row_count is not None:
                 assert len(df) == pre_row_count
             for f in transformer.features_out:
@@ -137,8 +153,7 @@ class FeatureGeneratorPipeline(FeatureGenerator):
 
         for transformer in self.feature_generators:
             pre_row_count = self._maybe_row_count(df)
-            native_df = df.to_native()
-            df = nw.from_native(transformer.transform(native_df))
+            df = self._apply_transformer(df, transformer.transform)
             if pre_row_count is not None:
                 assert len(df) == pre_row_count
             for f in transformer.features_out:
@@ -169,11 +184,9 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         for transformer in self.feature_generators:
             pre_row_count = self._maybe_row_count(df)
             if hasattr(transformer, "future_transform") and callable(transformer.future_transform):
-                native_df = df.to_native()
-                df = nw.from_native(transformer.future_transform(native_df))
+                df = self._apply_transformer(df, transformer.future_transform)
             else:
-                native_df = df.to_native()
-                df = nw.from_native(transformer.transform(native_df))
+                df = self._apply_transformer(df, transformer.transform)
             if pre_row_count is not None:
                 assert len(df) == pre_row_count
             for f in transformer.features_out:
