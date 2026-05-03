@@ -35,12 +35,22 @@ class PredictedPerformanceOptimizer:
         l2_penalty: float = 0.0,
         max_iterations: int = 25,
         tolerance: float = 1e-6,
+        sample_target: str = "offense",
+        patience: int = 2,
+        max_gradient_norm: float = 1.0,
+        backtracking_steps: int = 3,
+        backtracking_factor: float = 0.5,
     ):
         self.rating_generator = rating_generator
         self.learning_rate = learning_rate
         self.l2_penalty = l2_penalty
         self.max_iterations = max_iterations
         self.tolerance = tolerance
+        self.sample_target = sample_target
+        self.patience = patience
+        self.max_gradient_norm = max_gradient_norm
+        self.backtracking_steps = backtracking_steps
+        self.backtracking_factor = backtracking_factor
         if self.learning_rate <= 0:
             raise ValueError("learning_rate must be positive")
         if self.l2_penalty < 0:
@@ -49,9 +59,26 @@ class PredictedPerformanceOptimizer:
             raise ValueError("max_iterations must be positive")
         if self.tolerance < 0:
             raise ValueError("tolerance must be non-negative")
+        if self.sample_target != "offense":
+            raise ValueError("Only offense predicted performance optimization is supported")
+        if self.patience < 0:
+            raise ValueError("patience must be non-negative")
+        if self.max_gradient_norm <= 0:
+            raise ValueError("max_gradient_norm must be positive")
+        if self.backtracking_steps < 0:
+            raise ValueError("backtracking_steps must be non-negative")
+        if not 0 < self.backtracking_factor < 1:
+            raise ValueError("backtracking_factor must be between 0 and 1")
 
     def optimize(self, df: IntoFrameT) -> PredictedPerformanceOptimizationResult:
         working_generator = copy.deepcopy(self.rating_generator)
+        if not hasattr(working_generator, "enable_prediction_sample_collection") or not hasattr(
+            working_generator, "prediction_samples"
+        ):
+            raise TypeError(
+                "PredictedPerformanceOptimizer requires the new performance-rating generator "
+                "protocol"
+            )
         predictor = self._ensure_performance_predictor(working_generator)
         fit_features = list(getattr(predictor, "fit_features", []))
         should_prefit = fit_features or getattr(predictor, "_target_model_explicit", False)
@@ -65,26 +92,35 @@ class PredictedPerformanceOptimizer:
             coefficients = dict(predictor.coefficients)
             intercept = float(predictor.intercept)
         loss_history: list[float] = []
-        fitted_predictor: PerformancePredictor | None = None
+        best_loss = math.inf
+        best_coefficients = dict(coefficients)
+        best_intercept = float(intercept)
+        best_predictor_state: dict[str, Any] | None = None
+        previous_loss: float | None = None
+        no_improvement_count = 0
 
         for iteration in range(self.max_iterations):
-            pass_generator = copy.deepcopy(working_generator)
-            pass_predictor = self._ensure_performance_predictor(pass_generator)
-            pass_predictor.coefficients = dict(coefficients)
-            pass_predictor.intercept = float(intercept)
-            pass_predictor.fit_features = []
-            pass_predictor._target_model_explicit = False
-            pass_generator.enable_prediction_sample_collection(True)
-            pass_generator.fit_transform(df)
-            fitted_predictor = pass_predictor
-
-            samples = pass_generator.prediction_samples
-            if not samples:
-                raise ValueError("No predicted performance samples were collected")
-
-            loss = self._loss(samples)
+            loss, samples, pass_predictor = self._evaluate(
+                df=df,
+                working_generator=working_generator,
+                coefficients=coefficients,
+                intercept=intercept,
+            )
             loss_history.append(loss)
-            if iteration > 0 and abs(loss_history[-2] - loss) <= self.tolerance:
+
+            if loss < best_loss - self.tolerance:
+                best_loss = loss
+                best_coefficients = dict(coefficients)
+                best_intercept = float(intercept)
+                best_predictor_state = self._copy_predictor_state(pass_predictor)
+                no_improvement_count = 0
+            elif iteration > 0:
+                no_improvement_count += 1
+
+            if previous_loss is not None and abs(previous_loss - loss) <= self.tolerance:
+                break
+            previous_loss = loss
+            if self.patience and no_improvement_count >= self.patience:
                 break
 
             coefficient_gradients, intercept_gradient = self._gradients(
@@ -92,38 +128,75 @@ class PredictedPerformanceOptimizer:
                 coefficients=coefficients,
                 predictor=pass_predictor,
             )
-            coefficients, intercept = self._apply_gradients(
-                coefficients=coefficients,
-                intercept=intercept,
-                coefficient_gradients=coefficient_gradients,
-                intercept_gradient=intercept_gradient,
+            coefficient_gradients, intercept_gradient = self._clip_gradients(
+                coefficient_gradients,
+                intercept_gradient,
             )
+
+            accepted = False
+            for step in range(self.backtracking_steps + 1):
+                step_learning_rate = self.learning_rate * (self.backtracking_factor**step)
+                candidate_coefficients, candidate_intercept = self._apply_gradients(
+                    coefficients=coefficients,
+                    intercept=intercept,
+                    coefficient_gradients=coefficient_gradients,
+                    intercept_gradient=intercept_gradient,
+                    learning_rate=step_learning_rate,
+                )
+                candidate_loss, _, _ = self._evaluate(
+                    df=df,
+                    working_generator=working_generator,
+                    coefficients=candidate_coefficients,
+                    intercept=candidate_intercept,
+                )
+                if candidate_loss <= loss - self.tolerance:
+                    coefficients = candidate_coefficients
+                    intercept = candidate_intercept
+                    accepted = True
+                    break
+
+            if not accepted:
+                break
 
         result_generator = copy.deepcopy(self.rating_generator)
         result_predictor = self._ensure_performance_predictor(result_generator)
-        result_predictor.coefficients = dict(coefficients)
-        result_predictor.intercept = float(intercept)
-        if fitted_predictor is not None:
-            result_predictor.target_model = copy.deepcopy(fitted_predictor.target_model)
-            result_predictor.target_model_name = fitted_predictor.target_model_name
-            result_predictor.selected_target_model = fitted_predictor.selected_target_model
-            result_predictor.sigmoid = fitted_predictor.sigmoid
-            result_predictor.target_diagnostics = fitted_predictor.target_diagnostics
-            result_predictor.target_mean = fitted_predictor.target_mean
-            result_predictor.target_std = fitted_predictor.target_std
-            result_predictor.target_zero_fraction = fitted_predictor.target_zero_fraction
-            result_predictor.target_min = fitted_predictor.target_min
-            result_predictor.target_max = fitted_predictor.target_max
+        result_predictor.coefficients = dict(best_coefficients)
+        result_predictor.intercept = float(best_intercept)
+        if best_predictor_state is not None:
+            self._restore_predictor_state(result_predictor, best_predictor_state)
         result_predictor.fit_features = []
         result_predictor._target_model_explicit = False
 
         return PredictedPerformanceOptimizationResult(
-            coefficients=coefficients,
-            intercept=intercept,
+            coefficients=best_coefficients,
+            intercept=best_intercept,
             loss_history=loss_history,
             n_iterations=len(loss_history),
             rating_generator=result_generator,
         )
+
+    def _evaluate(
+        self,
+        *,
+        df: IntoFrameT,
+        working_generator: Any,
+        coefficients: dict[str, float],
+        intercept: float,
+    ) -> tuple[float, list[PredictedPerformanceSample], PerformancePredictor]:
+        pass_generator = copy.deepcopy(working_generator)
+        pass_predictor = self._ensure_performance_predictor(pass_generator)
+        pass_predictor.coefficients = dict(coefficients)
+        pass_predictor.intercept = float(intercept)
+        pass_predictor.fit_features = []
+        pass_predictor._target_model_explicit = False
+        pass_generator.enable_prediction_sample_collection(True, sample_target=self.sample_target)
+        pass_generator.fit_transform(df)
+
+        samples = pass_generator.prediction_samples
+        if not samples:
+            raise ValueError("No predicted performance samples were collected")
+
+        return self._loss(samples), samples, pass_predictor
 
     @staticmethod
     def _ensure_performance_predictor(rating_generator: Any) -> PerformancePredictor:
@@ -181,6 +254,24 @@ class PredictedPerformanceOptimizer:
 
         return gradients, intercept_gradient
 
+    def _clip_gradients(
+        self,
+        coefficient_gradients: dict[str, float],
+        intercept_gradient: float,
+    ) -> tuple[dict[str, float], float]:
+        squared_norm = intercept_gradient * intercept_gradient
+        for gradient in coefficient_gradients.values():
+            squared_norm += gradient * gradient
+        norm = math.sqrt(squared_norm)
+        if norm <= self.max_gradient_norm:
+            return coefficient_gradients, intercept_gradient
+
+        scale = self.max_gradient_norm / norm
+        return (
+            {feature: gradient * scale for feature, gradient in coefficient_gradients.items()},
+            intercept_gradient * scale,
+        )
+
     def _apply_gradients(
         self,
         *,
@@ -188,8 +279,40 @@ class PredictedPerformanceOptimizer:
         intercept: float,
         coefficient_gradients: dict[str, float],
         intercept_gradient: float,
+        learning_rate: float,
     ) -> tuple[dict[str, float], float]:
         updated = dict(coefficients)
         for feature, gradient in coefficient_gradients.items():
-            updated[feature] = updated.get(feature, 0.0) - self.learning_rate * gradient
-        return updated, float(intercept - self.learning_rate * intercept_gradient)
+            updated[feature] = updated.get(feature, 0.0) - learning_rate * gradient
+        return updated, float(intercept - learning_rate * intercept_gradient)
+
+    @staticmethod
+    def _copy_predictor_state(predictor: PerformancePredictor) -> dict[str, Any]:
+        return {
+            "target_model": copy.deepcopy(predictor.target_model),
+            "target_model_name": predictor.target_model_name,
+            "selected_target_model": predictor.selected_target_model,
+            "sigmoid": predictor.sigmoid,
+            "target_diagnostics": predictor.target_diagnostics,
+            "target_mean": predictor.target_mean,
+            "target_std": predictor.target_std,
+            "target_zero_fraction": predictor.target_zero_fraction,
+            "target_min": predictor.target_min,
+            "target_max": predictor.target_max,
+        }
+
+    @staticmethod
+    def _restore_predictor_state(
+        predictor: PerformancePredictor,
+        state: dict[str, Any],
+    ) -> None:
+        predictor.target_model = copy.deepcopy(state["target_model"])
+        predictor.target_model_name = state["target_model_name"]
+        predictor.selected_target_model = state["selected_target_model"]
+        predictor.sigmoid = state["sigmoid"]
+        predictor.target_diagnostics = state["target_diagnostics"]
+        predictor.target_mean = state["target_mean"]
+        predictor.target_std = state["target_std"]
+        predictor.target_zero_fraction = state["target_zero_fraction"]
+        predictor.target_min = state["target_min"]
+        predictor.target_max = state["target_max"]

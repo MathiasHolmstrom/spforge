@@ -23,7 +23,11 @@ from spforge.data_structures import (
 from spforge.feature_generator._utils import to_polars
 from spforge.performance_transformers._performance_manager import ColumnWeight, PerformanceManager
 from spforge.ratings._base import RatingGenerator, RatingKnownFeatures, RatingUnknownFeatures
-from spforge.ratings.player_performance_predictor import PerformancePredictor
+from spforge.ratings.player_performance_predictor import (
+    PerformancePredictor,
+    PredictedPerformanceSample,
+    create_performance_predictor,
+)
 from spforge.ratings.start_rating_generator import StartRatingGenerator
 from spforge.ratings.utils import (
     add_opp_team_rating,
@@ -39,7 +43,22 @@ _SCALED_PW = "__scaled_participation_weight__"
 _SCALED_PPW = "__scaled_projected_participation_weight__"
 _SCALED_DPW = "__scaled_defense_participation_weight__"
 _SCALED_PDPW = "__scaled_projected_defense_participation_weight__"
+
 _MIN_CALIBRATION_SAMPLES = 100
+_BUILT_IN_PERFORMANCE_FEATURES = {
+    "player_rating",
+    "team_rating",
+    "rating",
+    "opponent_team_rating",
+    "opponent_rating",
+    "rating_difference",
+    "rating_diff_team_from_entity",
+    "team_rating_diff",
+    "team_rating_difference",
+    "rating_mean",
+    "rating_over_reference",
+    "rating_mean_over_reference",
+}
 
 
 @dataclass(slots=True)
@@ -62,7 +81,6 @@ class _PreMatchPlayerView:
     league: str | None
     position: str | None
     match_performance: _MatchPerformanceView
-    performance_features: dict[str, float] | None = None
     other: dict[str, Any] | None = None
 
 
@@ -93,9 +111,9 @@ class PlayerRatingGenerator(RatingGenerator):
         performance_weights: list[ColumnWeight | dict[str, float]] | None = None,
         performance_manager: PerformanceManager | None = None,
         auto_scale_performance: bool = False,
-        performance_predictor: PerformancePredictor
-        | Literal["difference", "mean", "ignore_opponent"]
-        | None = "difference",
+        performance_predictor: Literal[
+            "difference", "mean", "ignore_opponent", "linear_difference"
+        ] = "difference",
         use_off_def_split: bool = True,
         rating_change_multiplier_offense: float = 50,
         rating_change_multiplier_defense: float = 50,
@@ -132,7 +150,6 @@ class PlayerRatingGenerator(RatingGenerator):
         defense_performance_manager: PerformanceManager | None = None,
         defense_lower_is_better: bool = False,
         extra_granularity: list[str] | None = None,
-        performance_coefficients: Mapping[str, float] | None = None,
         **kwargs: Any,
     ):
         super().__init__(
@@ -156,7 +173,6 @@ class PlayerRatingGenerator(RatingGenerator):
             non_predictor_features_out=non_predictor_features_out,  # unsuffixed (enums)
             league_rating_adjustor_multiplier=league_rating_adjustor_multiplier,
             league_rating_change_update_threshold=league_rating_change_update_threshold,
-            performance_coefficients=performance_coefficients,
             **kwargs,
         )
 
@@ -245,9 +261,8 @@ class PlayerRatingGenerator(RatingGenerator):
         if rating_mean_adjustment_enabled is not None:
             self._rating_mean_adjustment_enabled = bool(rating_mean_adjustment_enabled)
         else:
-            self._rating_mean_adjustment_enabled = (
-                self._performance_predictor_preset != "ignore_opponent"
-            )
+            # Disable by default for ignore_opponent predictor
+            self._rating_mean_adjustment_enabled = performance_predictor != "ignore_opponent"
         self._rating_mean_adjustment_check_frequency = int(rating_mean_adjustment_check_frequency)
         self._rating_mean_adjustment_active_days = int(rating_mean_adjustment_active_days)
         self._matches_since_last_adjustment_check: int = 0
@@ -271,6 +286,7 @@ class PlayerRatingGenerator(RatingGenerator):
         )
         if self._defense_performance_manager:
             self.defense_performance_column = self._defense_performance_manager.performance_column
+
         self.start_rating_generator = StartRatingGenerator(
             league_ratings=self.start_league_ratings,
             league_quantile=self.start_league_quantile,
@@ -349,7 +365,8 @@ class PlayerRatingGenerator(RatingGenerator):
                     )
                 )
 
-        if self._performance_predictor_preset == "ignore_opponent":
+        # Calibration pass for ignore_opponent predictor
+        if self.performance_predictor == "ignore_opponent":
             self._calibrate_reference_rating(df)
 
         # super().fit_transform already handles was_lazy via _to_polars_eager,
@@ -368,7 +385,7 @@ class PlayerRatingGenerator(RatingGenerator):
         self._player_def_ratings = {}
         self._matches_since_last_adjustment_check = 0
         self.start_rating_generator.reset()
-        self._reset_performance_predictor_state()
+        self._performance_predictor.reset()
 
     def _apply_rating_mean_adjustment(self, current_day_number: int) -> None:
         """Adjust active player ratings to maintain target mean."""
@@ -398,23 +415,37 @@ class PlayerRatingGenerator(RatingGenerator):
             self._player_def_ratings[player_id].rating_value += adjustment
 
     def _run_ratings_pass(self, df: pl.DataFrame) -> None:
+        """Run rating computation pass without assembling output DataFrame.
+
+        After this method completes, self._player_off_ratings and
+        self._player_def_ratings contain the final computed ratings.
+        """
         self._validate_playing_time_columns(df)
         scaled_df = self._scale_participation_weight_columns(df)
         match_df = self._create_match_df(scaled_df)
-        self._calculate_ratings(match_df)
+        self._calculate_ratings(match_df)  # Side effect: populates rating dicts
 
     def _calibrate_reference_rating(self, df: DataFrame) -> None:
+        """Run calibration pass and set reference rating for ignore_opponent predictor."""
         from spforge.ratings.calibration import calibrate_reference_rating
 
+        # Convert to polars for internal processing
         pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
 
+        # First pass: compute ratings
         self._run_ratings_pass(pl_df)
+
+        # Extract ratings for calibration
         ratings = [r.rating_value for r in self._player_off_ratings.values()]
+
+        # Skip calibration on small datasets
         if len(ratings) < _MIN_CALIBRATION_SAMPLES:
             self._reset_rating_state()
             return
 
         coef = self._performance_predictor.coef
+
+        # Compute bounds from actual rating distribution
         min_r, max_r = min(ratings), max(ratings)
         margin = (max_r - min_r) * 0.5 or 200.0
 
@@ -428,8 +459,9 @@ class PlayerRatingGenerator(RatingGenerator):
             )
             self._performance_predictor._reference_rating = anchor
         except ValueError:
-            pass
+            pass  # Keep existing reference if calibration fails
 
+        # Reset state for second pass
         self._reset_rating_state()
 
     def _maybe_enable_participation_weight_scaling(self, df: DataFrame) -> None:
@@ -753,25 +785,22 @@ class PlayerRatingGenerator(RatingGenerator):
 
             team1_off_perf = self._team_off_perf_from_collection(c1)
             team2_off_perf = self._team_off_perf_from_collection(c2)
-            team1_mean_def = self._team_individual_def_mean(c1) if self.use_off_def_split else None
-            team2_mean_def = self._team_individual_def_mean(c2) if self.use_off_def_split else None
 
             team1_def_perf: float | None = None
             team2_def_perf: float | None = None
 
             if self.use_off_def_split:
-                if self._performance_prediction_is_bounded():
-                    team1_def_perf = 1.0 - team2_off_perf if team2_off_perf is not None else None
-                    team2_def_perf = 1.0 - team1_off_perf if team1_off_perf is not None else None
-                else:
-                    team1_def_perf = team1_mean_def
-                    team2_def_perf = team2_mean_def
+                team1_def_perf = 1.0 - team2_off_perf if team2_off_perf is not None else None
+                team2_def_perf = 1.0 - team1_off_perf if team1_off_perf is not None else None
             else:
                 team1_def_perf = team1_off_perf
                 team2_def_perf = team2_off_perf
 
             team1_off_rating, team1_def_rating = self._team_off_def_rating_from_collection(c1)
             team2_off_rating, team2_def_rating = self._team_off_def_rating_from_collection(c2)
+
+            team1_mean_def = self._team_individual_def_mean(c1) if self.use_off_def_split else None
+            team2_mean_def = self._team_individual_def_mean(c2) if self.use_off_def_split else None
 
             team1_off_team = _PreMatchTeamView(
                 id=team1,
@@ -807,20 +836,19 @@ class PlayerRatingGenerator(RatingGenerator):
                 off_pre = float(off_state.rating_value)
                 def_pre = float(def_state.rating_value)
 
-                pred_off, off_features = self._predict_performance_for_view(
+                pred_off = self._predict_performance_for_view(
                     player=pre_player,
                     player_rating_value=off_pre,
                     opponent_team=team2_def_team,
                     team=team1_off_team,
-                    side="offense",
+                    record_sample=True,
                 )
 
-                pred_def, def_features = self._predict_performance_for_view(
+                pred_def = self._predict_performance_for_view(
                     player=pre_player,
                     player_rating_value=def_pre,
                     opponent_team=team2_off_team,
                     team=team1_def_team,
-                    side="defense",
                 )
 
                 perf_value = pre_player.match_performance.performance_value
@@ -835,13 +863,6 @@ class PlayerRatingGenerator(RatingGenerator):
                         (off_perf - float(pred_off))
                         * mult_off
                         * float(pre_player.match_performance.participation_weight)
-                    )
-                    self._record_prediction_sample(
-                        side="offense",
-                        features=off_features,
-                        prediction=float(pred_off),
-                        target=off_perf,
-                        weight=pre_player.match_performance.participation_weight,
                     )
 
                 if team1_def_perf is None or (not self.use_off_def_split and not perf_is_valid):
@@ -861,9 +882,7 @@ class PlayerRatingGenerator(RatingGenerator):
                             and team1_mean_def is not None
                         ):
                             deviation = individual_def - team1_mean_def
-                            def_perf = float(team1_def_perf) + deviation
-                            if self._performance_prediction_is_bounded():
-                                def_perf = max(0.0, min(1.0, def_perf))
+                            def_perf = max(0.0, min(1.0, float(team1_def_perf) + deviation))
                         else:
                             def_perf = float(team1_def_perf)
 
@@ -873,13 +892,6 @@ class PlayerRatingGenerator(RatingGenerator):
 
                         mult_def = self._applied_multiplier_def(def_state)
                         def_change = (def_perf - float(pred_def)) * mult_def * float(def_weight)
-                        self._record_prediction_sample(
-                            side="defense",
-                            features=def_features,
-                            prediction=float(pred_def),
-                            target=def_perf,
-                            weight=def_weight,
-                        )
 
                 if math.isnan(off_change) or math.isnan(def_change):
                     raise ValueError(
@@ -896,7 +908,7 @@ class PlayerRatingGenerator(RatingGenerator):
                         float(pred_def),
                         float(off_change),
                         float(def_change),
-                        day_number,
+                        day_number,  # noqa: B023
                         pre_player.league,
                     )
                 )
@@ -910,20 +922,19 @@ class PlayerRatingGenerator(RatingGenerator):
                 off_pre = float(off_state.rating_value)
                 def_pre = float(def_state.rating_value)
 
-                pred_off, off_features = self._predict_performance_for_view(
+                pred_off = self._predict_performance_for_view(
                     player=pre_player,
                     player_rating_value=off_pre,
                     opponent_team=team1_def_team,
                     team=team2_off_team,
-                    side="offense",
+                    record_sample=True,
                 )
 
-                pred_def, def_features = self._predict_performance_for_view(
+                pred_def = self._predict_performance_for_view(
                     player=pre_player,
                     player_rating_value=def_pre,
                     opponent_team=team1_off_team,
                     team=team2_def_team,
-                    side="defense",
                 )
 
                 perf_value = pre_player.match_performance.performance_value
@@ -938,13 +949,6 @@ class PlayerRatingGenerator(RatingGenerator):
                         (off_perf - float(pred_off))
                         * mult_off
                         * float(pre_player.match_performance.participation_weight)
-                    )
-                    self._record_prediction_sample(
-                        side="offense",
-                        features=off_features,
-                        prediction=float(pred_off),
-                        target=off_perf,
-                        weight=pre_player.match_performance.participation_weight,
                     )
 
                 if team2_def_perf is None or (not self.use_off_def_split and not perf_is_valid):
@@ -964,9 +968,7 @@ class PlayerRatingGenerator(RatingGenerator):
                             and team2_mean_def is not None
                         ):
                             deviation = individual_def - team2_mean_def
-                            def_perf = float(team2_def_perf) + deviation
-                            if self._performance_prediction_is_bounded():
-                                def_perf = max(0.0, min(1.0, def_perf))
+                            def_perf = max(0.0, min(1.0, float(team2_def_perf) + deviation))
                         else:
                             def_perf = float(team2_def_perf)
 
@@ -976,13 +978,6 @@ class PlayerRatingGenerator(RatingGenerator):
 
                         mult_def = self._applied_multiplier_def(def_state)
                         def_change = (def_perf - float(pred_def)) * mult_def * float(def_weight)
-                        self._record_prediction_sample(
-                            side="defense",
-                            features=def_features,
-                            prediction=float(pred_def),
-                            target=def_perf,
-                            weight=def_weight,
-                        )
 
                 if math.isnan(off_change) or math.isnan(def_change):
                     raise ValueError(
@@ -999,7 +994,7 @@ class PlayerRatingGenerator(RatingGenerator):
                         float(pred_def),
                         float(off_change),
                         float(def_change),
-                        day_number,
+                        day_number,  # noqa: B023
                         pre_player.league,
                     )
                 )
@@ -1116,71 +1111,16 @@ class PlayerRatingGenerator(RatingGenerator):
         player_rating_value: float,
         opponent_team: _PreMatchTeamView,
         team: _PreMatchTeamView,
-        side: str | None = None,
-    ) -> tuple[float, dict[str, float] | None]:
-        _ = side
-        features = self._build_performance_features(
-            player=player,
-            player_rating_value=player_rating_value,
-            opponent_team=opponent_team,
-            team=team,
-        )
-        return float(self._performance_predictor.predict(features)), features
-
-    def _build_performance_features(
-        self,
-        player: _PreMatchPlayerView,
-        player_rating_value: float,
-        opponent_team: _PreMatchTeamView,
-        team: _PreMatchTeamView,
-    ) -> dict[str, float]:
-        team_rating_value = self._weighted_team_rating(
-            team,
-            player.match_performance.team_players_playing_time,
-        )
-        opponent_rating_value = self._weighted_team_rating(
-            opponent_team,
-            player.match_performance.opponent_players_playing_time,
-        )
-        rating_mean = 0.5 * player_rating_value + 0.5 * opponent_rating_value
-        reference_rating = self._performance_predictor.reference_rating
-        if self._performance_predictor_preset == "mean":
-            reference_rating = self._rating_mean_reference(player_rating_value)
-        team_rating_diff = team_rating_value - opponent_rating_value
-
-        features = {
-            "player_rating": float(player_rating_value),
-            "team_rating": float(team_rating_value),
-            "opponent_team_rating": float(opponent_rating_value),
-            "opponent_rating": float(opponent_rating_value),
-            "rating_difference": float(player_rating_value - opponent_rating_value),
-            "rating_diff_team_from_entity": float(team_rating_value - player_rating_value),
-            "team_rating_diff": float(team_rating_diff),
-            "team_rating_difference": float(team_rating_diff),
-            "rating_mean": float(rating_mean),
-            "rating_over_reference": float(player_rating_value - reference_rating),
-            "rating_mean_over_reference": float(rating_mean - reference_rating),
-        }
-        features.update(player.performance_features or {})
-        return features
-
-    @staticmethod
-    def _weighted_team_rating(
-        team: _PreMatchTeamView,
-        playing_time: Mapping[str, float] | None,
+        record_sample: bool = False,
     ) -> float:
-        if not playing_time or not isinstance(playing_time, dict):
-            return float(team.rating_value)
-
-        weighted_rating = 0.0
-        total_weight = 0.0
-        for player in team.players:
-            weight = playing_time.get(str(player.id))
-            if weight is None:
-                continue
-            weighted_rating += float(player.rating_value) * float(weight)
-            total_weight += float(weight)
-        return weighted_rating / total_weight if total_weight > 0 else float(team.rating_value)
+        return self._performance_predictor.predict_performance_value(
+            player_rating_value=player_rating_value,
+            opponent_team_rating_value=opponent_team.rating_value,
+            team_rating_value=team.rating_value,
+            match_performance=player.match_performance,
+            opponent_team_rating=opponent_team,
+            team_rating=team,
+        )
 
     def _add_rating_features(self, df: pl.DataFrame) -> pl.DataFrame:
         cols_to_add = set((self._features_out or []) + (self.non_predictor_features_out or []))
@@ -1406,8 +1346,8 @@ class PlayerRatingGenerator(RatingGenerator):
         if self.defense_performance_column and self.defense_performance_column in df.columns:
             player_stat_cols.append(self.defense_performance_column)
 
-        for feature in self._performance_features:
-            if feature not in player_stat_cols:
+        for feature in getattr(self, "_performance_features", []):
+            if feature in df.columns and feature not in player_stat_cols:
                 player_stat_cols.append(feature)
 
         df = df.with_columns(pl.struct(player_stat_cols).alias(PLAYER_STATS))
@@ -1571,7 +1511,6 @@ class PlayerRatingGenerator(RatingGenerator):
             opponent_playing_time = self._get_players_playing_time(
                 team_player, cn.opponent_players_playing_time
             )
-            performance_context = self._extract_performance_context(team_player)
 
             mp = _MatchPerformanceView(
                 performance_value=perf_val,
@@ -1594,7 +1533,7 @@ class PlayerRatingGenerator(RatingGenerator):
                     games_played=off_state.games_played,
                     league=player_league,
                     position=position,
-                    performance_features=performance_context,
+                    other=team_player,
                 )
                 pre_match_player_ratings.append(pre)
                 player_off_rating_values.append(float(off_state.rating_value))
@@ -1607,7 +1546,7 @@ class PlayerRatingGenerator(RatingGenerator):
                     games_played=def_state.games_played,
                     league=player_league,
                     position=position,
-                    performance_features=performance_context,
+                    other=team_player,
                 )
                 pre_match_def_player_ratings.append(pre_def)
             else:
@@ -1618,7 +1557,7 @@ class PlayerRatingGenerator(RatingGenerator):
                         performance=mp,
                         league=player_league,
                         position=position,
-                        others=performance_context,
+                        others=team_player,
                     )
                 )
 
@@ -1676,7 +1615,7 @@ class PlayerRatingGenerator(RatingGenerator):
                 games_played=self._player_off_ratings[pid].games_played,
                 league=match_player.league,
                 position=match_player.position,
-                performance_features=match_player.others,
+                other=match_player.others,
             )
             pre_match_player_ratings.append(pre)
 
@@ -1688,7 +1627,7 @@ class PlayerRatingGenerator(RatingGenerator):
                 games_played=self._player_def_ratings[pid].games_played,
                 league=match_player.league,
                 position=match_player.position,
-                performance_features=match_player.others,
+                other=match_player.others,
             )
             pre_match_def_player_ratings.append(pre_def)
 
@@ -1810,7 +1749,7 @@ class PlayerRatingGenerator(RatingGenerator):
             league,
             position,
             team_pre: list[_PreMatchPlayerView],
-            performance_context: dict[str, float] | None,
+            other: dict[str, Any] | None = None,
         ) -> None:
             if pid in local_off and pid in local_def:
                 return
@@ -1821,7 +1760,7 @@ class PlayerRatingGenerator(RatingGenerator):
                     performance=mp,
                     league=league,
                     position=position,
-                    others=performance_context,
+                    others=other,
                 ),
                 team_pre_match_player_ratings=team_pre,
             )
@@ -1837,7 +1776,6 @@ class PlayerRatingGenerator(RatingGenerator):
 
             def build_local_team(
                 stats_col: str,
-                match_day_number: int,
             ) -> tuple[
                 list[_PreMatchPlayerView],
                 list[_PreMatchPlayerView],
@@ -1909,7 +1847,6 @@ class PlayerRatingGenerator(RatingGenerator):
                     opponent_playing_time = self._get_players_playing_time(
                         tp, cn.opponent_players_playing_time
                     )
-                    performance_context = self._extract_performance_context(tp)
 
                     mp = _MatchPerformanceView(
                         performance_value=get_perf_value(tp),
@@ -1924,12 +1861,12 @@ class PlayerRatingGenerator(RatingGenerator):
 
                     ensure_new_player(
                         pid,
-                        match_day_number,
+                        day_number,  # noqa: B023
                         mp,
                         league,
                         position,
                         pre_list,
-                        performance_context,
+                        tp,
                     )
 
                     pre_list.append(
@@ -1940,7 +1877,7 @@ class PlayerRatingGenerator(RatingGenerator):
                             games_played=float(local_off[pid].games_played),
                             league=league,
                             position=position,
-                            performance_features=performance_context,
+                            other=tp,
                         )
                     )
                     # Also build DEF player ratings for opponent weighting
@@ -1952,7 +1889,7 @@ class PlayerRatingGenerator(RatingGenerator):
                             games_played=float(local_def[pid].games_played),
                             league=league,
                             position=position,
-                            performance_features=performance_context,
+                            other=tp,
                         )
                     )
                     off_vals.append(float(local_off[pid].rating_value))
@@ -1965,12 +1902,10 @@ class PlayerRatingGenerator(RatingGenerator):
                 return pre_list, def_pre_list, player_ids, off_vals, proj_w, team_off_perf
 
             t1_pre, t1_def_pre, t1_ids, t1_off_vals, t1_proj_w, t1_off_perf = build_local_team(
-                PLAYER_STATS,
-                day_number,
+                PLAYER_STATS
             )
             t2_pre, t2_def_pre, t2_ids, t2_off_vals, t2_proj_w, t2_off_perf = build_local_team(
-                f"{PLAYER_STATS}_opponent",
-                day_number,
+                f"{PLAYER_STATS}_opponent"
             )
 
             def team_off_def_rating(ids: list[str], w: list[float]) -> tuple[float, float]:
@@ -2005,20 +1940,18 @@ class PlayerRatingGenerator(RatingGenerator):
                     off_pre if not self.use_off_def_split else float(local_def[pid].rating_value)
                 )
 
-                pred_off, _off_features = self._predict_performance_for_view(
+                pred_off = self._predict_performance_for_view(
                     player=pre,
                     player_rating_value=off_pre,
                     opponent_team=t2_def_team,
                     team=t1_off_team,
-                    side="offense",
                 )
 
-                pred_def, _def_features = self._predict_performance_for_view(
+                pred_def = self._predict_performance_for_view(
                     player=pre,
                     player_rating_value=def_pre,
                     opponent_team=t2_off_team,
                     team=t1_def_team,
-                    side="defense",
                 )
 
                 if not self.use_off_def_split:
@@ -2043,20 +1976,18 @@ class PlayerRatingGenerator(RatingGenerator):
                     off_pre if not self.use_off_def_split else float(local_def[pid].rating_value)
                 )
 
-                pred_off, _off_features = self._predict_performance_for_view(
+                pred_off = self._predict_performance_for_view(
                     player=pre,
                     player_rating_value=off_pre,
                     opponent_team=t1_def_team,
                     team=t2_off_team,
-                    side="offense",
                 )
 
-                pred_def, _def_features = self._predict_performance_for_view(
+                pred_def = self._predict_performance_for_view(
                     player=pre,
                     player_rating_value=def_pre,
                     opponent_team=t1_off_team,
                     team=t2_def_team,
-                    side="defense",
                 )
 
                 if not self.use_off_def_split:
@@ -2113,3 +2044,432 @@ class PlayerRatingGenerator(RatingGenerator):
             )
 
         return result
+
+
+class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
+    def __init__(
+        self,
+        performance_column: str,
+        performance_weights: list[ColumnWeight | dict[str, float]] | None = None,
+        performance_manager: PerformanceManager | None = None,
+        performance_predictor: PerformancePredictor
+        | Literal["difference", "mean", "ignore_opponent"]
+        | None = None,
+        use_off_def_split: bool = True,
+        rating_change_multiplier_offense: float = 0.05,
+        rating_change_multiplier_defense: float = 0.05,
+        confidence_days_ago_multiplier: float = 0.06,
+        confidence_max_days: int = 90,
+        confidence_value_denom: float = 140,
+        confidence_max_sum: float = 150,
+        confidence_weight: float = 0.0,
+        features_out: list[RatingKnownFeatures] | None = None,
+        non_predictor_features_out: list[RatingKnownFeatures | RatingUnknownFeatures] | None = None,
+        min_rating_change_multiplier_ratio: float = 0.1,
+        league_rating_change_update_threshold: float = 1.0,
+        league_rating_adjustor_multiplier: float = 0.05,
+        team_id_change_confidence_sum_decrease: float = 3,
+        start_league_ratings: dict[str, float] | None = None,
+        start_league_quantile: float = 0.2,
+        start_min_count_for_percentiles: int = 50,
+        start_team_rating_subtract: float = 0.0,
+        start_team_weight: float = 0,
+        start_max_days_ago_league_entities: int = 600,
+        start_min_match_count_team_rating: int = 2,
+        start_harcoded_start_rating: float | None = None,
+        start_use_league_quantile: bool = False,
+        column_names: ColumnNames | None = None,
+        output_suffix: str | None = None,
+        scale_participation_weights: bool = False,
+        auto_scale_participation_weights: bool = True,
+        rating_mean_adjustment_enabled: bool = False,
+        rating_mean_adjustment_target: float | None = None,
+        rating_mean_adjustment_check_frequency: int = 50,
+        rating_mean_adjustment_active_days: int = 250,
+        defense_performance_column: str | None = None,
+        defense_performance_weights: list[ColumnWeight] | None = None,
+        defense_performance_manager: PerformanceManager | None = None,
+        defense_lower_is_better: bool = False,
+        extra_granularity: list[str] | None = None,
+        performance_coefficients: Mapping[str, float] | None = None,
+        sigmoid: bool = False,
+        requires_centered_target_mean: bool = False,
+        **kwargs: Any,
+    ):
+        self._performance_rating_mean_target_explicit = rating_mean_adjustment_target is not None
+        if "auto_scale_performance" in kwargs:
+            raise TypeError(
+                "auto_scale_performance is not supported for PlayerPerformanceRatingGenerator"
+            )
+        if "auto_scale_defense_performance" in kwargs:
+            raise TypeError(
+                "auto_scale_defense_performance is not supported for "
+                "PlayerPerformanceRatingGenerator"
+            )
+        if performance_coefficients is None and performance_predictor in (None, "difference"):
+            performance_coefficients = {"player_rating": 1.0}
+            performance_predictor = None
+
+        super().__init__(
+            performance_column=performance_column,
+            performance_weights=performance_weights,
+            performance_manager=performance_manager,
+            auto_scale_performance=False,
+            performance_predictor="difference",
+            use_off_def_split=use_off_def_split,
+            rating_change_multiplier_offense=rating_change_multiplier_offense,
+            rating_change_multiplier_defense=rating_change_multiplier_defense,
+            confidence_days_ago_multiplier=confidence_days_ago_multiplier,
+            confidence_max_days=confidence_max_days,
+            confidence_value_denom=confidence_value_denom,
+            confidence_max_sum=confidence_max_sum,
+            confidence_weight=confidence_weight,
+            features_out=features_out,
+            non_predictor_features_out=non_predictor_features_out,
+            min_rating_change_multiplier_ratio=min_rating_change_multiplier_ratio,
+            league_rating_change_update_threshold=league_rating_change_update_threshold,
+            league_rating_adjustor_multiplier=league_rating_adjustor_multiplier,
+            team_id_change_confidence_sum_decrease=team_id_change_confidence_sum_decrease,
+            start_league_ratings=start_league_ratings,
+            start_league_quantile=start_league_quantile,
+            start_min_count_for_percentiles=start_min_count_for_percentiles,
+            start_team_rating_subtract=start_team_rating_subtract,
+            start_team_weight=start_team_weight,
+            start_max_days_ago_league_entities=start_max_days_ago_league_entities,
+            start_min_match_count_team_rating=start_min_match_count_team_rating,
+            start_harcoded_start_rating=start_harcoded_start_rating,
+            column_names=column_names,
+            output_suffix=output_suffix,
+            scale_participation_weights=scale_participation_weights,
+            auto_scale_participation_weights=auto_scale_participation_weights,
+            rating_mean_adjustment_enabled=rating_mean_adjustment_enabled,
+            rating_mean_adjustment_target=rating_mean_adjustment_target,
+            rating_mean_adjustment_check_frequency=rating_mean_adjustment_check_frequency,
+            rating_mean_adjustment_active_days=rating_mean_adjustment_active_days,
+            defense_performance_column=defense_performance_column,
+            auto_scale_defense_performance=False,
+            defense_performance_weights=defense_performance_weights,
+            defense_performance_manager=defense_performance_manager,
+            defense_lower_is_better=defense_lower_is_better,
+            extra_granularity=extra_granularity,
+            **kwargs,
+        )
+
+        predictor_params = {
+            name: kwargs[name]
+            for name in create_performance_predictor.__annotations__
+            if name in kwargs
+        }
+        predictor_params["sigmoid"] = sigmoid
+        predictor_params["requires_centered_target_mean"] = requires_centered_target_mean
+        self._performance_predictor = create_performance_predictor(
+            performance_predictor,
+            performance_coefficients=performance_coefficients,
+            **predictor_params,
+        )
+        self.performance_predictor = self._performance_predictor
+        self._performance_features = [
+            feature
+            for feature in self._performance_predictor.coefficients
+            if feature not in _BUILT_IN_PERFORMANCE_FEATURES
+        ]
+        self._prediction_samples: list[PredictedPerformanceSample] = []
+        self._collect_prediction_samples = False
+        self._prediction_sample_target = "offense"
+        self._performance_mean_last_sample_count = int(kwargs.get("last_sample_count", 1500))
+        self._performance_mean_ratings: list[float] = []
+        self.start_use_league_quantile = bool(start_use_league_quantile)
+        self.start_rating_generator.use_league_quantile = self.start_use_league_quantile
+        self._set_explicit_default_start_reference()
+
+    def clear_prediction_samples(self) -> None:
+        self._prediction_samples = []
+
+    def enable_prediction_sample_collection(
+        self,
+        enabled: bool = True,
+        sample_target: str = "offense",
+    ) -> None:
+        if sample_target != "offense":
+            raise ValueError("Only offense prediction sample collection is supported")
+        self._prediction_sample_target = sample_target
+        self._collect_prediction_samples = bool(enabled)
+        if enabled:
+            self.clear_prediction_samples()
+
+    @property
+    def prediction_samples(self) -> list[PredictedPerformanceSample]:
+        return list(self._prediction_samples)
+
+    @to_polars
+    @nw.narwhalify
+    def fit_transform(
+        self,
+        df: IntoFrameT,
+        column_names: ColumnNames | None = None,
+    ) -> DataFrame | IntoFrameT:
+        pl_df, was_lazy = self._to_polars_eager(df)
+        df = nw.from_native(pl_df)
+
+        self.column_names = column_names if column_names else self.column_names
+        self._maybe_enable_participation_weight_scaling(df)
+        self._set_participation_weight_max(df)
+
+        if self._defense_performance_manager:
+            df = nw.from_native(self._defense_performance_manager.fit_transform(df))
+            if self.defense_lower_is_better:
+                df = df.with_columns(
+                    (1.0 - nw.col(self.defense_performance_column)).alias(
+                        self.defense_performance_column
+                    )
+                )
+
+        if not self.performance_manager:
+            assert self.performance_column in df.columns, (
+                f"{self.performance_column} not in df. If performance_weights are not set, "
+                "performance_column must exist in dataframe"
+            )
+
+        if self.column_names.league:
+            from spforge.ratings.league_identifier import LeagueIdentifer2
+
+            self.league_identifier = LeagueIdentifer2(column_names=self.column_names)
+
+        if self.performance_manager and self.performance_manager:
+            ori_perf_values = df[self.performance_manager.ori_performance_column].to_list()
+            df = nw.from_native(self.performance_manager.fit_transform(df))
+            assert df[self.performance_manager.ori_performance_column].to_list() == ori_perf_values
+
+        self._validate_performance_features(
+            df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
+        )
+        self._performance_predictor.fit(df, self.performance_column)
+        self._validate_predictor_target(df)
+        self._prepare_rating_start_values(df)
+
+        pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
+        result = self._historical_transform(pl_df)
+        return result.lazy() if was_lazy else result
+
+    @to_polars
+    @nw.narwhalify
+    def transform(self, df: IntoFrameT) -> IntoFrameT:
+        pl_df, was_lazy = self._to_polars_eager(df)
+        df = nw.from_native(pl_df)
+
+        if (
+            self.performance_manager
+            and self.performance_manager.ori_performance_column in df.columns
+        ):
+            df = nw.from_native(self.performance_manager.transform(df))
+
+        pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
+        self._validate_performance_features(pl_df)
+        result = self._historical_transform(pl_df)
+        return result.lazy() if was_lazy else result
+
+    @to_polars
+    @nw.narwhalify
+    def future_transform(self, df: IntoFrameT) -> IntoFrameT:
+        pl_df, was_lazy = self._to_polars_eager(df)
+        self._validate_performance_features(pl_df)
+        result = self._future_transform(pl_df)
+        return result.lazy() if was_lazy else result
+
+    def _validate_predictor_target(self, df: nw.DataFrame) -> None:
+        perf = df[self.performance_column]
+        finite_perf = perf.filter(perf.is_finite())
+        if len(finite_perf) == 0:
+            return
+        if self._performance_predictor.sigmoid and (
+            finite_perf.max() > 1.02 or finite_perf.min() < -0.02
+        ):
+            raise ValueError("logistic performance target model requires target between 0 and 1")
+        if getattr(self._performance_predictor, "requires_centered_target_mean", False):
+            mean_val = float(finite_perf.mean())
+            if mean_val < 0.42 or mean_val > 0.58:
+                raise ValueError(
+                    f"Mean {self.performance_column} must be between 0.42 and 0.58. "
+                    "Either transform it manually or use a non-logistic target model"
+                )
+
+    def _validate_performance_features(self, df: pl.DataFrame) -> None:
+        missing = [feature for feature in self._performance_features if feature not in df.columns]
+        if missing:
+            raise ValueError(f"Missing performance coefficient feature columns: {missing}")
+        for feature in self._performance_features:
+            try:
+                df.select(pl.col(feature).cast(pl.Float64, strict=True))
+            except Exception as exc:
+                raise ValueError(
+                    f"performance coefficient feature column '{feature}' must be numeric or boolean"
+                ) from exc
+
+    def _extract_performance_context(self, source: Mapping[str, Any] | None) -> dict[str, float]:
+        source = source or {}
+        context: dict[str, float] = {}
+        for feature in self._performance_features:
+            if feature not in source:
+                raise ValueError(f"Missing performance feature {feature!r}")
+            value = source[feature]
+            if value is None:
+                raise ValueError(f"performance feature {feature!r} contains null values")
+            if isinstance(value, bool):
+                context[feature] = 1.0 if value else 0.0
+                continue
+            numeric_value = float(value)
+            if not math.isfinite(numeric_value):
+                raise ValueError(f"performance feature {feature!r} must be finite")
+            context[feature] = numeric_value
+        return context
+
+    def _record_prediction_sample(
+        self,
+        *,
+        features: dict[str, float],
+        prediction: float,
+        target: float | None,
+        weight: float | None = 1.0,
+    ) -> None:
+        if not self._collect_prediction_samples or target is None:
+            return
+        target_value = float(target)
+        sample_weight = 1.0 if weight is None else float(weight)
+        if (
+            not math.isfinite(target_value)
+            or not math.isfinite(sample_weight)
+            or sample_weight <= 0
+        ):
+            return
+        self._prediction_samples.append(
+            PredictedPerformanceSample(
+                features=dict(features),
+                prediction=float(prediction),
+                target=target_value,
+                weight=sample_weight,
+            )
+        )
+
+    def _predict_performance_for_view(
+        self,
+        player: _PreMatchPlayerView,
+        player_rating_value: float,
+        opponent_team: _PreMatchTeamView,
+        team: _PreMatchTeamView,
+        record_sample: bool = False,
+    ) -> float:
+        features = self._build_performance_features(
+            player=player,
+            player_rating_value=player_rating_value,
+            opponent_team=opponent_team,
+            team=team,
+        )
+        prediction = float(self._performance_predictor.predict(features))
+        if record_sample and self._prediction_sample_target == "offense":
+            self._record_prediction_sample(
+                features=features,
+                prediction=prediction,
+                target=player.match_performance.performance_value,
+                weight=player.match_performance.participation_weight,
+            )
+        return prediction
+
+    def _build_performance_features(
+        self,
+        player: _PreMatchPlayerView,
+        player_rating_value: float,
+        opponent_team: _PreMatchTeamView,
+        team: _PreMatchTeamView,
+    ) -> dict[str, float]:
+        team_rating_value = self._weighted_team_rating(
+            team,
+            player.match_performance.team_players_playing_time,
+        )
+        opponent_rating_value = self._weighted_team_rating(
+            opponent_team,
+            player.match_performance.opponent_players_playing_time,
+        )
+        rating_mean = 0.5 * player_rating_value + 0.5 * opponent_rating_value
+        reference_rating = self._performance_predictor.reference_rating
+        team_rating_diff = team_rating_value - opponent_rating_value
+
+        features = {
+            "player_rating": float(player_rating_value),
+            "team_rating": float(team_rating_value),
+            "opponent_team_rating": float(opponent_rating_value),
+            "opponent_rating": float(opponent_rating_value),
+            "rating_difference": float(player_rating_value - opponent_rating_value),
+            "rating_diff_team_from_entity": float(team_rating_value - player_rating_value),
+            "team_rating_diff": float(team_rating_diff),
+            "team_rating_difference": float(team_rating_diff),
+            "rating_mean": float(rating_mean),
+            "rating_over_reference": float(player_rating_value - reference_rating),
+            "rating_mean_over_reference": float(rating_mean - reference_rating),
+        }
+        features.update(self._extract_performance_context(player.other))
+        return features
+
+    @staticmethod
+    def _weighted_team_rating(
+        team: _PreMatchTeamView,
+        playing_time: Mapping[str, float] | None,
+    ) -> float:
+        if not playing_time or not isinstance(playing_time, dict):
+            return float(team.rating_value)
+
+        weighted_rating = 0.0
+        total_weight = 0.0
+        for player in team.players:
+            key = str(player.id)
+            if key not in playing_time:
+                continue
+            weight = float(playing_time[key])
+            weighted_rating += float(player.rating_value) * weight
+            total_weight += weight
+        if total_weight <= 0:
+            return float(team.rating_value)
+        return weighted_rating / total_weight
+
+    def _prepare_rating_start_values(self, df: nw.DataFrame) -> None:
+        if self.start_hardcoded_start_rating is not None or self.start_league_ratings:
+            self._set_explicit_default_start_reference()
+            return
+
+        pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
+        if self.performance_column not in pl_df.columns:
+            return
+
+        valid = pl_df.filter(pl.col(self.performance_column).is_finite())
+        if valid.is_empty():
+            return
+
+        overall_mean = float(valid.select(pl.col(self.performance_column).mean()).item())
+        self.start_rating_generator.default_start_rating = overall_mean
+        if not self._performance_rating_mean_target_explicit:
+            self._rating_mean_adjustment_target = overall_mean
+        self._performance_predictor.reference_rating = overall_mean
+
+        cn = self.column_names
+        if cn and cn.league and cn.league in valid.columns:
+            league_means = (
+                valid.group_by(cn.league)
+                .agg(pl.col(self.performance_column).mean().alias("__performance_mean"))
+                .iter_rows(named=True)
+            )
+            self.start_rating_generator.league_ratings = {
+                row[cn.league]: float(row["__performance_mean"]) for row in league_means
+            }
+        else:
+            self.start_rating_generator.league_ratings = {None: overall_mean}
+
+    def _set_explicit_default_start_reference(self) -> None:
+        default_start = self.start_hardcoded_start_rating
+        if default_start is None and self.start_league_ratings:
+            league_values = list(self.start_league_ratings.values())
+            default_start = sum(league_values) / len(league_values)
+        if default_start is None:
+            return
+        self.start_rating_generator.default_start_rating = float(default_start)
+        self._performance_predictor.reference_rating = float(default_start)
+        if not self._performance_rating_mean_target_explicit:
+            self._rating_mean_adjustment_target = float(default_start)

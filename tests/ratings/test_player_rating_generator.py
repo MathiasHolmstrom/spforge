@@ -11,7 +11,12 @@ from spforge.data_structures import (
     PlayerRating,
     PreMatchPlayerRating,
 )
-from spforge.ratings import PlayerRatingGenerator, RatingKnownFeatures, RatingUnknownFeatures
+from spforge.ratings import (
+    PlayerPerformanceRatingGenerator,
+    PlayerRatingGenerator,
+    RatingKnownFeatures,
+    RatingUnknownFeatures,
+)
 
 
 @pytest.fixture
@@ -83,6 +88,248 @@ def test_fit_transform_updates_internal_state(base_cn, sample_df):
 
     assert "P1" in gen._player_off_ratings
     assert "P1" in gen._player_def_ratings
+
+
+def test_performance_scale_rating__starts_from_performance_mean_and_predicts_from_rating(base_cn):
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P1", "P2"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-01-01", "2024-01-01", "2024-01-02", "2024-01-02"],
+            "perf": [0.5, 0.1, 0.5, 0.1],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        use_off_def_split=False,
+        features_out=[
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE,
+        ],
+    )
+
+    out = gen.fit_transform(df).sort(["mid", "pid"])
+
+    p1_first = out.filter((pl.col("mid") == "M1") & (pl.col("pid") == "P1")).row(0, named=True)
+    p1_second = out.filter((pl.col("mid") == "M2") & (pl.col("pid") == "P1")).row(0, named=True)
+
+    assert p1_first["player_off_rating_perf"] == pytest.approx(0.3)
+    assert p1_first["player_predicted_off_performance_perf"] == pytest.approx(0.3)
+    assert p1_second["player_off_rating_perf"] == pytest.approx(0.31)
+    assert p1_second["player_predicted_off_performance_perf"] == pytest.approx(0.31)
+
+
+def test_performance_scale_rating__uses_explicit_update_parameters(base_cn):
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P1", "P2"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-01-01", "2024-01-01", "2024-01-02", "2024-01-02"],
+            "perf": [0.5, 0.1, 0.5, 0.1],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        use_off_def_split=False,
+        rating_change_multiplier_offense=0.5,
+        rating_change_multiplier_defense=0.5,
+        confidence_weight=0.0,
+        features_out=[
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE,
+        ],
+    )
+
+    out = gen.fit_transform(df).sort(["mid", "pid"])
+
+    p1_second = out.filter((pl.col("mid") == "M2") & (pl.col("pid") == "P1")).row(0, named=True)
+    assert gen.rating_change_multiplier_offense == pytest.approx(0.5)
+    assert gen.rating_change_multiplier_defense == pytest.approx(0.5)
+    assert gen.confidence_weight == pytest.approx(0.0)
+    assert p1_second["player_off_rating_perf"] == pytest.approx(0.4)
+    assert p1_second["player_predicted_off_performance_perf"] == pytest.approx(0.4)
+
+
+def test_performance_scale_rating__future_new_player_uses_fitted_performance_mean(base_cn):
+    train = pl.DataFrame(
+        {
+            "pid": ["P1", "P2"],
+            "tid": ["T1", "T2"],
+            "mid": ["M1", "M1"],
+            "dt": ["2024-01-01", "2024-01-01"],
+            "perf": [0.6, 0.2],
+            "pw": [1.0, 1.0],
+        }
+    )
+    future = pl.DataFrame(
+        {
+            "pid": ["P3", "P4"],
+            "tid": ["T1", "T2"],
+            "mid": ["M2", "M2"],
+            "dt": ["2024-01-02", "2024-01-02"],
+            "pw": [1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        use_off_def_split=False,
+        features_out=[
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE,
+        ],
+    )
+
+    gen.fit_transform(train)
+    out = gen.future_transform(future).sort("pid")
+
+    assert out["player_off_rating_perf"].to_list() == pytest.approx([0.4, 0.4])
+    assert out["player_predicted_off_performance_perf"].to_list() == pytest.approx([0.4, 0.4])
+
+
+def test_performance_scale_rating__uses_league_performance_mean_for_new_players():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        league="league",
+    )
+    train = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P3", "P4"],
+            "tid": ["T1", "T2", "T3", "T4"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-01-01", "2024-01-01", "2024-01-01", "2024-01-01"],
+            "league": ["A", "A", "B", "B"],
+            "perf": [4.0, 6.0, 1.0, 3.0],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+        }
+    )
+    future = pl.DataFrame(
+        {
+            "pid": ["P5", "P6"],
+            "tid": ["T1", "T3"],
+            "mid": ["M3", "M3"],
+            "dt": ["2024-01-02", "2024-01-02"],
+            "league": ["A", "B"],
+            "pw": [1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        use_off_def_split=False,
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+    )
+
+    gen.fit_transform(train)
+    out = gen.future_transform(future).sort("pid")
+
+    assert out["player_off_rating_perf"].to_list() == pytest.approx([5.0, 2.0])
+
+
+def test_performance_scale_rating__default_update_is_small_on_raw_scale(base_cn):
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P1", "P2"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-01-01", "2024-01-01", "2024-01-02", "2024-01-02"],
+            "perf": [10.0, 0.0, 10.0, 0.0],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        use_off_def_split=False,
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+    )
+
+    out = gen.fit_transform(df).sort(["mid", "pid"])
+    p1_second = out.filter((pl.col("mid") == "M2") & (pl.col("pid") == "P1")).row(0, named=True)
+
+    assert gen.rating_change_multiplier_offense == pytest.approx(0.05)
+    assert p1_second["player_off_rating_perf"] == pytest.approx(5.25)
+
+
+def test_performance_scale_rating__default_cold_start_ignores_recent_rating_quantile(base_cn):
+    train = pl.DataFrame(
+        {
+            "pid": ["P1", "P2"],
+            "tid": ["T1", "T2"],
+            "mid": ["M1", "M1"],
+            "dt": ["2024-01-01", "2024-01-01"],
+            "perf": [0.0, 1.0],
+            "pw": [1.0, 1.0],
+        }
+    )
+    future = pl.DataFrame(
+        {
+            "pid": ["P3", "P4"],
+            "tid": ["T1", "T2"],
+            "mid": ["M2", "M2"],
+            "dt": ["2024-01-02", "2024-01-02"],
+            "pw": [1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        use_off_def_split=False,
+        start_league_quantile=0.0,
+        start_min_count_for_percentiles=1,
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+    )
+
+    gen.fit_transform(train)
+    out = gen.future_transform(future).sort("pid")
+
+    assert out["player_off_rating_perf"].to_list() == pytest.approx([0.5, 0.5])
+
+
+def test_performance_scale_rating__league_quantile_is_opt_in_for_cold_start(base_cn):
+    train = pl.DataFrame(
+        {
+            "pid": ["P1", "P2"],
+            "tid": ["T1", "T2"],
+            "mid": ["M1", "M1"],
+            "dt": ["2024-01-01", "2024-01-01"],
+            "perf": [0.0, 1.0],
+            "pw": [1.0, 1.0],
+        }
+    )
+    future = pl.DataFrame(
+        {
+            "pid": ["P3", "P4"],
+            "tid": ["T1", "T2"],
+            "mid": ["M2", "M2"],
+            "dt": ["2024-01-02", "2024-01-02"],
+            "pw": [1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        use_off_def_split=False,
+        start_use_league_quantile=True,
+        start_league_quantile=0.0,
+        start_min_count_for_percentiles=1,
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+    )
+
+    gen.fit_transform(train)
+    out = gen.future_transform(future).sort("pid")
+
+    assert out["player_off_rating_perf"].to_list() == pytest.approx([0.475, 0.475])
 
 
 def test_pre_match_collection_parses_playing_time_json(base_cn):
@@ -198,15 +445,16 @@ def test_difference_predictor_scalar_fast_path_matches_object_path(base_cn):
 
 
 def test_linear_performance_predictor_scalar_fast_path_matches_object_path(base_cn):
-    generator = PlayerRatingGenerator(
+    generator = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        rating_diff_coef=0.001,
-        rating_diff_team_from_entity_coef=0.002,
-        team_rating_diff_coef=0.003,
+        performance_coefficients={
+            "rating_difference": 0.001,
+            "rating_diff_team_from_entity": 0.002,
+            "team_rating_diff": 0.003,
+        },
         intercept=0.4,
         sigmoid=False,
-        requires_centered_target_mean=False,
         use_off_def_split=False,
     )
 
@@ -245,12 +493,9 @@ def test_linear_performance_predictor_allows_non_centered_mean_target(base_cn):
             "pw": [1.0, 1.0, 1.0, 1.0],
         }
     )
-    gen = PlayerRatingGenerator(
+    gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        auto_scale_performance=False,
-        sigmoid=False,
-        requires_centered_target_mean=False,
         use_off_def_split=False,
     )
 
@@ -374,26 +619,18 @@ def test_future_transform_no_state_mutation(base_cn, sample_df):
     assert off_state_before == off_state_after
 
 
-def test_unpickled_legacy_generator_backfills_performance_features(base_cn, sample_df):
+def test_unpickled_legacy_generator_does_not_require_performance_feature_state(base_cn, sample_df):
     gen = PlayerRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
         auto_scale_performance=True,
     )
     gen.fit_transform(sample_df)
-    delattr(gen, "_performance_features")
-    delattr(gen, "_performance_predictor_preset")
-    delattr(gen, "_performance_mean_last_sample_count")
-    delattr(gen, "_performance_mean_ratings")
-
     restored = pickle.loads(pickle.dumps(gen))
     future_df = sample_df.with_columns(pl.lit("M-FUTURE").alias("mid"))
     result = restored.future_transform(future_df)
 
-    assert restored._performance_features == []
-    assert restored._performance_predictor_preset == "difference"
-    assert restored._performance_mean_last_sample_count == 1500
-    assert isinstance(restored._performance_mean_ratings, list)
+    assert not hasattr(restored, "_performance_features")
     assert result.height == future_df.height
 
 

@@ -23,6 +23,8 @@ class StartRatingGenerator:
     def __init__(
         self,
         league_ratings: dict[str, float] | None = None,
+        default_start_rating: float = DEFAULT_START_RATING,
+        use_league_quantile: bool = True,
         league_quantile: float = 0.2,
         min_count_for_percentiles: int = 50,
         team_rating_subtract: float = 80,
@@ -32,6 +34,8 @@ class StartRatingGenerator:
         harcoded_start_rating: float | None = None,
     ):
         self.league_ratings = league_ratings or {}
+        self.default_start_rating = float(default_start_rating)
+        self.use_league_quantile = bool(use_league_quantile)
         self.league_quantile = league_quantile
         self.min_count_for_percentiles = min_count_for_percentiles
         self.team_rating_subtract = team_rating_subtract
@@ -52,6 +56,10 @@ class StartRatingGenerator:
         self._league_to_player_index: dict[str, dict[str, int]] = {}
         self._start_rating_cache: dict[tuple[str, int], float] = {}
 
+    @property
+    def fallback_league_rating(self) -> float:
+        return float(self.default_start_rating)
+
     def reset(self):
         self._league_to_last_day_number = {}
         self._league_to_player_ids = {}
@@ -71,7 +79,7 @@ class StartRatingGenerator:
 
         league = match_player.league
         if league not in self.league_ratings:
-            self.league_ratings[league] = DEFAULT_START_RATING
+            self.league_ratings[league] = self.default_start_rating
 
         if league not in self._league_to_player_ids:
             self._league_to_player_ids[league] = []
@@ -129,7 +137,7 @@ class StartRatingGenerator:
             league=league,
         )
         region_player_count = len(new_player_ratings)
-        if region_player_count < self.min_count_for_percentiles:
+        if not self.use_league_quantile or region_player_count < self.min_count_for_percentiles:
             start_rating = self.league_ratings[league]
         else:
             start_rating = self._start_rating_value_for_above_threshold(new_player_ratings)

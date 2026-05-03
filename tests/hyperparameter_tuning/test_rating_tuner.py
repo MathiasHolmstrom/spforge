@@ -6,9 +6,18 @@ import polars as pl
 import pytest
 from sklearn.dummy import DummyClassifier
 
-from spforge import AutoPipeline, ColumnNames, ParamSpec, RatingHyperparameterTuner
+from spforge import (
+    AutoPipeline,
+    ColumnNames,
+    ParamSpec,
+    RatingHyperparameterTuner,
+)
 from spforge.cross_validator import MatchKFoldCrossValidator
-from spforge.ratings import PlayerRatingGenerator, TeamRatingGenerator
+from spforge.ratings import (
+    PlayerPerformanceRatingGenerator,
+    PlayerRatingGenerator,
+    TeamRatingGenerator,
+)
 from spforge.scorer import OrdinalLossScorer
 
 
@@ -589,6 +598,28 @@ def test_default_search_space__excludes_performance_predictor_and_team_start(
     assert "start_team_rating_subtract" not in defaults
     assert "start_team_weight" not in defaults
     assert "start_min_match_count_team_rating" not in defaults
+
+
+def test_default_search_space__uses_performance_scale_ranges(player_column_names):
+    from spforge.hyperparameter_tuning._default_search_spaces import (
+        get_default_search_space,
+    )
+
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=player_column_names,
+    )
+
+    defaults = get_default_search_space(generator)
+
+    assert defaults["rating_change_multiplier_offense"].low == pytest.approx(0.005)
+    assert defaults["rating_change_multiplier_offense"].high == pytest.approx(0.5)
+    assert defaults["rating_change_multiplier_defense"].low == pytest.approx(0.005)
+    assert defaults["rating_change_multiplier_defense"].high == pytest.approx(0.5)
+    assert defaults["confidence_weight"].low == pytest.approx(0.0)
+    assert defaults["confidence_weight"].high == pytest.approx(0.3)
+    assert "start_league_quantile" not in defaults
+    assert "start_min_count_for_percentiles" not in defaults
 
 
 def test_full_player_rating_search_space__includes_all_params():

@@ -50,7 +50,7 @@ def test_init_when_default_params_are_used_then_generator_initializes_with_expec
     When default parameters are used, then we should expect to see:
     - start_team_rating = 1000.0 (default)
     - rating_center = 1000.0 (same as start_team_rating when not specified)
-    - performance_predictor is a PerformancePredictor
+    - performance_predictor keeps the legacy preset name
     - rating_change_multiplier_offense = 50 (default)
     - rating_change_multiplier_defense = 50 (default)
     because these are the standard defaults for team rating generation.
@@ -61,21 +61,19 @@ def test_init_when_default_params_are_used_then_generator_initializes_with_expec
     )
 
     assert generator.start_rating_generator is not None
-    assert isinstance(generator.performance_predictor, PerformancePredictor)
+    assert generator.performance_predictor == "difference"
     assert generator.rating_change_multiplier_offense == 50.0
     assert generator.rating_change_multiplier_defense == 50.0
 
 
 def test_init_when_performance_predictor_is_set_then_it_is_stored_correctly(column_names):
-    predictor = PerformancePredictor(coefficients={"rating_difference": 0.01})
-
     generator = TeamRatingGenerator(
         performance_column="won",
         column_names=column_names,
-        performance_predictor=predictor,
+        performance_predictor="mean",
     )
 
-    assert generator.performance_predictor == predictor
+    assert generator.performance_predictor == "mean"
 
 
 @pytest.mark.parametrize("off_mult,def_mult", [(25.0, 50.0), (50.0, 25.0), (100.0, 100.0)])
@@ -560,17 +558,17 @@ def test_fit_transform_when_reference_rating_predictor_used_then_opponent_rating
     generator = TeamRatingGenerator(
         performance_column="won",
         column_names=column_names,
-        performance_coefficients={"rating_over_reference": 0.0015},
+        performance_predictor="ignore_opponent",
+        coef=0.0015,
         confidence_weight=0.0,
         rating_change_multiplier_offense=50.0,
         output_suffix="",
     )
     predictor = generator._performance_predictor
 
-    same_rating = predictor.predict({"rating_over_reference": 0.0})
-    higher_rating = predictor.predict({"rating_over_reference": 100.0})
+    same_rating = predictor.predict_performance(1000.0, 900.0)
+    higher_rating = predictor.predict_performance(1100.0, 900.0)
 
-    assert isinstance(predictor, PerformancePredictor)
     assert higher_rating > same_rating
 
 
@@ -594,7 +592,7 @@ def test_fit_transform_when_prediction_would_exceed_bounds_then_it_is_clamped_to
     mocked = MagicMock()
     mocked.sigmoid = True
     mocked.reference_rating = 1000.0
-    mocked.predict.return_value = 1.0
+    mocked.predict_performance.return_value = 1.0
     generator._performance_predictor = mocked
 
     for i in range(15):
@@ -629,7 +627,7 @@ def test_fit_transform_when_prediction_would_exceed_bounds_then_it_is_clamped_to
     # Ensure the predictor was actually used:
     # Each match produces 2 rows in match_df, and each row calls predict twice (off+def) => 4 calls/match.
     # 15 setup matches + 1 test match => 16 * 4 = 64 calls.
-    assert mocked.predict.call_count == 64
+    assert mocked.predict_performance.call_count == 64
 
 
 def test_fit_transform_when_rating_difference_requested_then_it_is_calculated_correctly(
@@ -657,7 +655,7 @@ def test_fit_transform_when_rating_difference_requested_then_it_is_calculated_co
     mocked = MagicMock()
     mocked.sigmoid = True
     mocked.reference_rating = 1000.0
-    mocked.predict.side_effect = [0.5, 0.5, 0.5, 0.5]  # 2 teams * (off+def)
+    mocked.predict_performance.side_effect = [0.5, 0.5, 0.5, 0.5]  # 2 teams * (off+def)
     generator._performance_predictor = mocked
 
     df = pl.DataFrame(
@@ -681,7 +679,7 @@ def test_fit_transform_when_rating_difference_requested_then_it_is_calculated_co
     assert diff == pytest.approx(team_rating - opp_rating)
 
     # Ensure the mock was actually used (off+def for each team-row in match_df)
-    assert mocked.predict.call_count == 4
+    assert mocked.predict_performance.call_count == 4
 
 
 def test_fit_transform_when_rating_mean_requested_then_it_is_calculated_correctly(column_names):
@@ -2499,24 +2497,8 @@ def test_team_with_strong_offense_and_weak_defense_gets_expected_ratings_and_pre
     assert a_def < start_rating
 
     # Predicted performances vs a ~1000 opponent
-    pred_off = float(
-        generator._performance_predictor.predict(
-            {
-                "rating_difference": a_off - start_rating,
-                "team_rating_diff": a_off - start_rating,
-                "rating_diff_team_from_entity": 0.0,
-            }
-        )
-    )
-    pred_def = float(
-        generator._performance_predictor.predict(
-            {
-                "rating_difference": a_def - start_rating,
-                "team_rating_diff": a_def - start_rating,
-                "rating_diff_team_from_entity": 0.0,
-            }
-        )
-    )
+    pred_off = float(generator._performance_predictor.predict_performance(a_off, start_rating))
+    pred_def = float(generator._performance_predictor.predict_performance(a_def, start_rating))
 
     assert pred_off > 0.5
     assert pred_def < 0.5

@@ -1,11 +1,9 @@
 # rating_generator_base.py
 from __future__ import annotations
 
+import inspect
 import logging
-import math
-import numbers
 from abc import abstractmethod
-from collections.abc import Mapping
 from typing import Any, Literal
 
 import narwhals.stable.v2 as nw
@@ -25,29 +23,14 @@ from spforge.performance_transformers._performance_manager import (
 from spforge.ratings.enums import RatingKnownFeatures, RatingUnknownFeatures
 from spforge.ratings.league_identifier import LeagueIdentifer2
 from spforge.ratings.player_performance_predictor import (
-    PerformancePredictor,
-    PredictedPerformanceSample,
-    create_performance_predictor,
+    LinearRatingDifferencePerformancePredictor,
+    PlayerRatingNonOpponentPerformancePredictor,
+    RatingMeanPerformancePredictor,
+    RatingPlayerDifferencePerformancePredictor,
 )
 
 MATCH_CONTRIBUTION_TO_SUM_VALUE = 1
 EXPECTED_MEAN_CONFIDENCE_SUM = 30
-BUILT_IN_PERFORMANCE_FEATURES = {
-    "player_rating",
-    "team_rating",
-    "rating",
-    "opponent_team_rating",
-    "opponent_rating",
-    "rating_difference",
-    "rating_diff_team_from_entity",
-    "team_rating_diff",
-    "team_rating_difference",
-    "rating_mean",
-    "rating_over_reference",
-    "rating_mean_over_reference",
-}
-
-PerformancePredictorPreset = Literal["difference", "mean", "ignore_opponent", "linear_difference"]
 
 
 class RatingGenerator(FeatureGenerator):
@@ -59,7 +42,9 @@ class RatingGenerator(FeatureGenerator):
         features_out: list[str] | None,
         performance_manager: PerformanceManager | None,
         auto_scale_performance: bool,
-        performance_predictor: PerformancePredictor | PerformancePredictorPreset | None,
+        performance_predictor: Literal[
+            "difference", "mean", "ignore_opponent", "linear_difference"
+        ],
         rating_change_multiplier_offense: float,
         rating_change_multiplier_defense: float,
         confidence_days_ago_multiplier: float,
@@ -72,34 +57,22 @@ class RatingGenerator(FeatureGenerator):
         league_rating_change_update_threshold: float,
         league_rating_adjustor_multiplier: float,
         output_suffix: str | None = None,
-        performance_coefficients: Mapping[str, float] | None = None,
         **kwargs: Any,
     ):
-        if "performance_features" in kwargs:
-            raise TypeError(
-                "performance_features has been removed; include dataframe context feature names "
-                "in performance_coefficients instead"
-            )
-        if "participation_weight_coef" in kwargs:
-            raise TypeError(
-                "participation_weight_coef is no longer supported; include participation context "
-                "as a performance coefficient feature instead"
-            )
-        if isinstance(performance_predictor, str) and performance_coefficients is None:
-            self._performance_predictor_preset: PerformancePredictorPreset | None = (
-                performance_predictor
-            )
-        elif performance_predictor is None and performance_coefficients is None:
-            self._performance_predictor_preset = "difference"
-        else:
-            self._performance_predictor_preset = None
-
-        if self._performance_predictor_preset == "mean":
+        if performance_predictor == "mean":
+            _performance_predictor_class = RatingMeanPerformancePredictor
             default_features = [RatingKnownFeatures.RATING_MEAN_PROJECTED]
-        elif self._performance_predictor_preset == "ignore_opponent":
+        elif performance_predictor == "difference":
+            _performance_predictor_class = RatingPlayerDifferencePerformancePredictor
+            default_features = [RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED]
+        elif performance_predictor == "linear_difference":
+            _performance_predictor_class = LinearRatingDifferencePerformancePredictor
+            default_features = [RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED]
+        elif performance_predictor == "ignore_opponent":
+            _performance_predictor_class = PlayerRatingNonOpponentPerformancePredictor
             default_features = [RatingKnownFeatures.TEAM_RATING_PROJECTED]
         else:
-            default_features = [RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED]
+            raise ValueError(f"performance_predictor {performance_predictor} is not supported")
 
         self.output_suffix = performance_column if output_suffix is None else output_suffix
         if features_out is None:
@@ -108,8 +81,7 @@ class RatingGenerator(FeatureGenerator):
             _features_out = [self._suffix(str(f)) for f in features_out]
         super().__init__(features_out=_features_out)
 
-        self._prediction_samples: list[PredictedPerformanceSample] = []
-        self._collect_prediction_samples = False
+        self.performance_predictor = performance_predictor
         self.performance_weights = performance_weights
 
         self.league_rating_adjustor_multiplier = league_rating_adjustor_multiplier
@@ -131,24 +103,10 @@ class RatingGenerator(FeatureGenerator):
             self._suffix(str(c)) for c in self.non_predictor_features_out
         ]
 
-        predictor_params = {
-            name: kwargs[name]
-            for name in create_performance_predictor.__annotations__
-            if name in kwargs
-        }
-        self._performance_predictor = create_performance_predictor(
-            performance_predictor,
-            performance_coefficients=performance_coefficients,
-            **predictor_params,
-        )
-        self.performance_predictor = self._performance_predictor
-        self._performance_features = [
-            feature
-            for feature in self._performance_predictor.coefficients
-            if feature not in BUILT_IN_PERFORMANCE_FEATURES
-        ]
-        self._performance_mean_last_sample_count = int(kwargs.get("last_sample_count", 1500))
-        self._performance_mean_ratings: list[float] = []
+        sig = inspect.signature(_performance_predictor_class.__init__)
+        init_params = [name for name, _param in sig.parameters.items() if name != "self"]
+        performance_predictor_params = {k: v for k, v in kwargs.items() if k in init_params}
+        self._performance_predictor = _performance_predictor_class(**performance_predictor_params)
 
         self.auto_scale_performance = bool(auto_scale_performance)
         self.performance_manager = performance_manager
@@ -171,160 +129,6 @@ class RatingGenerator(FeatureGenerator):
             if getattr(self.column_names, "league", None)
             else None
         )
-
-    def clear_prediction_samples(self) -> None:
-        self._prediction_samples = []
-
-    def enable_prediction_sample_collection(self, enabled: bool = True) -> None:
-        self._collect_prediction_samples = bool(enabled)
-        if enabled:
-            self.clear_prediction_samples()
-
-    @property
-    def prediction_samples(self) -> list[PredictedPerformanceSample]:
-        return list(self._prediction_samples)
-
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__dict__.update(state)
-        self._ensure_compatible_state()
-
-    def _ensure_compatible_state(self) -> None:
-        if not hasattr(self, "_prediction_samples"):
-            self._prediction_samples = []
-        if not hasattr(self, "_collect_prediction_samples"):
-            self._collect_prediction_samples = False
-        if not hasattr(self, "_performance_features"):
-            predictor = getattr(self, "_performance_predictor", None)
-            coefficients = getattr(predictor, "coefficients", {})
-            self._performance_features = [
-                feature for feature in coefficients if feature not in BUILT_IN_PERFORMANCE_FEATURES
-            ]
-        if not hasattr(self, "_performance_predictor_preset"):
-            predictor = getattr(self, "_performance_predictor", None)
-            coefficient_keys = set(getattr(predictor, "coefficients", {}))
-            if coefficient_keys == {"rating_mean_over_reference"}:
-                self._performance_predictor_preset = "mean"
-            elif coefficient_keys == {"rating_over_reference"}:
-                self._performance_predictor_preset = "ignore_opponent"
-            elif getattr(predictor, "sigmoid", True):
-                self._performance_predictor_preset = "difference"
-            else:
-                self._performance_predictor_preset = "linear_difference"
-        if not hasattr(self, "_performance_mean_last_sample_count"):
-            self._performance_mean_last_sample_count = int(getattr(self, "last_sample_count", 1500))
-        if not hasattr(self, "_performance_mean_ratings"):
-            self._performance_mean_ratings = []
-
-    def _record_prediction_sample(
-        self,
-        *,
-        side: str,
-        features: dict[str, float] | None,
-        prediction: float,
-        target: float | None,
-        weight: float | None = 1.0,
-    ) -> None:
-        _ = side
-        if not self._collect_prediction_samples or features is None or target is None:
-            return
-        target_value = float(target)
-        sample_weight = 1.0 if weight is None else float(weight)
-        if not np.isfinite(target_value) or not np.isfinite(sample_weight) or sample_weight <= 0:
-            return
-        self._prediction_samples.append(
-            PredictedPerformanceSample(
-                features=dict(features),
-                prediction=float(prediction),
-                target=target_value,
-                weight=sample_weight,
-            )
-        )
-
-    def _validate_performance_features(self, df: pl.DataFrame) -> None:
-        columns = list(df.columns)
-        missing = [feature for feature in self._performance_features if feature not in columns]
-        if missing:
-            raise ValueError(f"Missing performance coefficient feature columns: {missing}")
-        for feature in self._performance_features:
-            try:
-                df.select(pl.col(feature).cast(pl.Float64, strict=True))
-            except Exception as exc:
-                raise ValueError(
-                    f"performance coefficient feature column '{feature}' must be numeric or boolean"
-                ) from exc
-
-    def _extract_performance_context(self, source: Mapping[str, Any]) -> dict[str, float]:
-        context: dict[str, float] = {}
-        for feature in self._performance_features:
-            if feature not in source:
-                raise ValueError(f"Missing performance feature {feature!r}")
-            value = source[feature]
-            if value is None:
-                raise ValueError(f"performance feature {feature!r} contains null values")
-            if isinstance(value, bool):
-                context[feature] = 1.0 if value else 0.0
-                continue
-            if not isinstance(value, numbers.Real):
-                raise ValueError(
-                    f"performance feature {feature!r} must be numeric or boolean, "
-                    f"got {type(value).__name__}"
-                )
-            numeric_value = float(value)
-            if not math.isfinite(numeric_value):
-                raise ValueError(f"performance feature {feature!r} must be finite")
-            context[feature] = numeric_value
-        return context
-
-    def _performance_prediction_is_bounded(self) -> bool:
-        return bool(self._performance_predictor.sigmoid)
-
-    def _rating_mean_reference(self, rating_value: float) -> float:
-        self._performance_mean_ratings.append(float(rating_value))
-        start_index = max(
-            0,
-            len(self._performance_mean_ratings) - self._performance_mean_last_sample_count,
-        )
-        self._performance_mean_ratings = self._performance_mean_ratings[start_index:]
-        return sum(self._performance_mean_ratings) / len(self._performance_mean_ratings)
-
-    def _reset_performance_predictor_state(self) -> None:
-        self._performance_predictor.reset()
-        self._performance_mean_ratings = []
-
-    @property
-    def rating_diff_coef(self) -> float:
-        return self._performance_predictor.coefficients.get("rating_difference", 0.0)
-
-    @rating_diff_coef.setter
-    def rating_diff_coef(self, value: float) -> None:
-        self._performance_predictor.coefficients["rating_difference"] = float(value)
-
-    @property
-    def rating_diff_team_from_entity_coef(self) -> float:
-        return self._performance_predictor.coefficients.get("rating_diff_team_from_entity", 0.0)
-
-    @rating_diff_team_from_entity_coef.setter
-    def rating_diff_team_from_entity_coef(self, value: float) -> None:
-        self._performance_predictor.coefficients["rating_diff_team_from_entity"] = float(value)
-
-    @property
-    def team_rating_diff_coef(self) -> float:
-        return self._performance_predictor.coefficients.get("team_rating_diff", 0.0)
-
-    @team_rating_diff_coef.setter
-    def team_rating_diff_coef(self, value: float) -> None:
-        self._performance_predictor.coefficients["team_rating_diff"] = float(value)
-
-    @property
-    def coef(self) -> float:
-        return self._performance_predictor.coef
-
-    @coef.setter
-    def coef(self, value: float) -> None:
-        if len(self._performance_predictor.coefficients) != 1:
-            raise ValueError("coef can only be set when exactly one coefficient is configured")
-        feature = next(iter(self._performance_predictor.coefficients))
-        self._performance_predictor.coefficients[feature] = float(value)
 
     def _suffix(self, col: str) -> str:
         if not self.output_suffix:
@@ -359,7 +163,6 @@ class RatingGenerator(FeatureGenerator):
     ) -> DataFrame | IntoFrameT:
         pl_df, was_lazy = self._to_polars_eager(df)
         df = nw.from_native(pl_df)
-        self._validate_performance_features(pl_df)
 
         if not self.performance_manager:
             assert self.performance_column in df.columns, (
@@ -377,12 +180,10 @@ class RatingGenerator(FeatureGenerator):
             df = nw.from_native(self.performance_manager.fit_transform(df))
             assert df[self.performance_manager.ori_performance_column].to_list() == ori_perf_values
 
-        self._performance_predictor.fit(df, self.performance_column)
-
         perf = df[self.performance_column]
         # Filter to finite values for validation (NaN/inf are treated as missing data)
         finite_perf = perf.filter(perf.is_finite())
-        if len(finite_perf) > 0 and self._performance_prediction_is_bounded():
+        if len(finite_perf) > 0:
             if finite_perf.max() > 1.02 or finite_perf.min() < -0.02:
                 raise ValueError(
                     f"Max {self.performance_column} must be less than than 1.02 and min value larger than -0.02. "
@@ -425,7 +226,6 @@ class RatingGenerator(FeatureGenerator):
     def transform(self, df: IntoFrameT) -> IntoFrameT:
         pl_df, was_lazy = self._to_polars_eager(df)
         df = nw.from_native(pl_df)
-        self._validate_performance_features(pl_df)
 
         if (
             self.performance_manager
@@ -446,7 +246,6 @@ class RatingGenerator(FeatureGenerator):
         - do NOT update ratings
         """
         pl_df, was_lazy = self._to_polars_eager(df)
-        self._validate_performance_features(pl_df)
         result = self._future_transform(pl_df)
         return result.lazy() if was_lazy else result
 
