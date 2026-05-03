@@ -30,6 +30,8 @@ from spforge.ratings._compiled_performance_predictor import (
     MatchPredictionResult,
     apply_player_rating_updates,
     build_match_side_spans,
+    build_prediction_sample_arrays,
+    compiled_predictor_signature,
     densify_nonnegative_indices,
     is_sorted_by_day_match_team,
     predict_match_player_changes,
@@ -2306,8 +2308,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                 self._player_off_ratings,
                 self._player_def_ratings,
             )
-        if self._compiled_performance_predictor is None:
-            self._refresh_compiled_performance_predictor()
+        self._ensure_compiled_performance_predictor()
 
         cn = self.column_names
 
@@ -2489,8 +2490,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                 self._player_off_ratings,
                 self._player_def_ratings,
             )
-        if self._compiled_performance_predictor is None:
-            self._refresh_compiled_performance_predictor()
+        self._ensure_compiled_performance_predictor()
         if not self._array_player_state.ids and not cn.league:
             return self._historical_transform_encoded_direct_fresh(df)
 
@@ -2974,30 +2974,19 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     ) -> None:
         if not self._collect_prediction_samples or self._prediction_sample_target != "offense":
             return
-        valid_mask = (
-            performance_valid & np.isfinite(participation_weight) & (participation_weight > 0)
+        feature_names = tuple(self._performance_predictor.coefficients)
+        features, predictions, targets, weights = build_prediction_sample_arrays(
+            compiled_predictor=self._compiled_performance_predictor,
+            player_ratings=kernel_result.pre_off_ratings,
+            team_ratings=kernel_result.team_ratings,
+            opponent_ratings=kernel_result.opponent_ratings,
+            extra_values=extra_values,
+            predictions=kernel_result.predicted_offense,
+            targets=performance,
+            target_valid=performance_valid,
+            weights=participation_weight,
         )
         if self._collect_prediction_sample_batch:
-            feature_names = tuple(self._performance_predictor.coefficients)
-            features = np.empty((int(np.sum(valid_mask)), len(feature_names)), dtype=np.float64)
-            predictions = np.empty(features.shape[0], dtype=np.float64)
-            targets = np.empty(features.shape[0], dtype=np.float64)
-            weights = np.empty(features.shape[0], dtype=np.float64)
-            batch_index = 0
-            for output_index in range(kernel_result.predicted_offense.shape[0]):
-                if not bool(valid_mask[output_index]):
-                    continue
-                features[batch_index] = self._encoded_prediction_feature_values(
-                    feature_names=feature_names,
-                    player_rating_value=float(kernel_result.pre_off_ratings[output_index]),
-                    team_rating_value=float(kernel_result.team_ratings[output_index]),
-                    opponent_rating_value=float(kernel_result.opponent_ratings[output_index]),
-                    extra_values=extra_values[output_index],
-                )
-                predictions[batch_index] = float(kernel_result.predicted_offense[output_index])
-                targets[batch_index] = float(performance[output_index])
-                weights[batch_index] = float(participation_weight[output_index])
-                batch_index += 1
             self._prediction_sample_batch = PredictedPerformanceSampleBatch(
                 feature_names=feature_names,
                 features=features,
@@ -3007,119 +2996,16 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             )
             return
 
-        for output_index in range(kernel_result.predicted_offense.shape[0]):
-            if not bool(valid_mask[output_index]):
-                continue
+        for output_index in range(features.shape[0]):
             self._record_prediction_sample(
-                features=self._encoded_prediction_features(
-                    player_rating_value=float(kernel_result.pre_off_ratings[output_index]),
-                    team_rating_value=float(kernel_result.team_ratings[output_index]),
-                    opponent_rating_value=float(kernel_result.opponent_ratings[output_index]),
-                    extra_values=extra_values[output_index],
-                ),
-                prediction=float(kernel_result.predicted_offense[output_index]),
-                target=float(performance[output_index]),
-                weight=float(participation_weight[output_index]),
+                features={
+                    feature: float(features[output_index, feature_index])
+                    for feature_index, feature in enumerate(feature_names)
+                },
+                prediction=float(predictions[output_index]),
+                target=float(targets[output_index]),
+                weight=float(weights[output_index]),
             )
-
-    def _encoded_prediction_features(
-        self,
-        *,
-        player_rating_value: float,
-        team_rating_value: float,
-        opponent_rating_value: float,
-        extra_values: np.ndarray,
-    ) -> dict[str, float]:
-        rating_mean = 0.5 * player_rating_value + 0.5 * opponent_rating_value
-        team_rating_diff = team_rating_value - opponent_rating_value
-        reference_rating = self._performance_predictor.reference_rating
-        built_in_features = {
-            "player_rating": float(player_rating_value),
-            "log_player_rating": _safe_log_rating(player_rating_value),
-            "team_rating": float(team_rating_value),
-            "log_team_rating": _safe_log_rating(team_rating_value),
-            "opponent_team_rating": float(opponent_rating_value),
-            "log_opponent_team_rating": _safe_log_rating(opponent_rating_value),
-            "opponent_rating": float(opponent_rating_value),
-            "log_opponent_rating": _safe_log_rating(opponent_rating_value),
-            "rating_difference": float(player_rating_value - opponent_rating_value),
-            "rating_diff_team_from_entity": float(team_rating_value - player_rating_value),
-            "team_rating_diff": float(team_rating_diff),
-            "team_rating_difference": float(team_rating_diff),
-            "rating_mean": float(rating_mean),
-            "log_rating_mean": _safe_log_rating(rating_mean),
-            "rating_over_reference": float(player_rating_value - reference_rating),
-            "rating_mean_over_reference": float(rating_mean - reference_rating),
-        }
-        for feature_index, feature in enumerate(self._performance_features):
-            built_in_features[feature] = float(extra_values[feature_index])
-        return {
-            feature: built_in_features[feature]
-            for feature in self._performance_predictor.coefficients
-        }
-
-    def _encoded_prediction_feature_values(
-        self,
-        *,
-        feature_names: tuple[str, ...],
-        player_rating_value: float,
-        team_rating_value: float,
-        opponent_rating_value: float,
-        extra_values: np.ndarray,
-    ) -> np.ndarray:
-        values = np.empty(len(feature_names), dtype=np.float64)
-        for index, feature in enumerate(feature_names):
-            values[index] = self._encoded_prediction_feature_value(
-                feature=feature,
-                player_rating_value=player_rating_value,
-                team_rating_value=team_rating_value,
-                opponent_rating_value=opponent_rating_value,
-                extra_values=extra_values,
-            )
-        return values
-
-    def _encoded_prediction_feature_value(
-        self,
-        *,
-        feature: str,
-        player_rating_value: float,
-        team_rating_value: float,
-        opponent_rating_value: float,
-        extra_values: np.ndarray,
-    ) -> float:
-        rating_mean = 0.5 * player_rating_value + 0.5 * opponent_rating_value
-        team_rating_diff = team_rating_value - opponent_rating_value
-        if feature == "player_rating":
-            return float(player_rating_value)
-        if feature == "log_player_rating":
-            return _safe_log_rating(player_rating_value)
-        if feature == "team_rating":
-            return float(team_rating_value)
-        if feature == "log_team_rating":
-            return _safe_log_rating(team_rating_value)
-        if feature in {"opponent_team_rating", "opponent_rating"}:
-            return float(opponent_rating_value)
-        if feature in {"log_opponent_team_rating", "log_opponent_rating"}:
-            return _safe_log_rating(opponent_rating_value)
-        if feature == "rating_difference":
-            return float(player_rating_value - opponent_rating_value)
-        if feature == "rating_diff_team_from_entity":
-            return float(team_rating_value - player_rating_value)
-        if feature in {"team_rating_diff", "team_rating_difference"}:
-            return float(team_rating_diff)
-        if feature == "rating_mean":
-            return float(rating_mean)
-        if feature == "log_rating_mean":
-            return _safe_log_rating(rating_mean)
-        if feature == "rating_over_reference":
-            return float(player_rating_value - self._performance_predictor.reference_rating)
-        if feature == "rating_mean_over_reference":
-            return float(rating_mean - self._performance_predictor.reference_rating)
-        try:
-            feature_index = self._performance_features.index(feature)
-        except ValueError as exc:
-            raise ValueError(f"Unsupported performance predictor feature {feature!r}") from exc
-        return float(extra_values[feature_index])
 
     def _calculate_ratings_encoded(self, match_df: pl.DataFrame) -> pl.DataFrame:
         if self._player_off_ratings and not self._array_player_state.ids:
@@ -3127,8 +3013,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                 self._player_off_ratings,
                 self._player_def_ratings,
             )
-        if self._compiled_performance_predictor is None:
-            self._refresh_compiled_performance_predictor()
+        self._ensure_compiled_performance_predictor()
 
         cn = self.column_names
         state = self._array_player_state
@@ -3736,8 +3621,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         n_players = len(players)
         if n_players == 0:
             return []
-        if self._compiled_performance_predictor is None:
-            self._refresh_compiled_performance_predictor()
+        self._ensure_compiled_performance_predictor()
 
         off_ratings = np.empty(n_players, dtype=np.float64)
         def_ratings = np.empty(n_players, dtype=np.float64)
@@ -3941,6 +3825,17 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             self._performance_predictor,
             self._performance_features,
         )
+
+    def _ensure_compiled_performance_predictor(self) -> None:
+        signature = compiled_predictor_signature(
+            self._performance_predictor,
+            self._performance_features,
+        )
+        if (
+            self._compiled_performance_predictor is None
+            or self._compiled_performance_predictor.signature != signature
+        ):
+            self._refresh_compiled_performance_predictor()
 
     def _validate_predictor_target(self, df: nw.DataFrame) -> None:
         perf = df[self.performance_column]

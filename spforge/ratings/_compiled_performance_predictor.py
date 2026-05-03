@@ -258,6 +258,32 @@ def densify_nonnegative_indices(indices: np.ndarray) -> tuple[np.ndarray, int]:
     return _densify_nonnegative_indices(indices)
 
 
+def build_prediction_sample_arrays(
+    *,
+    compiled_predictor: CompiledPerformancePredictor,
+    player_ratings: np.ndarray,
+    team_ratings: np.ndarray,
+    opponent_ratings: np.ndarray,
+    extra_values: np.ndarray,
+    predictions: np.ndarray,
+    targets: np.ndarray,
+    target_valid: np.ndarray,
+    weights: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    return _build_prediction_sample_arrays(
+        compiled_predictor.feature_ids,
+        compiled_predictor.reference_rating,
+        player_ratings,
+        team_ratings,
+        opponent_ratings,
+        extra_values,
+        predictions,
+        targets,
+        target_valid,
+        weights,
+    )
+
+
 def run_historical_rating_kernel(
     *,
     compiled_predictor: CompiledPerformancePredictor,
@@ -469,6 +495,56 @@ def compiled_predictor_signature(
     extra_features: list[str],
 ) -> tuple:
     return CompiledPerformancePredictor.from_predictor(predictor, extra_features).signature
+
+
+@njit(cache=True)
+def _build_prediction_sample_arrays(
+    feature_ids: np.ndarray,
+    reference_rating: float,
+    player_ratings: np.ndarray,
+    team_ratings: np.ndarray,
+    opponent_ratings: np.ndarray,
+    extra_values: np.ndarray,
+    predictions: np.ndarray,
+    targets: np.ndarray,
+    target_valid: np.ndarray,
+    weights: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    n_valid = 0
+    for index in range(predictions.shape[0]):
+        if target_valid[index] and math.isfinite(weights[index]) and weights[index] > 0.0:
+            n_valid += 1
+
+    sample_features = np.empty((n_valid, feature_ids.shape[0]), dtype=np.float64)
+    sample_predictions = np.empty(n_valid, dtype=np.float64)
+    sample_targets = np.empty(n_valid, dtype=np.float64)
+    sample_weights = np.empty(n_valid, dtype=np.float64)
+    sample_index = 0
+    for index in range(predictions.shape[0]):
+        if not (target_valid[index] and math.isfinite(weights[index]) and weights[index] > 0.0):
+            continue
+        player_rating = player_ratings[index]
+        team_rating = team_ratings[index]
+        opponent_rating = opponent_ratings[index]
+        rating_mean = 0.5 * player_rating + 0.5 * opponent_rating
+        team_rating_diff = team_rating - opponent_rating
+        for feature_index in range(feature_ids.shape[0]):
+            sample_features[sample_index, feature_index] = _feature_value(
+                feature_ids[feature_index],
+                player_rating,
+                team_rating,
+                opponent_rating,
+                rating_mean,
+                team_rating_diff,
+                reference_rating,
+                extra_values[index],
+            )
+        sample_predictions[sample_index] = predictions[index]
+        sample_targets[sample_index] = targets[index]
+        sample_weights[sample_index] = weights[index]
+        sample_index += 1
+
+    return sample_features, sample_predictions, sample_targets, sample_weights
 
 
 @njit(cache=True)

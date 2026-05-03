@@ -821,6 +821,59 @@ def test_performance_rating_generator__uses_compiled_prediction_without_sample_c
     assert out.height == df.height
 
 
+def test_performance_rating_generator__refreshes_compiled_predictor_after_coefficient_change():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    train_df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2"],
+            "tid": ["T1", "T2"],
+            "mid": ["M1", "M1"],
+            "dt": ["2024-05-01", "2024-05-01"],
+            "perf": [1.0, 0.0],
+            "pw": [1.0, 1.0],
+        }
+    )
+    future_df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2"],
+            "tid": ["T1", "T2"],
+            "mid": ["M2", "M2"],
+            "dt": ["2024-05-02", "2024-05-02"],
+            "pw": [1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+        performance_predictor=PerformancePredictor(
+            coefficients={"rating_difference": 0.0},
+            intercept=0.0,
+            target_model="linear",
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+    gen.fit_transform(train_df)
+
+    before = gen.future_transform(future_df).sort("pid")
+    gen.performance_predictor.coefficients["rating_difference"] = 0.001
+    after = gen.future_transform(future_df).sort("pid")
+
+    pred_col = "player_predicted_performance_perf"
+    assert before[pred_col].to_list() == pytest.approx([0.5, 0.5])
+    assert after[pred_col].to_list() != pytest.approx(before[pred_col].to_list())
+    assert after[pred_col].to_list()[0] > before[pred_col].to_list()[0]
+    assert after[pred_col].to_list()[1] < before[pred_col].to_list()[1]
+
+
 def test_performance_rating_generator__uses_encoded_path_with_sample_collection(monkeypatch):
     cn = ColumnNames(
         player_id="pid",

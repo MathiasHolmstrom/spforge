@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import math
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 from narwhals.typing import IntoFrameT
@@ -15,6 +15,7 @@ from spforge.ratings.player_performance_predictor import (
 )
 
 OptimizerLoss = Literal["weighted_mse", "binomial"]
+PredictionSamples = list[PredictedPerformanceSample] | PredictedPerformanceSampleBatch
 _PROBABILITY_EPSILON = 1e-12
 _WEIGHTED_MSE_LEARNING_RATE = 0.01
 _WEIGHTED_MSE_MAX_ITERATIONS = 25
@@ -24,6 +25,32 @@ _BINOMIAL_LEARNING_RATE = 50.0
 _BINOMIAL_MAX_ITERATIONS = 50
 _BINOMIAL_TOLERANCE = 1e-10
 _BINOMIAL_BACKTRACKING_STEPS = 8
+
+
+@runtime_checkable
+class PredictionSampleCollector(Protocol):
+    def fit_transform(self, df: IntoFrameT) -> Any: ...
+
+    def enable_prediction_sample_collection(
+        self,
+        enabled: bool = True,
+        sample_target: str = "offense",
+    ) -> None: ...
+
+    @property
+    def prediction_samples(self) -> list[PredictedPerformanceSample]: ...
+
+
+@runtime_checkable
+class PredictionSampleBatchCollector(PredictionSampleCollector, Protocol):
+    def enable_prediction_sample_batch_collection(
+        self,
+        enabled: bool = True,
+        sample_target: str = "offense",
+    ) -> None: ...
+
+    @property
+    def prediction_sample_batch(self) -> PredictedPerformanceSampleBatch | None: ...
 
 
 @dataclass
@@ -97,14 +124,7 @@ class PredictedPerformanceOptimizer:
             raise ValueError("backtracking_factor must be between 0 and 1")
 
     def optimize(self, df: IntoFrameT) -> PredictedPerformanceOptimizationResult:
-        working_generator = copy.deepcopy(self.rating_generator)
-        if not hasattr(working_generator, "enable_prediction_sample_collection") or not hasattr(
-            working_generator, "prediction_samples"
-        ):
-            raise TypeError(
-                "PredictedPerformanceOptimizer requires the new performance-rating generator "
-                "protocol"
-            )
+        working_generator = self._ensure_sample_collector(copy.deepcopy(self.rating_generator))
         predictor = self._ensure_performance_predictor(working_generator)
         fit_features = list(getattr(predictor, "fit_features", []))
         should_prefit = fit_features or getattr(predictor, "_target_model_explicit", False)
@@ -234,18 +254,16 @@ class PredictedPerformanceOptimizer:
         intercept: float,
     ) -> tuple[
         float,
-        list[PredictedPerformanceSample] | PredictedPerformanceSampleBatch,
+        PredictionSamples,
         PerformancePredictor,
     ]:
-        pass_generator = copy.deepcopy(working_generator)
+        pass_generator = self._ensure_sample_collector(copy.deepcopy(working_generator))
         pass_predictor = self._ensure_performance_predictor(pass_generator)
         pass_predictor.coefficients = dict(coefficients)
         pass_predictor.intercept = float(intercept)
         pass_predictor.fit_features = []
         pass_predictor._target_model_explicit = False
-        if hasattr(pass_generator, "enable_prediction_sample_batch_collection") and hasattr(
-            pass_generator, "prediction_sample_batch"
-        ):
+        if isinstance(pass_generator, PredictionSampleBatchCollector):
             pass_generator.enable_prediction_sample_batch_collection(
                 True,
                 sample_target=self.sample_target,
@@ -254,6 +272,10 @@ class PredictedPerformanceOptimizer:
             sample_batch = pass_generator.prediction_sample_batch
             if sample_batch is not None and sample_batch.targets.size:
                 return self._loss(sample_batch), sample_batch, pass_predictor
+            samples = pass_generator.prediction_samples
+            if samples:
+                return self._loss(samples), samples, pass_predictor
+            raise ValueError("No predicted performance samples were collected")
 
         pass_generator.enable_prediction_sample_collection(True, sample_target=self.sample_target)
         pass_generator.fit_transform(df)
@@ -263,6 +285,15 @@ class PredictedPerformanceOptimizer:
             raise ValueError("No predicted performance samples were collected")
 
         return self._loss(samples), samples, pass_predictor
+
+    @staticmethod
+    def _ensure_sample_collector(rating_generator: Any) -> PredictionSampleCollector:
+        if isinstance(rating_generator, PredictionSampleCollector):
+            return rating_generator
+        raise TypeError(
+            "PredictedPerformanceOptimizer requires the performance-rating sample collector "
+            "protocol"
+        )
 
     @staticmethod
     def _ensure_performance_predictor(rating_generator: Any) -> PerformancePredictor:
@@ -277,7 +308,7 @@ class PredictedPerformanceOptimizer:
 
     def _loss(
         self,
-        samples: list[PredictedPerformanceSample] | PredictedPerformanceSampleBatch,
+        samples: PredictionSamples,
     ) -> float:
         if isinstance(samples, PredictedPerformanceSampleBatch):
             return self._batch_loss(samples)
@@ -346,7 +377,7 @@ class PredictedPerformanceOptimizer:
     def _gradients(
         self,
         *,
-        samples: list[PredictedPerformanceSample] | PredictedPerformanceSampleBatch,
+        samples: PredictionSamples,
         coefficients: dict[str, float],
         predictor: PerformancePredictor,
     ) -> tuple[dict[str, float], float]:
@@ -399,12 +430,10 @@ class PredictedPerformanceOptimizer:
             dtype=np.float64,
         )
         scores = predictor.intercept + samples.features @ coefficient_values
-        derivatives = np.asarray(
-            [
-                predictor.target_model.derivative(float(score), float(prediction))
-                for score, prediction in zip(scores, samples.predictions, strict=True)
-            ],
-            dtype=np.float64,
+        derivatives = self._batch_prediction_derivatives(
+            predictor=predictor,
+            scores=scores,
+            predictions=samples.predictions,
         )
         sample_gradients = self._batch_sample_gradient(
             predictions=samples.predictions,
@@ -420,6 +449,33 @@ class PredictedPerformanceOptimizer:
             gradient = float(gradient) + 2.0 * self.l2_penalty * coefficients.get(feature, 0.0)
             gradients[feature] = float(np.clip(gradient, -1e6, 1e6))
         return gradients, intercept_gradient
+
+    @staticmethod
+    def _batch_prediction_derivatives(
+        *,
+        predictor: PerformancePredictor,
+        scores: np.ndarray,
+        predictions: np.ndarray,
+    ) -> np.ndarray:
+        target_model = getattr(predictor.target_model, "selected_model", predictor.target_model)
+        target_model_name = target_model.name
+        if target_model_name == "linear":
+            return np.ones(scores.shape, dtype=np.float64)
+        if target_model_name == "logistic":
+            return predictions * (1.0 - predictions)
+        if target_model_name == "log":
+            return predictions
+        if target_model_name == "log1p":
+            return np.exp(scores)
+        if target_model_name == "zero_inflated_log1p":
+            return float(target_model.nonzero_probability) * np.exp(scores)
+        return np.asarray(
+            [
+                target_model.derivative(float(score), float(prediction))
+                for score, prediction in zip(scores, predictions, strict=True)
+            ],
+            dtype=np.float64,
+        )
 
     def _batch_sample_gradient(
         self,
