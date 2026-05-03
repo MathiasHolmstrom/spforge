@@ -1,5 +1,7 @@
+import copy
 import pickle
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -13,6 +15,7 @@ from spforge.ratings import (
     RatingUnknownFeatures,
     TeamRatingGenerator,
 )
+from spforge.ratings._compiled_performance_predictor import CompiledPerformancePredictor
 from spforge.ratings.player_performance_predictor import (
     LinearRatingDifferencePerformancePredictor,
     PlayerRatingNonOpponentPerformancePredictor,
@@ -20,6 +23,27 @@ from spforge.ratings.player_performance_predictor import (
     RatingPlayerDifferencePerformancePredictor,
     create_performance_predictor,
 )
+
+
+class _MappingPathPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
+    def _calculate_ratings(self, match_df: pl.DataFrame) -> pl.DataFrame:
+        return PlayerRatingGenerator._calculate_ratings(self, match_df)
+
+    def _predict_performance_for_view(
+        self,
+        player,
+        player_rating_value: float,
+        opponent_team,
+        team,
+        record_sample: bool = False,
+    ) -> float:
+        features = self._build_performance_features(
+            player=player,
+            player_rating_value=player_rating_value,
+            opponent_team=opponent_team,
+            team=team,
+        )
+        return float(self._performance_predictor.predict(features))
 
 
 def test_performance_predictor__uses_sigmoid_by_default():
@@ -65,6 +89,42 @@ def test_performance_predictor__uses_injected_feature_coefficients():
     prediction = predictor.predict({"rating_difference": 0.0, "is_playoffs": 1.0})
 
     assert prediction == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize("target_model", ["linear", "logistic", "log", "log1p"])
+def test_compiled_performance_predictor__matches_mapping_predictor(target_model):
+    predictor = PerformancePredictor(
+        coefficients={
+            "player_rating": 0.2,
+            "log_player_rating": 0.1,
+            "team_rating_diff": -0.05,
+            "is_home": 0.3,
+        },
+        intercept=0.4,
+        min_prediction=0.01,
+        max_prediction=100.0,
+        target_model=target_model,
+        requires_centered_target_mean=False,
+    )
+    compiled = CompiledPerformancePredictor.from_predictor(predictor, ["is_home"])
+    player_rating = 1.2
+    team_rating = 1.4
+    opponent_rating = 1.1
+    features = {
+        "player_rating": player_rating,
+        "log_player_rating": np.log(player_rating),
+        "team_rating_diff": team_rating - opponent_rating,
+        "is_home": 1.0,
+    }
+
+    prediction = compiled.predict(
+        player_rating_value=player_rating,
+        team_rating_value=team_rating,
+        opponent_rating_value=opponent_rating,
+        extra_values=np.asarray([1.0], dtype=np.float64),
+    )
+
+    assert prediction == pytest.approx(predictor.predict(features))
 
 
 def test_performance_predictor__unpickles_state_without_target_model_fields():
@@ -721,6 +781,46 @@ def test_performance_rating_generator__prediction_samples_are_offense_only():
     )
 
 
+def test_performance_rating_generator__uses_compiled_prediction_without_sample_collection(
+    monkeypatch,
+):
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P1", "P2"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-05-01", "2024-05-01", "2024-05-02", "2024-05-02"],
+            "perf": [0.1, 0.2, 0.3, 0.4],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+            "is_home": [1, 0, 1, 0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_coefficients={"log_player_rating": 1.0, "is_home": 0.0},
+        sigmoid=False,
+        requires_centered_target_mean=False,
+        rating_mean_adjustment_enabled=False,
+    )
+
+    def fail_build_features(*_args, **_kwargs):
+        raise AssertionError("mapping feature path should not run without sample collection")
+
+    monkeypatch.setattr(gen, "_build_performance_features", fail_build_features)
+
+    out = gen.fit_transform(df)
+
+    assert out.height == df.height
+
+
 def test_predicted_performance_optimizer__uses_target_model_derivative():
     cn = ColumnNames(
         player_id="pid",
@@ -1008,3 +1108,111 @@ def test_predicted_performance_optimizer__binomial_loss_learns_relative_context_
 
     assert result.coefficients["is_home"] > 0.0
     assert result.loss_history[-1] < result.loss_history[0]
+
+
+@pytest.mark.parametrize("use_off_def_split", [False, True])
+def test_performance_rating_generator__compiled_match_kernel_matches_mapping_path(
+    use_off_def_split,
+):
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        update_match_id="update_mid",
+        participation_weight="pw",
+        defense_participation_weight="dpw",
+        team_players_playing_time="team_time",
+        opponent_players_playing_time="opp_time",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P3", "P4"] * 3,
+            "tid": ["T1", "T1", "T2", "T2"] * 3,
+            "mid": ["M1"] * 4 + ["M2"] * 4 + ["M3"] * 4,
+            "update_mid": ["U1"] * 8 + ["U2"] * 4,
+            "dt": ["2024-05-01"] * 4 + ["2024-05-02"] * 4 + ["2024-05-03"] * 4,
+            "perf": [0.55, 0.35, 0.62, 0.48, 0.60, 0.30, 0.50, 0.40, 0.44, 0.52, 0.58, 0.34],
+            "def_perf": [
+                0.51,
+                0.46,
+                0.54,
+                0.49,
+                0.48,
+                0.42,
+                0.57,
+                0.45,
+                0.50,
+                0.55,
+                0.52,
+                0.40,
+            ],
+            "pw": [1.0, 0.65, 1.0, 0.75, 1.0, 0.7, 1.0, 0.8, 1.0, 0.6, 1.0, 0.7],
+            "dpw": [0.9, 0.5, 0.85, 0.6, 0.95, 0.55, 0.9, 0.65, 0.8, 0.45, 0.88, 0.7],
+            "home": [1.0, 1.0, 0.0, 0.0] * 3,
+            "team_time": [
+                {"P1": 1.0, "P2": 0.65},
+                {"P1": 1.0, "P2": 0.65},
+                {"P3": 1.0, "P4": 0.75},
+                {"P3": 1.0, "P4": 0.75},
+                {"P1": 1.0, "P2": 0.70},
+                {"P1": 1.0, "P2": 0.70},
+                {"P3": 1.0, "P4": 0.80},
+                {"P3": 1.0, "P4": 0.80},
+                {"P1": 1.0, "P2": 0.60},
+                {"P1": 1.0, "P2": 0.60},
+                {"P3": 1.0, "P4": 0.70},
+                {"P3": 1.0, "P4": 0.70},
+            ],
+            "opp_time": [
+                {"P3": 1.0, "P4": 0.75},
+                {"P3": 1.0, "P4": 0.75},
+                {"P1": 1.0, "P2": 0.65},
+                {"P1": 1.0, "P2": 0.65},
+                {"P3": 1.0, "P4": 0.80},
+                {"P3": 1.0, "P4": 0.80},
+                {"P1": 1.0, "P2": 0.70},
+                {"P1": 1.0, "P2": 0.70},
+                {"P3": 1.0, "P4": 0.70},
+                {"P3": 1.0, "P4": 0.70},
+                {"P1": 1.0, "P2": 0.60},
+                {"P1": 1.0, "P2": 0.60},
+            ],
+        }
+    )
+    generator_kwargs = dict(
+        performance_column="perf",
+        defense_performance_column="def_perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={
+                "player_rating": 0.35,
+                "team_rating_diff": 0.2,
+                "rating_mean_over_reference": -0.15,
+                "home": 0.04,
+            },
+            intercept=0.3,
+            target_model="logistic",
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=use_off_def_split,
+        start_harcoded_start_rating=0.5,
+        rating_change_multiplier_offense=0.2,
+        rating_change_multiplier_defense=0.15,
+        confidence_weight=0.35,
+        rating_mean_adjustment_enabled=False,
+    )
+    compiled = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+    mapping = _MappingPathPlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+
+    compiled_out = compiled.fit_transform(df).sort(["mid", "tid", "pid"])
+    mapping_out = mapping.fit_transform(df).sort(["mid", "tid", "pid"])
+
+    assert compiled_out.select(mapping_out.columns).rows() == pytest.approx(mapping_out.rows())
+    for player_id in ["P1", "P2", "P3", "P4"]:
+        assert compiled._player_off_ratings[player_id].rating_value == pytest.approx(
+            mapping._player_off_ratings[player_id].rating_value
+        )
+        assert compiled._player_def_ratings[player_id].rating_value == pytest.approx(
+            mapping._player_def_ratings[player_id].rating_value
+        )
