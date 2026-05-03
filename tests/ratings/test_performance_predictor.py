@@ -35,7 +35,7 @@ class _MappingPathPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenera
         player_rating_value: float,
         opponent_team,
         team,
-        record_sample: bool = False,
+        **_kwargs,
     ) -> float:
         features = self._build_performance_features(
             player=player,
@@ -810,7 +810,7 @@ def test_predicted_performance_optimizer__prepared_numba_path_matches_batch_fall
     }
     fast = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
     fallback = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
-    fallback._prepare_prediction_sample_batch_input = lambda df, column_names=None: None
+    fallback._prepare_prediction_sample_batch_input = lambda df, _column_names=None: None
 
     fast_result = PredictedPerformanceOptimizer(
         fast,
@@ -830,6 +830,153 @@ def test_predicted_performance_optimizer__prepared_numba_path_matches_batch_fall
     assert fast_result.loss_history == pytest.approx(fallback_result.loss_history)
     assert fast_result.intercept == pytest.approx(fallback_result.intercept)
     assert fast_result.coefficients == pytest.approx(fallback_result.coefficients)
+
+
+def _build_three_coefficient_optimizer():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P3", "P4", "P1", "P2", "P3", "P4"],
+            "tid": ["T1", "T1", "T2", "T2", "T1", "T1", "T2", "T2"],
+            "mid": ["M1", "M1", "M1", "M1", "M2", "M2", "M2", "M2"],
+            "dt": ["2024-05-01"] * 4 + ["2024-05-02"] * 4,
+            "perf": [0.3, 0.4, 0.7, 0.8, 0.35, 0.45, 0.65, 0.75],
+            "pw": [1.0, 0.8, 1.0, 0.9, 1.0, 0.8, 1.0, 0.9],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={
+                "player_rating": 0.001,
+                "team_rating": 0.001,
+                "opponent_team_rating": -0.001,
+            },
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+        ),
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+    return gen, df
+
+
+def test_predicted_performance_optimizer__fit_features_freezes_excluded_coefficients():
+    gen, df = _build_three_coefficient_optimizer()
+    initial_team = gen._performance_predictor.coefficients["team_rating"]
+    initial_opponent = gen._performance_predictor.coefficients["opponent_team_rating"]
+    initial_player = gen._performance_predictor.coefficients["player_rating"]
+
+    optimizer = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        learning_rate=0.05,
+        max_iterations=5,
+        tolerance=0.0,
+        backtracking_steps=1,
+        fit_features=["player_rating"],
+    )
+    result = optimizer.optimize(df)
+
+    assert result.coefficients["team_rating"] == initial_team
+    assert result.coefficients["opponent_team_rating"] == initial_opponent
+    assert result.coefficients["player_rating"] != initial_player
+    assert result.loss_history[-1] < result.loss_history[0]
+
+
+def test_predicted_performance_optimizer__fit_intercept_false_keeps_intercept():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2"],
+            "tid": ["T1", "T2"],
+            "mid": ["M1", "M1"],
+            "dt": ["2024-05-01", "2024-05-01"],
+            "perf": [2.0, 2.0],
+            "pw": [1.0, 1.0],
+        }
+    )
+    initial_intercept = 0.25
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"rating_difference": 0.0},
+            intercept=initial_intercept,
+            sigmoid=False,
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+    optimizer = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        learning_rate=0.1,
+        max_iterations=3,
+        fit_intercept=False,
+    )
+
+    result = optimizer.optimize(df)
+
+    assert result.intercept == initial_intercept
+    assert result.loss_history[-1] <= result.loss_history[0]
+
+
+def test_predicted_performance_optimizer__fit_features_respected_in_prepared_path():
+    gen, df = _build_three_coefficient_optimizer()
+    initial_team = gen._performance_predictor.coefficients["team_rating"]
+    initial_opponent = gen._performance_predictor.coefficients["opponent_team_rating"]
+    initial_player = gen._performance_predictor.coefficients["player_rating"]
+
+    assert gen._prepare_prediction_sample_batch_input(df) is not None
+
+    optimizer = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        learning_rate=0.01,
+        max_iterations=4,
+        tolerance=0.0,
+        backtracking_steps=1,
+        fit_features=["player_rating"],
+        fit_intercept=False,
+    )
+    result = optimizer.optimize(df)
+
+    assert result.coefficients["team_rating"] == initial_team
+    assert result.coefficients["opponent_team_rating"] == initial_opponent
+    assert result.coefficients["player_rating"] != initial_player
+    assert result.intercept == 0.0
+    assert result.loss_history[-1] <= result.loss_history[0]
+
+
+def test_predicted_performance_optimizer__rejects_unknown_fit_feature():
+    gen, df = _build_three_coefficient_optimizer()
+    optimizer = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        max_iterations=1,
+        fit_features=["does_not_exist"],
+    )
+    with pytest.raises(ValueError, match="fit_features"):
+        optimizer.optimize(df)
+
+
+def test_predicted_performance_optimizer__rejects_empty_fit_features():
+    gen, _ = _build_three_coefficient_optimizer()
+    with pytest.raises(ValueError, match="fit_features must be non-empty"):
+        PredictedPerformanceOptimizer(rating_generator=gen, fit_features=[])
 
 
 def test_performance_rating_generator__prediction_samples_are_offense_only():

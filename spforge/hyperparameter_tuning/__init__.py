@@ -10,6 +10,10 @@ from spforge.hyperparameter_tuning._default_search_spaces import (
     get_default_team_rating_search_space,
     get_full_player_rating_search_space,
 )
+from spforge.hyperparameter_tuning._performance_rating_tuner import (
+    PerformanceRatingTuner,
+    PerformanceRatingTunerResult,
+)
 from spforge.hyperparameter_tuning._tuner import (
     EstimatorHyperparameterTuner,
     OptunaResult,
@@ -19,6 +23,8 @@ from spforge.hyperparameter_tuning._tuner import (
 
 __all__ = [
     "RatingHyperparameterTuner",
+    "PerformanceRatingTuner",
+    "PerformanceRatingTunerResult",
     "EstimatorHyperparameterTuner",
     "ParamSpec",
     "OptunaResult",
