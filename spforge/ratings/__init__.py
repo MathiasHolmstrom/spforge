@@ -22,6 +22,7 @@ from .player_performance_predictor import (
     LinearTargetModel as LinearTargetModel,
     Log1pTargetModel as Log1pTargetModel,
     LogisticTargetModel as LogisticTargetModel,
+    LogTargetModel as LogTargetModel,
     PerformancePredictor as PerformancePredictor,
     PerformanceTargetDiagnostics as PerformanceTargetDiagnostics,
     PerformanceTargetModel as PerformanceTargetModel,

@@ -42,6 +42,19 @@ def test_performance_predictor__can_return_unbounded_linear_prediction():
     assert prediction == pytest.approx(2.0)
 
 
+def test_performance_predictor__can_predict_log_rate_from_log_rating():
+    predictor = PerformancePredictor(
+        coefficients={"log_player_rating": 1.0, "is_home": 0.05},
+        intercept=0.0,
+        target_model="log",
+        requires_centered_target_mean=False,
+    )
+
+    prediction = predictor.predict({"log_player_rating": -4.6, "is_home": 1.0})
+
+    assert prediction == pytest.approx(0.010567, rel=1e-4)
+
+
 def test_performance_predictor__uses_injected_feature_coefficients():
     predictor = PerformancePredictor(
         coefficients={"rating_difference": 0.0, "is_playoffs": -0.1},
@@ -919,3 +932,68 @@ def test_predicted_performance_optimizer__refines_prefit_context_coefficient():
 
     assert result.coefficients["home"] == pytest.approx(1.0, abs=0.2)
     assert result.rating_generator._performance_predictor.fit_features == []
+
+
+def test_predicted_performance_optimizer__binomial_loss_learns_relative_context_effect():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="exposure",
+    )
+    rows = []
+    for game_index in range(30):
+        match_id = f"M{game_index}"
+        date = f"2024-05-{game_index + 1:02d}"
+        for player_id, team_id, is_home, block_rate in [
+            ("P1", "T1", 1, 0.02),
+            ("P2", "T1", 1, 0.02),
+            ("P3", "T2", 0, 0.01),
+            ("P4", "T2", 0, 0.01),
+        ]:
+            rows.append(
+                {
+                    "pid": player_id,
+                    "tid": team_id,
+                    "mid": match_id,
+                    "dt": date,
+                    "perf": block_rate,
+                    "exposure": 100.0,
+                    "is_home": is_home,
+                }
+            )
+    df = pl.DataFrame(rows)
+    predictor = PerformancePredictor(
+        coefficients={"log_player_rating": 1.0, "is_home": 0.0},
+        target_model="log",
+        fit_intercept=False,
+        requires_centered_target_mean=False,
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=predictor,
+        use_off_def_split=False,
+        rating_change_multiplier_offense=0.0,
+        rating_change_multiplier_defense=0.0,
+        confidence_weight=0.0,
+        scale_participation_weights=False,
+        auto_scale_participation_weights=False,
+        rating_mean_adjustment_enabled=False,
+    )
+    optimizer = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        learning_rate=20.0,
+        max_iterations=20,
+        tolerance=0.0,
+        patience=0,
+        max_gradient_norm=1.0,
+        backtracking_steps=5,
+        loss="binomial",
+    )
+
+    result = optimizer.optimize(df)
+
+    assert result.coefficients["is_home"] > 0.0
+    assert result.loss_history[-1] < result.loss_history[0]

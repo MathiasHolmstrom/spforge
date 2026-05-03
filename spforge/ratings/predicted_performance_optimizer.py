@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from narwhals.typing import IntoFrameT
@@ -12,6 +12,9 @@ from spforge.ratings.player_performance_predictor import (
     PerformancePredictor,
     PredictedPerformanceSample,
 )
+
+OptimizerLoss = Literal["weighted_mse", "binomial"]
+_PROBABILITY_EPSILON = 1e-12
 
 
 @dataclass
@@ -40,6 +43,7 @@ class PredictedPerformanceOptimizer:
         max_gradient_norm: float = 1.0,
         backtracking_steps: int = 3,
         backtracking_factor: float = 0.5,
+        loss: OptimizerLoss = "weighted_mse",
     ):
         self.rating_generator = rating_generator
         self.learning_rate = learning_rate
@@ -51,6 +55,7 @@ class PredictedPerformanceOptimizer:
         self.max_gradient_norm = max_gradient_norm
         self.backtracking_steps = backtracking_steps
         self.backtracking_factor = backtracking_factor
+        self.loss = loss
         if self.learning_rate <= 0:
             raise ValueError("learning_rate must be positive")
         if self.l2_penalty < 0:
@@ -69,6 +74,8 @@ class PredictedPerformanceOptimizer:
             raise ValueError("backtracking_steps must be non-negative")
         if not 0 < self.backtracking_factor < 1:
             raise ValueError("backtracking_factor must be between 0 and 1")
+        if self.loss not in {"weighted_mse", "binomial"}:
+            raise ValueError("loss must be 'weighted_mse' or 'binomial'")
 
     def optimize(self, df: IntoFrameT) -> PredictedPerformanceOptimizationResult:
         working_generator = copy.deepcopy(self.rating_generator)
@@ -209,8 +216,13 @@ class PredictedPerformanceOptimizer:
         rating_generator.performance_predictor = predictor
         return predictor
 
+    def _loss(self, samples: list[PredictedPerformanceSample]) -> float:
+        if self.loss == "binomial":
+            return self._binomial_loss(samples)
+        return self._weighted_mse_loss(samples)
+
     @staticmethod
-    def _loss(samples: list[PredictedPerformanceSample]) -> float:
+    def _weighted_mse_loss(samples: list[PredictedPerformanceSample]) -> float:
         weighted_error_sum = 0.0
         weight_sum = 0.0
         for sample in samples:
@@ -219,6 +231,25 @@ class PredictedPerformanceOptimizer:
             weighted_error_sum += weight * error * error
             weight_sum += weight
         return weighted_error_sum / weight_sum if weight_sum else math.inf
+
+    @staticmethod
+    def _binomial_loss(samples: list[PredictedPerformanceSample]) -> float:
+        log_likelihood_sum = 0.0
+        exposure_sum = 0.0
+        for sample in samples:
+            exposure = float(sample.weight)
+            target = float(sample.target)
+            if target < 0.0 or target > 1.0:
+                raise ValueError("binomial loss requires target rates between 0 and 1")
+            prediction = float(
+                np.clip(sample.prediction, _PROBABILITY_EPSILON, 1.0 - _PROBABILITY_EPSILON)
+            )
+            successes = exposure * target
+            failures = exposure * (1.0 - target)
+            log_likelihood_sum += successes * math.log(prediction)
+            log_likelihood_sum += failures * math.log(1.0 - prediction)
+            exposure_sum += exposure
+        return -log_likelihood_sum / exposure_sum if exposure_sum else math.inf
 
     def _gradients(
         self,
@@ -233,17 +264,20 @@ class PredictedPerformanceOptimizer:
 
         for sample in samples:
             prediction = float(sample.prediction)
-            error = prediction - float(sample.target)
+            target = float(sample.target)
             derivative = predictor._prediction_derivative(sample.features)
             weight = float(sample.weight)
             weight_sum += weight
-            intercept_gradient += 2.0 * weight * error * derivative
+            sample_gradient = self._sample_gradient(
+                prediction=prediction,
+                target=target,
+                derivative=derivative,
+            )
+            intercept_gradient += weight * sample_gradient
             for feature, value in sample.features.items():
                 if feature not in coefficients:
                     continue
-                gradients[feature] = (
-                    gradients.get(feature, 0.0) + 2.0 * weight * error * derivative * value
-                )
+                gradients[feature] = gradients.get(feature, 0.0) + weight * sample_gradient * value
 
         denom = weight_sum if weight_sum else 1.0
         intercept_gradient = float(np.clip(intercept_gradient / denom, -1e6, 1e6))
@@ -253,6 +287,14 @@ class PredictedPerformanceOptimizer:
             gradients[feature] = float(np.clip(gradient, -1e6, 1e6))
 
         return gradients, intercept_gradient
+
+    def _sample_gradient(self, *, prediction: float, target: float, derivative: float) -> float:
+        if self.loss == "weighted_mse":
+            return 2.0 * (prediction - target) * derivative
+        if target < 0.0 or target > 1.0:
+            raise ValueError("binomial loss requires target rates between 0 and 1")
+        probability = float(np.clip(prediction, _PROBABILITY_EPSILON, 1.0 - _PROBABILITY_EPSILON))
+        return (probability - target) * derivative / (probability * (1.0 - probability))
 
     def _clip_gradients(
         self,
