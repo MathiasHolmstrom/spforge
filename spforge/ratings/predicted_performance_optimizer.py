@@ -35,7 +35,7 @@ class PredictionSampleCollector(Protocol):
 
     def enable_prediction_sample_collection(
         self,
-        enabled: bool = True,
+        _enabled: bool = True,
         sample_target: str = "offense",
     ) -> None: ...
 
@@ -47,7 +47,7 @@ class PredictionSampleCollector(Protocol):
 class PredictionSampleBatchCollector(PredictionSampleCollector, Protocol):
     def enable_prediction_sample_batch_collection(
         self,
-        enabled: bool = True,
+        _enabled: bool = True,
         sample_target: str = "offense",
     ) -> None: ...
 
@@ -61,19 +61,19 @@ class PreparedPredictionSampleBatchCollector(PredictionSampleBatchCollector, Pro
 
     def _collect_prediction_sample_batch_with_fixed_performance_predictor(
         self,
-        prepared_input: Any,
+        _prepared_input: Any,
     ) -> PredictedPerformanceSampleBatch: ...
 
     def _evaluate_weighted_mse_gradient_with_fixed_performance_predictor(
         self,
-        prepared_input: Any,
+        _prepared_input: Any,
         coefficient_values: np.ndarray,
         intercept: float,
     ) -> Any: ...
 
     def _evaluate_weighted_mse_loss_with_fixed_performance_predictor(
         self,
-        prepared_input: Any,
+        _prepared_input: Any,
         coefficient_values: np.ndarray,
         intercept: float,
     ) -> float: ...
@@ -106,11 +106,15 @@ class PredictedPerformanceOptimizer:
         backtracking_steps: int | None = None,
         backtracking_factor: float = 0.5,
         loss: OptimizerLoss = "weighted_mse",
+        fit_features: list[str] | None = None,
+        fit_intercept: bool = True,
     ):
         if loss not in {"weighted_mse", "binomial"}:
             raise ValueError("loss must be 'weighted_mse' or 'binomial'")
         self.rating_generator = rating_generator
         self.loss = loss
+        self.fit_features = list(fit_features) if fit_features is not None else None
+        self.fit_intercept = bool(fit_intercept)
         self.learning_rate = (
             float(learning_rate) if learning_rate is not None else self._default_learning_rate(loss)
         )
@@ -166,6 +170,12 @@ class PredictedPerformanceOptimizer:
         else:
             coefficients = dict(predictor.coefficients)
             intercept = float(predictor.intercept)
+        if self.fit_features is not None:
+            missing = [f for f in self.fit_features if f not in coefficients]
+            if missing:
+                raise ValueError(
+                    f"fit_features must reference predictor coefficients; missing: {missing}"
+                )
         prepared_sample_input = None
         if self.loss == "weighted_mse" and isinstance(
             working_generator,
@@ -284,6 +294,18 @@ class PredictedPerformanceOptimizer:
             [coefficients[feature] for feature in feature_names],
             dtype=np.float64,
         )
+        frozen_indices = (
+            np.asarray(
+                [
+                    index
+                    for index, feature in enumerate(feature_names)
+                    if feature not in self.fit_features
+                ],
+                dtype=np.int64,
+            )
+            if self.fit_features is not None
+            else np.empty(0, dtype=np.int64)
+        )
         loss_history: list[float] = []
         best_loss = math.inf
         best_coefficients = coefficient_values.copy()
@@ -314,6 +336,11 @@ class PredictedPerformanceOptimizer:
             previous_loss = loss
             if self.patience and no_improvement_count >= self.patience:
                 break
+
+            if frozen_indices.size:
+                coefficient_gradients[frozen_indices] = 0.0
+            if not self.fit_intercept:
+                intercept_gradient = 0.0
 
             coefficient_gradients, intercept_gradient = self._clip_gradient_arrays(
                 coefficient_gradients,
@@ -752,8 +779,15 @@ class PredictedPerformanceOptimizer:
     ) -> tuple[dict[str, float], float]:
         updated = dict(coefficients)
         for feature, gradient in coefficient_gradients.items():
+            if self.fit_features is not None and feature not in self.fit_features:
+                continue
             updated[feature] = updated.get(feature, 0.0) - learning_rate * gradient
-        return updated, float(intercept - learning_rate * intercept_gradient)
+        new_intercept = (
+            float(intercept - learning_rate * intercept_gradient)
+            if self.fit_intercept
+            else float(intercept)
+        )
+        return updated, new_intercept
 
     @staticmethod
     def _copy_predictor_state(predictor: PerformancePredictor) -> dict[str, Any]:
