@@ -1,0 +1,7 @@
+{
+  "writablePaths": [
+    ".venv",
+    "/tmp/pre-commit-cache"
+  ],
+  "enableNetworkAccess": true
+}
