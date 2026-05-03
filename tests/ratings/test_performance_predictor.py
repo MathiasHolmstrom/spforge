@@ -770,6 +770,23 @@ def test_predicted_performance_optimizer__rejects_non_offense_sample_target():
         PredictedPerformanceOptimizer(gen, sample_target="defense")
 
 
+def test_predicted_performance_optimizer__uses_loss_specific_defaults():
+    cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
+    gen = PlayerPerformanceRatingGenerator(performance_column="perf", column_names=cn)
+
+    weighted_mse = PredictedPerformanceOptimizer(gen)
+    binomial = PredictedPerformanceOptimizer(gen, loss="binomial")
+
+    assert weighted_mse.learning_rate == pytest.approx(0.01)
+    assert weighted_mse.max_iterations == 25
+    assert weighted_mse.tolerance == pytest.approx(1e-6)
+    assert weighted_mse.backtracking_steps == 3
+    assert binomial.learning_rate == pytest.approx(50.0)
+    assert binomial.max_iterations == 50
+    assert binomial.tolerance == pytest.approx(1e-10)
+    assert binomial.backtracking_steps == 8
+
+
 def test_predicted_performance_optimizer__keeps_best_loss_with_aggressive_step():
     cn = ColumnNames(
         player_id="pid",
@@ -984,12 +1001,6 @@ def test_predicted_performance_optimizer__binomial_loss_learns_relative_context_
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
-        learning_rate=20.0,
-        max_iterations=20,
-        tolerance=0.0,
-        patience=0,
-        max_gradient_norm=1.0,
-        backtracking_steps=5,
         loss="binomial",
     )
 
