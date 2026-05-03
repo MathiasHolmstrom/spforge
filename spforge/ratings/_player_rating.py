@@ -110,6 +110,18 @@ class EncodedWeightedMSEEvaluation:
     intercept_gradient: float
 
 
+@dataclass(slots=True)
+class EncodedRatingState:
+    off_ratings: np.ndarray
+    def_ratings: np.ndarray
+    off_confidence: np.ndarray
+    def_confidence: np.ndarray
+    off_games: np.ndarray
+    def_games: np.ndarray
+    off_last_day: np.ndarray
+    def_last_day: np.ndarray
+
+
 def _safe_log_rating(value: float) -> float:
     return math.log(max(float(value), 1e-12))
 
@@ -2276,6 +2288,20 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     def prediction_sample_batch(self) -> PredictedPerformanceSampleBatch | None:
         return self._prediction_sample_batch
 
+    def _new_encoded_rating_state(self, n_players: int) -> EncodedRatingState:
+        state_size = max(16, n_players)
+        start_rating = float(self.start_rating_generator.default_start_rating)
+        return EncodedRatingState(
+            off_ratings=np.full(state_size, start_rating, dtype=np.float64),
+            def_ratings=np.full(state_size, start_rating, dtype=np.float64),
+            off_confidence=np.zeros(state_size, dtype=np.float64),
+            def_confidence=np.zeros(state_size, dtype=np.float64),
+            off_games=np.zeros(state_size, dtype=np.float64),
+            def_games=np.zeros(state_size, dtype=np.float64),
+            off_last_day=np.full(state_size, -1, dtype=np.int64),
+            def_last_day=np.full(state_size, -1, dtype=np.int64),
+        )
+
     @to_polars
     @nw.narwhalify
     def _prepare_prediction_sample_batch_input(
@@ -2308,16 +2334,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         if self._prediction_sample_target != "offense":
             raise ValueError("Only offense prediction sample collection is supported")
         self._ensure_compiled_performance_predictor()
-        n_players = prepared_input.n_players
-        start_rating = float(self.start_rating_generator.default_start_rating)
-        off_ratings = np.full(max(16, n_players), start_rating, dtype=np.float64)
-        def_ratings = np.full(max(16, n_players), start_rating, dtype=np.float64)
-        off_confidence = np.zeros(max(16, n_players), dtype=np.float64)
-        def_confidence = np.zeros(max(16, n_players), dtype=np.float64)
-        off_games = np.zeros(max(16, n_players), dtype=np.float64)
-        def_games = np.zeros(max(16, n_players), dtype=np.float64)
-        off_last_day = np.full(max(16, n_players), -1, dtype=np.int64)
-        def_last_day = np.full(max(16, n_players), -1, dtype=np.int64)
+        state = self._new_encoded_rating_state(prepared_input.n_players)
         kernel_result = run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             side_starts=prepared_input.spans.side_starts,
@@ -2334,14 +2351,14 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             defense_performance=prepared_input.defense_performance,
             defense_performance_valid=prepared_input.defense_performance_valid,
             extra_values=prepared_input.extra_values,
-            off_ratings=off_ratings,
-            def_ratings=def_ratings,
-            off_confidence=off_confidence,
-            def_confidence=def_confidence,
-            off_games=off_games,
-            def_games=def_games,
-            off_last_day=off_last_day,
-            def_last_day=def_last_day,
+            off_ratings=state.off_ratings,
+            def_ratings=state.def_ratings,
+            off_confidence=state.off_confidence,
+            def_confidence=state.def_confidence,
+            off_games=state.off_games,
+            def_games=state.def_games,
+            off_last_day=state.off_last_day,
+            def_last_day=state.def_last_day,
             use_off_def_split=self.use_off_def_split,
             use_projected_participation_weight=bool(
                 self.column_names.projected_participation_weight
@@ -2383,16 +2400,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         intercept: float,
     ) -> EncodedWeightedMSEEvaluation:
         self._ensure_compiled_performance_predictor()
-        n_players = prepared_input.n_players
-        start_rating = float(self.start_rating_generator.default_start_rating)
-        off_ratings = np.full(max(16, n_players), start_rating, dtype=np.float64)
-        def_ratings = np.full(max(16, n_players), start_rating, dtype=np.float64)
-        off_confidence = np.zeros(max(16, n_players), dtype=np.float64)
-        def_confidence = np.zeros(max(16, n_players), dtype=np.float64)
-        off_games = np.zeros(max(16, n_players), dtype=np.float64)
-        def_games = np.zeros(max(16, n_players), dtype=np.float64)
-        off_last_day = np.full(max(16, n_players), -1, dtype=np.int64)
-        def_last_day = np.full(max(16, n_players), -1, dtype=np.int64)
+        state = self._new_encoded_rating_state(prepared_input.n_players)
         loss, gradients, intercept_gradient = run_weighted_mse_gradient_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             coefficient_values=coefficient_values,
@@ -2411,14 +2419,14 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             defense_performance=prepared_input.defense_performance,
             defense_performance_valid=prepared_input.defense_performance_valid,
             extra_values=prepared_input.extra_values,
-            off_ratings=off_ratings,
-            def_ratings=def_ratings,
-            off_confidence=off_confidence,
-            def_confidence=def_confidence,
-            off_games=off_games,
-            def_games=def_games,
-            off_last_day=off_last_day,
-            def_last_day=def_last_day,
+            off_ratings=state.off_ratings,
+            def_ratings=state.def_ratings,
+            off_confidence=state.off_confidence,
+            def_confidence=state.def_confidence,
+            off_games=state.off_games,
+            def_games=state.def_games,
+            off_last_day=state.off_last_day,
+            def_last_day=state.def_last_day,
             use_off_def_split=self.use_off_def_split,
             use_projected_participation_weight=bool(
                 self.column_names.projected_participation_weight
@@ -2445,16 +2453,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         intercept: float,
     ) -> float:
         self._ensure_compiled_performance_predictor()
-        n_players = prepared_input.n_players
-        start_rating = float(self.start_rating_generator.default_start_rating)
-        off_ratings = np.full(max(16, n_players), start_rating, dtype=np.float64)
-        def_ratings = np.full(max(16, n_players), start_rating, dtype=np.float64)
-        off_confidence = np.zeros(max(16, n_players), dtype=np.float64)
-        def_confidence = np.zeros(max(16, n_players), dtype=np.float64)
-        off_games = np.zeros(max(16, n_players), dtype=np.float64)
-        def_games = np.zeros(max(16, n_players), dtype=np.float64)
-        off_last_day = np.full(max(16, n_players), -1, dtype=np.int64)
-        def_last_day = np.full(max(16, n_players), -1, dtype=np.int64)
+        state = self._new_encoded_rating_state(prepared_input.n_players)
         return run_weighted_mse_loss_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             coefficient_values=coefficient_values,
@@ -2473,14 +2472,14 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             defense_performance=prepared_input.defense_performance,
             defense_performance_valid=prepared_input.defense_performance_valid,
             extra_values=prepared_input.extra_values,
-            off_ratings=off_ratings,
-            def_ratings=def_ratings,
-            off_confidence=off_confidence,
-            def_confidence=def_confidence,
-            off_games=off_games,
-            def_games=def_games,
-            off_last_day=off_last_day,
-            def_last_day=def_last_day,
+            off_ratings=state.off_ratings,
+            def_ratings=state.def_ratings,
+            off_confidence=state.off_confidence,
+            def_confidence=state.def_confidence,
+            off_games=state.off_games,
+            def_games=state.def_games,
+            off_last_day=state.off_last_day,
+            def_last_day=state.def_last_day,
             use_off_def_split=self.use_off_def_split,
             use_projected_participation_weight=bool(
                 self.column_names.projected_participation_weight
