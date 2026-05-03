@@ -27,6 +27,15 @@ class PredictedPerformanceSample:
 
 
 @dataclass(slots=True)
+class PredictedPerformanceSampleBatch:
+    feature_names: tuple[str, ...]
+    features: np.ndarray
+    predictions: np.ndarray
+    targets: np.ndarray
+    weights: np.ndarray
+
+
+@dataclass(slots=True)
 class PerformanceTargetDiagnostics:
     mean: float
     std: float
@@ -670,9 +679,11 @@ for _alias_name, _alias_class in _legacy_aliases.items():
 
 
 def create_performance_predictor(
-    performance_predictor: PerformancePredictor
-    | Literal["difference", "mean", "ignore_opponent", "linear_difference"]
-    | None = None,
+    performance_predictor: (
+        PerformancePredictor
+        | Literal["difference", "mean", "ignore_opponent", "linear_difference"]
+        | None
+    ) = None,
     *,
     performance_coefficients: Mapping[str, float] | None = None,
     rating_diff_coef: float = DEFAULT_RATING_DIFFERENCE_COEF,
@@ -716,9 +727,9 @@ def create_performance_predictor(
             max_prediction=performance_predictor.max_prediction,
             reference_rating=performance_predictor.reference_rating,
             requires_centered_target_mean=performance_predictor.requires_centered_target_mean,
-            fit_features=performance_predictor.fit_features
-            if fit_features is None
-            else fit_features,
+            fit_features=(
+                performance_predictor.fit_features if fit_features is None else fit_features
+            ),
             fit_intercept=performance_predictor.fit_intercept,
             fit_regularization=performance_predictor.fit_regularization,
             target_model=(

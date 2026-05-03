@@ -430,6 +430,31 @@ def test_performance_rating_generator__coefficients_override_preset_side_effects
     assert out.height == 2
 
 
+@pytest.mark.parametrize(
+    "unsupported_kwargs",
+    [
+        {"auto_scale_performance": True},
+        {"performance_weights": [{"col": "perf", "weight": 1.0}]},
+        {"performance_manager": object()},
+        {"auto_scale_defense_performance": True},
+        {"defense_performance_weights": [{"col": "def_perf", "weight": 1.0}]},
+        {"defense_performance_manager": object()},
+        {"defense_lower_is_better": True},
+    ],
+)
+def test_performance_rating_generator__rejects_performance_transform_options(
+    unsupported_kwargs,
+):
+    cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
+
+    with pytest.raises(TypeError, match="not supported"):
+        PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            **unsupported_kwargs,
+        )
+
+
 def test_player_rating_generator__mean_preset_uses_legacy_historical_reference():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
     df = pl.DataFrame(
@@ -748,6 +773,65 @@ def test_predicted_performance_optimizer__supports_performance_rating_generator(
     assert result.coefficients["player_rating"] != 0.0
 
 
+def test_predicted_performance_optimizer__prepared_numba_path_matches_batch_fallback():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P3", "P4", "P1", "P2", "P3", "P4"],
+            "tid": ["T1", "T1", "T2", "T2", "T1", "T1", "T2", "T2"],
+            "mid": ["M1", "M1", "M1", "M1", "M2", "M2", "M2", "M2"],
+            "dt": ["2024-05-01"] * 4 + ["2024-05-02"] * 4,
+            "perf": [0.3, 0.4, 0.7, 0.8, 0.35, 0.45, 0.65, 0.75],
+            "pw": [1.0, 0.8, 1.0, 0.9, 1.0, 0.8, 1.0, 0.9],
+        }
+    )
+    generator_kwargs = {
+        "performance_column": "perf",
+        "column_names": cn,
+        "performance_predictor": PerformancePredictor(
+            coefficients={
+                "player_rating": 0.001,
+                "team_rating": 0.001,
+                "opponent_team_rating": -0.001,
+            },
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+        ),
+        "use_off_def_split": False,
+        "rating_mean_adjustment_enabled": False,
+    }
+    fast = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+    fallback = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+    fallback._prepare_prediction_sample_batch_input = lambda df, column_names=None: None
+
+    fast_result = PredictedPerformanceOptimizer(
+        fast,
+        learning_rate=0.01,
+        max_iterations=4,
+        tolerance=0.0,
+        backtracking_steps=1,
+    ).optimize(df)
+    fallback_result = PredictedPerformanceOptimizer(
+        fallback,
+        learning_rate=0.01,
+        max_iterations=4,
+        tolerance=0.0,
+        backtracking_steps=1,
+    ).optimize(df)
+
+    assert fast_result.loss_history == pytest.approx(fallback_result.loss_history)
+    assert fast_result.intercept == pytest.approx(fallback_result.intercept)
+    assert fast_result.coefficients == pytest.approx(fallback_result.coefficients)
+
+
 def test_performance_rating_generator__prediction_samples_are_offense_only():
     cn = ColumnNames(
         player_id="pid",
@@ -819,6 +903,246 @@ def test_performance_rating_generator__uses_compiled_prediction_without_sample_c
     out = gen.fit_transform(df)
 
     assert out.height == df.height
+
+
+def test_performance_rating_generator__refreshes_compiled_predictor_after_coefficient_change():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    train_df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2"],
+            "tid": ["T1", "T2"],
+            "mid": ["M1", "M1"],
+            "dt": ["2024-05-01", "2024-05-01"],
+            "perf": [1.0, 0.0],
+            "pw": [1.0, 1.0],
+        }
+    )
+    future_df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2"],
+            "tid": ["T1", "T2"],
+            "mid": ["M2", "M2"],
+            "dt": ["2024-05-02", "2024-05-02"],
+            "pw": [1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+        performance_predictor=PerformancePredictor(
+            coefficients={"rating_difference": 0.0},
+            intercept=0.0,
+            target_model="linear",
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+    gen.fit_transform(train_df)
+
+    before = gen.future_transform(future_df).sort("pid")
+    gen.performance_predictor.coefficients["rating_difference"] = 0.001
+    after = gen.future_transform(future_df).sort("pid")
+
+    pred_col = "player_predicted_performance_perf"
+    assert before[pred_col].to_list() == pytest.approx([0.5, 0.5])
+    assert after[pred_col].to_list() != pytest.approx(before[pred_col].to_list())
+    assert after[pred_col].to_list()[0] > before[pred_col].to_list()[0]
+    assert after[pred_col].to_list()[1] < before[pred_col].to_list()[1]
+
+
+def test_performance_rating_generator__uses_encoded_path_with_sample_collection(monkeypatch):
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        update_match_id="mid",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P1", "P2"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-05-01", "2024-05-01", "2024-05-02", "2024-05-02"],
+            "perf": [0.1, 0.2, 0.3, 0.4],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+            "is_home": [1.0, 0.0, 1.0, 0.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_coefficients={"rating_difference": 1.0, "is_home": 0.0},
+        sigmoid=False,
+        requires_centered_target_mean=False,
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+
+    def fail_build_features(*_args, **_kwargs):
+        raise AssertionError("mapping feature path should not run during sample collection")
+
+    monkeypatch.setattr(gen, "_build_performance_features", fail_build_features)
+
+    gen.enable_prediction_sample_collection(True)
+    out = gen.fit_transform(df)
+
+    assert out.height == df.height
+    assert len(gen.prediction_samples) == df.height
+    assert sorted(sample.target for sample in gen.prediction_samples) == pytest.approx(
+        sorted(df["perf"].to_list())
+    )
+    assert set(gen.prediction_samples[0].features) == {"rating_difference", "is_home"}
+
+
+def test_performance_rating_generator__encoded_prediction_samples_match_mapping_path():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        update_match_id="mid",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P1", "P2"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-05-01", "2024-05-01", "2024-05-02", "2024-05-02"],
+            "perf": [0.1, 0.2, 0.3, 0.4],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+            "is_home": [1.0, 0.0, 1.0, 0.0],
+        }
+    )
+    generator_kwargs = dict(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"rating_difference": 0.2, "is_home": 0.05},
+            intercept=0.1,
+            target_model="logistic",
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+    encoded = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+    mapping = _MappingPathPlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+
+    encoded.enable_prediction_sample_collection(True)
+    mapping.enable_prediction_sample_collection(True)
+    encoded_out = encoded.fit_transform(df).sort(["mid", "tid", "pid"])
+    mapping_out = mapping.fit_transform(df).sort(["mid", "tid", "pid"])
+
+    assert encoded_out.columns == mapping_out.columns
+    assert encoded_out.rows() == pytest.approx(mapping_out.rows())
+    assert [sample.features for sample in encoded.prediction_samples] == pytest.approx(
+        [sample.features for sample in mapping.prediction_samples]
+    )
+    assert [sample.prediction for sample in encoded.prediction_samples] == pytest.approx(
+        [sample.prediction for sample in mapping.prediction_samples]
+    )
+    assert [sample.target for sample in encoded.prediction_samples] == pytest.approx(
+        [sample.target for sample in mapping.prediction_samples]
+    )
+
+
+def test_performance_rating_generator__encoded_path_supports_integer_ids():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        update_match_id="mid",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": [1, 2, 3, 4, 1, 2, 3, 4],
+            "tid": [10, 10, 20, 20, 10, 10, 20, 20],
+            "mid": [100, 100, 100, 100, 101, 101, 101, 101],
+            "dt": ["2024-05-01"] * 4 + ["2024-05-02"] * 4,
+            "perf": [0.55, 0.35, 0.62, 0.48, 0.60, 0.30, 0.50, 0.40],
+            "pw": [1.0] * 8,
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"rating_difference": 0.0},
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED],
+    )
+
+    out = gen.fit_transform(df)
+
+    assert out.height == df.height
+    assert out["pid"].to_list() == df["pid"].to_list()
+    assert out["tid"].to_list() == df["tid"].to_list()
+    assert RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED.value + "_perf" in out.columns
+
+
+def test_predicted_performance_optimizer__uses_encoded_sample_path(monkeypatch):
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        update_match_id="mid",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P1", "P2"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-05-01", "2024-05-01", "2024-05-02", "2024-05-02"],
+            "perf": [0.1, 0.2, 0.3, 0.4],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"rating_difference": 0.0},
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+
+    def fail_build_features(*_args, **_kwargs):
+        raise AssertionError("optimizer should use encoded sample extraction")
+
+    def fail_sample_dict_collection(*_args, **_kwargs):
+        raise AssertionError("optimizer should use sample batches instead of sample dicts")
+
+    monkeypatch.setattr(gen, "_build_performance_features", fail_build_features)
+    monkeypatch.setattr(
+        gen,
+        "enable_prediction_sample_collection",
+        fail_sample_dict_collection,
+    )
+    optimizer = PredictedPerformanceOptimizer(gen, learning_rate=0.01, max_iterations=1)
+
+    result = optimizer.optimize(df)
+
+    assert result.loss_history
 
 
 def test_predicted_performance_optimizer__uses_target_model_derivative():

@@ -258,6 +258,196 @@ def densify_nonnegative_indices(indices: np.ndarray) -> tuple[np.ndarray, int]:
     return _densify_nonnegative_indices(indices)
 
 
+def build_prediction_sample_arrays(
+    *,
+    compiled_predictor: CompiledPerformancePredictor,
+    player_ratings: np.ndarray,
+    team_ratings: np.ndarray,
+    opponent_ratings: np.ndarray,
+    extra_values: np.ndarray,
+    predictions: np.ndarray,
+    targets: np.ndarray,
+    target_valid: np.ndarray,
+    weights: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    return _build_prediction_sample_arrays(
+        compiled_predictor.feature_ids,
+        compiled_predictor.reference_rating,
+        player_ratings,
+        team_ratings,
+        opponent_ratings,
+        extra_values,
+        predictions,
+        targets,
+        target_valid,
+        weights,
+    )
+
+
+def run_weighted_mse_gradient_kernel(
+    *,
+    compiled_predictor: CompiledPerformancePredictor,
+    coefficient_values: np.ndarray,
+    intercept: float,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    side_match_indices: np.ndarray,
+    match_day_numbers: np.ndarray,
+    match_update_indices: np.ndarray,
+    player_indices: np.ndarray,
+    performance: np.ndarray,
+    performance_valid: np.ndarray,
+    participation_weight: np.ndarray,
+    projected_participation_weight: np.ndarray,
+    defense_weight: np.ndarray,
+    defense_performance: np.ndarray,
+    defense_performance_valid: np.ndarray,
+    extra_values: np.ndarray,
+    off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
+    off_confidence: np.ndarray,
+    def_confidence: np.ndarray,
+    off_games: np.ndarray,
+    def_games: np.ndarray,
+    off_last_day: np.ndarray,
+    def_last_day: np.ndarray,
+    use_off_def_split: bool,
+    use_projected_participation_weight: bool,
+    rating_change_multiplier_offense: float,
+    rating_change_multiplier_defense: float,
+    min_rating_change_multiplier_ratio: float,
+    confidence_value_denom: float,
+    confidence_weight: float,
+    confidence_max_days: float,
+    confidence_days_ago_multiplier: float,
+    confidence_max_sum: float,
+) -> tuple[float, np.ndarray, float]:
+    return _run_weighted_mse_gradient_kernel(
+        compiled_predictor.feature_ids,
+        coefficient_values,
+        float(intercept),
+        compiled_predictor.reference_rating,
+        compiled_predictor.target_model_id,
+        compiled_predictor.min_prediction,
+        compiled_predictor.max_prediction,
+        compiled_predictor.zero_inflated_probability,
+        side_starts,
+        side_lengths,
+        side_match_indices,
+        match_day_numbers,
+        match_update_indices,
+        player_indices,
+        performance,
+        performance_valid,
+        participation_weight,
+        projected_participation_weight,
+        defense_weight,
+        defense_performance,
+        defense_performance_valid,
+        extra_values,
+        off_ratings,
+        def_ratings,
+        off_confidence,
+        def_confidence,
+        off_games,
+        def_games,
+        off_last_day,
+        def_last_day,
+        use_off_def_split,
+        use_projected_participation_weight,
+        rating_change_multiplier_offense,
+        rating_change_multiplier_defense,
+        min_rating_change_multiplier_ratio,
+        confidence_value_denom,
+        confidence_weight,
+        confidence_max_days,
+        confidence_days_ago_multiplier,
+        confidence_max_sum,
+    )
+
+
+def run_weighted_mse_loss_kernel(
+    *,
+    compiled_predictor: CompiledPerformancePredictor,
+    coefficient_values: np.ndarray,
+    intercept: float,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    side_match_indices: np.ndarray,
+    match_day_numbers: np.ndarray,
+    match_update_indices: np.ndarray,
+    player_indices: np.ndarray,
+    performance: np.ndarray,
+    performance_valid: np.ndarray,
+    participation_weight: np.ndarray,
+    projected_participation_weight: np.ndarray,
+    defense_weight: np.ndarray,
+    defense_performance: np.ndarray,
+    defense_performance_valid: np.ndarray,
+    extra_values: np.ndarray,
+    off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
+    off_confidence: np.ndarray,
+    def_confidence: np.ndarray,
+    off_games: np.ndarray,
+    def_games: np.ndarray,
+    off_last_day: np.ndarray,
+    def_last_day: np.ndarray,
+    use_off_def_split: bool,
+    use_projected_participation_weight: bool,
+    rating_change_multiplier_offense: float,
+    rating_change_multiplier_defense: float,
+    min_rating_change_multiplier_ratio: float,
+    confidence_value_denom: float,
+    confidence_weight: float,
+    confidence_max_days: float,
+    confidence_days_ago_multiplier: float,
+    confidence_max_sum: float,
+) -> float:
+    return _run_weighted_mse_loss_kernel(
+        compiled_predictor.feature_ids,
+        coefficient_values,
+        float(intercept),
+        compiled_predictor.reference_rating,
+        compiled_predictor.target_model_id,
+        compiled_predictor.min_prediction,
+        compiled_predictor.max_prediction,
+        compiled_predictor.zero_inflated_probability,
+        side_starts,
+        side_lengths,
+        side_match_indices,
+        match_day_numbers,
+        match_update_indices,
+        player_indices,
+        performance,
+        performance_valid,
+        participation_weight,
+        projected_participation_weight,
+        defense_weight,
+        defense_performance,
+        defense_performance_valid,
+        extra_values,
+        off_ratings,
+        def_ratings,
+        off_confidence,
+        def_confidence,
+        off_games,
+        def_games,
+        off_last_day,
+        def_last_day,
+        use_off_def_split,
+        use_projected_participation_weight,
+        rating_change_multiplier_offense,
+        rating_change_multiplier_defense,
+        min_rating_change_multiplier_ratio,
+        confidence_value_denom,
+        confidence_weight,
+        confidence_max_days,
+        confidence_days_ago_multiplier,
+        confidence_max_sum,
+    )
+
+
 def run_historical_rating_kernel(
     *,
     compiled_predictor: CompiledPerformancePredictor,
@@ -469,6 +659,700 @@ def compiled_predictor_signature(
     extra_features: list[str],
 ) -> tuple:
     return CompiledPerformancePredictor.from_predictor(predictor, extra_features).signature
+
+
+@njit(cache=True)
+def _build_prediction_sample_arrays(
+    feature_ids: np.ndarray,
+    reference_rating: float,
+    player_ratings: np.ndarray,
+    team_ratings: np.ndarray,
+    opponent_ratings: np.ndarray,
+    extra_values: np.ndarray,
+    predictions: np.ndarray,
+    targets: np.ndarray,
+    target_valid: np.ndarray,
+    weights: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    n_valid = 0
+    for index in range(predictions.shape[0]):
+        if target_valid[index] and math.isfinite(weights[index]) and weights[index] > 0.0:
+            n_valid += 1
+
+    sample_features = np.empty((n_valid, feature_ids.shape[0]), dtype=np.float64)
+    sample_predictions = np.empty(n_valid, dtype=np.float64)
+    sample_targets = np.empty(n_valid, dtype=np.float64)
+    sample_weights = np.empty(n_valid, dtype=np.float64)
+    sample_index = 0
+    for index in range(predictions.shape[0]):
+        if not (target_valid[index] and math.isfinite(weights[index]) and weights[index] > 0.0):
+            continue
+        player_rating = player_ratings[index]
+        team_rating = team_ratings[index]
+        opponent_rating = opponent_ratings[index]
+        rating_mean = 0.5 * player_rating + 0.5 * opponent_rating
+        team_rating_diff = team_rating - opponent_rating
+        for feature_index in range(feature_ids.shape[0]):
+            sample_features[sample_index, feature_index] = _feature_value(
+                feature_ids[feature_index],
+                player_rating,
+                team_rating,
+                opponent_rating,
+                rating_mean,
+                team_rating_diff,
+                reference_rating,
+                extra_values[index],
+            )
+        sample_predictions[sample_index] = predictions[index]
+        sample_targets[sample_index] = targets[index]
+        sample_weights[sample_index] = weights[index]
+        sample_index += 1
+
+    return sample_features, sample_predictions, sample_targets, sample_weights
+
+
+@njit(cache=True)
+def _run_weighted_mse_gradient_kernel(
+    feature_ids: np.ndarray,
+    coefficients: np.ndarray,
+    intercept: float,
+    reference_rating: float,
+    target_model_id: int,
+    min_prediction: float,
+    max_prediction: float,
+    zero_inflated_probability: float,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    side_match_indices: np.ndarray,
+    match_day_numbers: np.ndarray,
+    match_update_indices: np.ndarray,
+    player_indices: np.ndarray,
+    performance: np.ndarray,
+    performance_valid: np.ndarray,
+    participation_weight: np.ndarray,
+    projected_participation_weight: np.ndarray,
+    defense_weight: np.ndarray,
+    defense_performance: np.ndarray,
+    defense_performance_valid: np.ndarray,
+    extra_values: np.ndarray,
+    off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
+    off_confidence: np.ndarray,
+    def_confidence: np.ndarray,
+    off_games: np.ndarray,
+    def_games: np.ndarray,
+    off_last_day: np.ndarray,
+    def_last_day: np.ndarray,
+    use_off_def_split: bool,
+    use_projected_participation_weight: bool,
+    rating_change_multiplier_offense: float,
+    rating_change_multiplier_defense: float,
+    min_rating_change_multiplier_ratio: float,
+    confidence_value_denom: float,
+    confidence_weight: float,
+    confidence_max_days: float,
+    confidence_days_ago_multiplier: float,
+    confidence_max_sum: float,
+) -> tuple[float, np.ndarray, float]:
+    return _run_weighted_mse_direct_kernel(
+        feature_ids,
+        coefficients,
+        intercept,
+        reference_rating,
+        target_model_id,
+        min_prediction,
+        max_prediction,
+        zero_inflated_probability,
+        side_starts,
+        side_lengths,
+        side_match_indices,
+        match_day_numbers,
+        match_update_indices,
+        player_indices,
+        performance,
+        performance_valid,
+        participation_weight,
+        projected_participation_weight,
+        defense_weight,
+        defense_performance,
+        defense_performance_valid,
+        extra_values,
+        off_ratings,
+        def_ratings,
+        off_confidence,
+        def_confidence,
+        off_games,
+        def_games,
+        off_last_day,
+        def_last_day,
+        use_off_def_split,
+        use_projected_participation_weight,
+        rating_change_multiplier_offense,
+        rating_change_multiplier_defense,
+        min_rating_change_multiplier_ratio,
+        confidence_value_denom,
+        confidence_weight,
+        confidence_max_days,
+        confidence_days_ago_multiplier,
+        confidence_max_sum,
+        True,
+    )
+
+
+@njit(cache=True)
+def _run_weighted_mse_direct_kernel(
+    feature_ids: np.ndarray,
+    coefficients: np.ndarray,
+    intercept: float,
+    reference_rating: float,
+    target_model_id: int,
+    min_prediction: float,
+    max_prediction: float,
+    zero_inflated_probability: float,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    side_match_indices: np.ndarray,
+    match_day_numbers: np.ndarray,
+    match_update_indices: np.ndarray,
+    player_indices: np.ndarray,
+    performance: np.ndarray,
+    performance_valid: np.ndarray,
+    participation_weight: np.ndarray,
+    projected_participation_weight: np.ndarray,
+    defense_weight: np.ndarray,
+    defense_performance: np.ndarray,
+    defense_performance_valid: np.ndarray,
+    extra_values: np.ndarray,
+    off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
+    off_confidence: np.ndarray,
+    def_confidence: np.ndarray,
+    off_games: np.ndarray,
+    def_games: np.ndarray,
+    off_last_day: np.ndarray,
+    def_last_day: np.ndarray,
+    use_off_def_split: bool,
+    use_projected_participation_weight: bool,
+    rating_change_multiplier_offense: float,
+    rating_change_multiplier_defense: float,
+    min_rating_change_multiplier_ratio: float,
+    confidence_value_denom: float,
+    confidence_weight: float,
+    confidence_max_days: float,
+    confidence_days_ago_multiplier: float,
+    confidence_max_sum: float,
+    compute_gradient: bool,
+) -> tuple[float, np.ndarray, float]:
+    n_occurrences = player_indices.shape[0]
+    n_matches = match_day_numbers.shape[0]
+    pending_player_indices = np.empty(n_occurrences, dtype=np.int64)
+    pending_pre_off = np.empty(n_occurrences, dtype=np.float64)
+    pending_off_changes = np.empty(n_occurrences, dtype=np.float64)
+    pending_def_changes = np.empty(n_occurrences, dtype=np.float64)
+    pending_day_numbers = np.empty(n_occurrences, dtype=np.int64)
+    pending_position = 0
+    last_update_index = -1
+
+    gradient = np.zeros(feature_ids.shape[0], dtype=np.float64)
+    intercept_gradient_sum = 0.0
+    weighted_error_sum = 0.0
+    weight_sum = 0.0
+
+    for match_index in range(n_matches):
+        update_index = match_update_indices[match_index]
+        if last_update_index != -1 and update_index != last_update_index:
+            _apply_player_rating_updates(
+                off_ratings,
+                def_ratings,
+                off_confidence,
+                def_confidence,
+                off_games,
+                def_games,
+                off_last_day,
+                def_last_day,
+                pending_player_indices[:pending_position],
+                pending_pre_off[:pending_position],
+                pending_off_changes[:pending_position],
+                pending_def_changes[:pending_position],
+                pending_day_numbers[:pending_position],
+                confidence_max_days,
+                confidence_days_ago_multiplier,
+                confidence_max_sum,
+            )
+            pending_position = 0
+            last_update_index = update_index
+
+        side1 = match_index * 2
+        side2 = side1 + 1
+        day_number = match_day_numbers[match_index]
+
+        side1_off_rating, side1_def_rating = _side_team_rating(
+            side1,
+            side_starts,
+            side_lengths,
+            player_indices,
+            projected_participation_weight,
+            off_ratings,
+            def_ratings,
+            use_off_def_split,
+            use_projected_participation_weight,
+        )
+        side2_off_rating, side2_def_rating = _side_team_rating(
+            side2,
+            side_starts,
+            side_lengths,
+            player_indices,
+            projected_participation_weight,
+            off_ratings,
+            def_ratings,
+            use_off_def_split,
+            use_projected_participation_weight,
+        )
+        side1_off_perf = _side_weighted_performance(
+            side1,
+            side_starts,
+            side_lengths,
+            performance,
+            performance_valid,
+            participation_weight,
+        )
+        side2_off_perf = _side_weighted_performance(
+            side2,
+            side_starts,
+            side_lengths,
+            performance,
+            performance_valid,
+            participation_weight,
+        )
+        side1_def_mean = _side_weighted_performance(
+            side1,
+            side_starts,
+            side_lengths,
+            defense_performance,
+            defense_performance_valid,
+            defense_weight,
+        )
+        side2_def_mean = _side_weighted_performance(
+            side2,
+            side_starts,
+            side_lengths,
+            defense_performance,
+            defense_performance_valid,
+            defense_weight,
+        )
+
+        if use_off_def_split:
+            side1_def_perf = math.nan if math.isnan(side2_off_perf) else 1.0 - side2_off_perf
+            side2_def_perf = math.nan if math.isnan(side1_off_perf) else 1.0 - side1_off_perf
+        else:
+            side1_def_perf = side1_off_perf
+            side2_def_perf = side2_off_perf
+
+        (
+            pending_position,
+            weighted_error_sum,
+            weight_sum,
+            intercept_gradient_sum,
+        ) = _accumulate_side_weighted_mse(
+            side1,
+            pending_position,
+            feature_ids,
+            coefficients,
+            intercept,
+            reference_rating,
+            target_model_id,
+            min_prediction,
+            max_prediction,
+            zero_inflated_probability,
+            side_starts,
+            side_lengths,
+            player_indices,
+            performance,
+            performance_valid,
+            participation_weight,
+            projected_participation_weight,
+            defense_weight,
+            defense_performance,
+            defense_performance_valid,
+            extra_values,
+            off_ratings,
+            def_ratings,
+            off_confidence,
+            def_confidence,
+            side1_off_rating,
+            side1_def_rating,
+            side2_off_rating,
+            side2_def_rating,
+            side1_def_perf,
+            side1_def_mean,
+            use_off_def_split,
+            rating_change_multiplier_offense,
+            rating_change_multiplier_defense,
+            min_rating_change_multiplier_ratio,
+            confidence_value_denom,
+            confidence_weight,
+            pending_player_indices,
+            pending_pre_off,
+            pending_off_changes,
+            pending_def_changes,
+            pending_day_numbers,
+            day_number,
+            gradient,
+            weighted_error_sum,
+            weight_sum,
+            intercept_gradient_sum,
+            compute_gradient,
+        )
+        (
+            pending_position,
+            weighted_error_sum,
+            weight_sum,
+            intercept_gradient_sum,
+        ) = _accumulate_side_weighted_mse(
+            side2,
+            pending_position,
+            feature_ids,
+            coefficients,
+            intercept,
+            reference_rating,
+            target_model_id,
+            min_prediction,
+            max_prediction,
+            zero_inflated_probability,
+            side_starts,
+            side_lengths,
+            player_indices,
+            performance,
+            performance_valid,
+            participation_weight,
+            projected_participation_weight,
+            defense_weight,
+            defense_performance,
+            defense_performance_valid,
+            extra_values,
+            off_ratings,
+            def_ratings,
+            off_confidence,
+            def_confidence,
+            side2_off_rating,
+            side2_def_rating,
+            side1_off_rating,
+            side1_def_rating,
+            side2_def_perf,
+            side2_def_mean,
+            use_off_def_split,
+            rating_change_multiplier_offense,
+            rating_change_multiplier_defense,
+            min_rating_change_multiplier_ratio,
+            confidence_value_denom,
+            confidence_weight,
+            pending_player_indices,
+            pending_pre_off,
+            pending_off_changes,
+            pending_def_changes,
+            pending_day_numbers,
+            day_number,
+            gradient,
+            weighted_error_sum,
+            weight_sum,
+            intercept_gradient_sum,
+            compute_gradient,
+        )
+        if last_update_index == -1:
+            last_update_index = update_index
+
+    if pending_position > 0:
+        _apply_player_rating_updates(
+            off_ratings,
+            def_ratings,
+            off_confidence,
+            def_confidence,
+            off_games,
+            def_games,
+            off_last_day,
+            def_last_day,
+            pending_player_indices[:pending_position],
+            pending_pre_off[:pending_position],
+            pending_off_changes[:pending_position],
+            pending_def_changes[:pending_position],
+            pending_day_numbers[:pending_position],
+            confidence_max_days,
+            confidence_days_ago_multiplier,
+            confidence_max_sum,
+        )
+
+    if weight_sum <= 0.0:
+        return math.inf, gradient, 0.0
+
+    for feature_index in range(gradient.shape[0]):
+        gradient[feature_index] /= weight_sum
+    return weighted_error_sum / weight_sum, gradient, intercept_gradient_sum / weight_sum
+
+
+@njit(cache=True)
+def _accumulate_side_weighted_mse(
+    side_index: int,
+    pending_position: int,
+    feature_ids: np.ndarray,
+    coefficients: np.ndarray,
+    intercept: float,
+    reference_rating: float,
+    target_model_id: int,
+    min_prediction: float,
+    max_prediction: float,
+    zero_inflated_probability: float,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    player_indices: np.ndarray,
+    performance: np.ndarray,
+    performance_valid: np.ndarray,
+    participation_weight: np.ndarray,
+    projected_participation_weight: np.ndarray,
+    defense_weight: np.ndarray,
+    defense_performance: np.ndarray,
+    defense_performance_valid: np.ndarray,
+    extra_values: np.ndarray,
+    off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
+    off_confidence: np.ndarray,
+    def_confidence: np.ndarray,
+    team_off_rating: float,
+    team_def_rating: float,
+    opponent_off_rating: float,
+    opponent_def_rating: float,
+    team_defense_performance: float,
+    team_mean_defense_performance: float,
+    use_off_def_split: bool,
+    rating_change_multiplier_offense: float,
+    rating_change_multiplier_defense: float,
+    min_rating_change_multiplier_ratio: float,
+    confidence_value_denom: float,
+    confidence_weight: float,
+    pending_player_indices: np.ndarray,
+    pending_pre_off: np.ndarray,
+    pending_off_changes: np.ndarray,
+    pending_def_changes: np.ndarray,
+    pending_day_numbers: np.ndarray,
+    day_number: int,
+    gradient: np.ndarray,
+    weighted_error_sum: float,
+    weight_sum: float,
+    intercept_gradient_sum: float,
+    compute_gradient: bool,
+) -> tuple[int, float, float, float]:
+    start = side_starts[side_index]
+    length = side_lengths[side_index]
+    feature_values = np.empty(feature_ids.shape[0], dtype=np.float64)
+    for item in range(length):
+        occurrence_index = start + item
+        player_index = player_indices[occurrence_index]
+        off_pre = off_ratings[player_index]
+        def_pre = def_ratings[player_index]
+        pred_off = _predict_compiled_performance(
+            feature_ids,
+            coefficients,
+            off_pre,
+            team_off_rating,
+            opponent_def_rating,
+            extra_values[occurrence_index],
+            intercept,
+            reference_rating,
+            target_model_id,
+            min_prediction,
+            max_prediction,
+            zero_inflated_probability,
+        )
+        pred_def = _predict_compiled_performance(
+            feature_ids,
+            coefficients,
+            def_pre,
+            team_def_rating,
+            opponent_off_rating,
+            extra_values[occurrence_index],
+            intercept,
+            reference_rating,
+            target_model_id,
+            min_prediction,
+            max_prediction,
+            zero_inflated_probability,
+        )
+
+        if (
+            performance_valid[occurrence_index]
+            and math.isfinite(participation_weight[occurrence_index])
+            and participation_weight[occurrence_index] > 0.0
+        ):
+            sample_weight = participation_weight[occurrence_index]
+            error = pred_off - performance[occurrence_index]
+            weighted_error_sum += sample_weight * error * error
+            weight_sum += sample_weight
+            if compute_gradient:
+                rating_mean = 0.5 * off_pre + 0.5 * opponent_def_rating
+                team_rating_diff = team_off_rating - opponent_def_rating
+                score = intercept
+                for feature_index in range(feature_ids.shape[0]):
+                    feature_value = _feature_value(
+                        feature_ids[feature_index],
+                        off_pre,
+                        team_off_rating,
+                        opponent_def_rating,
+                        rating_mean,
+                        team_rating_diff,
+                        reference_rating,
+                        extra_values[occurrence_index],
+                    )
+                    feature_values[feature_index] = feature_value
+                    score += coefficients[feature_index] * feature_value
+                derivative = _prediction_derivative_from_score(
+                    score,
+                    pred_off,
+                    target_model_id,
+                    zero_inflated_probability,
+                )
+                weighted_gradient = sample_weight * 2.0 * error * derivative
+                intercept_gradient_sum += weighted_gradient
+                for feature_index in range(feature_ids.shape[0]):
+                    gradient[feature_index] += weighted_gradient * feature_values[feature_index]
+
+        off_change = 0.0
+        if performance_valid[occurrence_index]:
+            mult_off = _applied_multiplier_numba(
+                off_confidence[player_index],
+                rating_change_multiplier_offense,
+                min_rating_change_multiplier_ratio,
+                confidence_value_denom,
+                confidence_weight,
+            )
+            off_change = (
+                (performance[occurrence_index] - pred_off)
+                * mult_off
+                * participation_weight[occurrence_index]
+            )
+
+        def_change = 0.0
+        if not math.isnan(team_defense_performance) and (
+            use_off_def_split or performance_valid[occurrence_index]
+        ):
+            if use_off_def_split:
+                def_perf = team_defense_performance
+                if defense_performance_valid[occurrence_index] and not math.isnan(
+                    team_mean_defense_performance
+                ):
+                    def_perf = team_defense_performance + (
+                        defense_performance[occurrence_index] - team_mean_defense_performance
+                    )
+                    def_perf = max(0.0, min(1.0, def_perf))
+            else:
+                pred_def = pred_off
+                def_perf = performance[occurrence_index]
+
+            if math.isfinite(defense_weight[occurrence_index]):
+                mult_def = _applied_multiplier_numba(
+                    def_confidence[player_index],
+                    rating_change_multiplier_defense,
+                    min_rating_change_multiplier_ratio,
+                    confidence_value_denom,
+                    confidence_weight,
+                )
+                def_change = (def_perf - pred_def) * mult_def * defense_weight[occurrence_index]
+
+        pending_player_indices[pending_position] = player_index
+        pending_pre_off[pending_position] = off_pre
+        pending_off_changes[pending_position] = off_change
+        pending_def_changes[pending_position] = def_change
+        pending_day_numbers[pending_position] = day_number
+        pending_position += 1
+
+    return pending_position, weighted_error_sum, weight_sum, intercept_gradient_sum
+
+
+@njit(cache=True)
+def _run_weighted_mse_loss_kernel(
+    feature_ids: np.ndarray,
+    coefficients: np.ndarray,
+    intercept: float,
+    reference_rating: float,
+    target_model_id: int,
+    min_prediction: float,
+    max_prediction: float,
+    zero_inflated_probability: float,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    side_match_indices: np.ndarray,
+    match_day_numbers: np.ndarray,
+    match_update_indices: np.ndarray,
+    player_indices: np.ndarray,
+    performance: np.ndarray,
+    performance_valid: np.ndarray,
+    participation_weight: np.ndarray,
+    projected_participation_weight: np.ndarray,
+    defense_weight: np.ndarray,
+    defense_performance: np.ndarray,
+    defense_performance_valid: np.ndarray,
+    extra_values: np.ndarray,
+    off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
+    off_confidence: np.ndarray,
+    def_confidence: np.ndarray,
+    off_games: np.ndarray,
+    def_games: np.ndarray,
+    off_last_day: np.ndarray,
+    def_last_day: np.ndarray,
+    use_off_def_split: bool,
+    use_projected_participation_weight: bool,
+    rating_change_multiplier_offense: float,
+    rating_change_multiplier_defense: float,
+    min_rating_change_multiplier_ratio: float,
+    confidence_value_denom: float,
+    confidence_weight: float,
+    confidence_max_days: float,
+    confidence_days_ago_multiplier: float,
+    confidence_max_sum: float,
+) -> float:
+    loss, _, _ = _run_weighted_mse_direct_kernel(
+        feature_ids,
+        coefficients,
+        intercept,
+        reference_rating,
+        target_model_id,
+        min_prediction,
+        max_prediction,
+        zero_inflated_probability,
+        side_starts,
+        side_lengths,
+        side_match_indices,
+        match_day_numbers,
+        match_update_indices,
+        player_indices,
+        performance,
+        performance_valid,
+        participation_weight,
+        projected_participation_weight,
+        defense_weight,
+        defense_performance,
+        defense_performance_valid,
+        extra_values,
+        off_ratings,
+        def_ratings,
+        off_confidence,
+        def_confidence,
+        off_games,
+        def_games,
+        off_last_day,
+        def_last_day,
+        use_off_def_split,
+        use_projected_participation_weight,
+        rating_change_multiplier_offense,
+        rating_change_multiplier_defense,
+        min_rating_change_multiplier_ratio,
+        confidence_value_denom,
+        confidence_weight,
+        confidence_max_days,
+        confidence_days_ago_multiplier,
+        confidence_max_sum,
+        False,
+    )
+    return loss
 
 
 @njit(cache=True)
@@ -1375,6 +2259,24 @@ def _inverse_target_model(score: float, target_model_id: int, zero_probability: 
     if target_model_id == 4:
         return zero_probability * max(0.0, math.expm1(score))
     return score
+
+
+@njit(cache=True)
+def _prediction_derivative_from_score(
+    score: float,
+    prediction: float,
+    target_model_id: int,
+    zero_probability: float,
+) -> float:
+    if target_model_id == 1:
+        return prediction * (1.0 - prediction)
+    if target_model_id == 2:
+        return prediction
+    if target_model_id == 3:
+        return math.exp(score)
+    if target_model_id == 4:
+        return zero_probability * math.exp(score)
+    return 1.0
 
 
 @njit(cache=True)
