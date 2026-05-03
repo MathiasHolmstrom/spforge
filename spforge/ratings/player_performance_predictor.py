@@ -14,7 +14,8 @@ DEFAULT_RATING_DIFFERENCE_COEF = 0.005757
 DEFAULT_REFERENCE_RATING_COEF = 0.0015
 DEFAULT_REFERENCE_RATING = 1000.0
 DEFAULT_RATING_MEAN_COEF = 0.005757
-TargetModelName = Literal["linear", "logistic", "log1p", "zero_inflated_log1p", "auto"]
+TargetModelName = Literal["linear", "logistic", "log", "log1p", "zero_inflated_log1p", "auto"]
+_LOG_TARGET_FLOOR = 1e-12
 
 
 @dataclass(slots=True)
@@ -76,6 +77,21 @@ class LogisticTargetModel(PerformanceTargetModel):
 
     def derivative(self, score: float, prediction: float) -> float:
         return float(prediction * (1.0 - prediction))
+
+
+class LogTargetModel(PerformanceTargetModel):
+    name = "log"
+
+    def transform(self, target: np.ndarray) -> np.ndarray:
+        if np.any(target < 0.0):
+            raise ValueError("log performance target model requires non-negative target")
+        return np.log(np.clip(target, _LOG_TARGET_FLOOR, None))
+
+    def inverse(self, score: float) -> float:
+        return float(math.exp(score))
+
+    def derivative(self, score: float, prediction: float) -> float:
+        return float(prediction)
 
 
 class Log1pTargetModel(PerformanceTargetModel):
@@ -157,6 +173,8 @@ def _create_target_model(
         return LinearTargetModel()
     if target_model == "logistic":
         return LogisticTargetModel()
+    if target_model == "log":
+        return LogTargetModel()
     if target_model == "log1p":
         return Log1pTargetModel()
     if target_model == "zero_inflated_log1p":
