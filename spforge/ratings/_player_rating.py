@@ -28,6 +28,7 @@ from spforge.ratings._compiled_performance_predictor import (
     CompiledPerformancePredictor,
     HistoricalRatingKernelResult,
     MatchPredictionResult,
+    MatchSideSpans,
     apply_player_rating_updates,
     build_match_side_spans,
     build_prediction_sample_arrays,
@@ -36,6 +37,8 @@ from spforge.ratings._compiled_performance_predictor import (
     is_sorted_by_day_match_team,
     predict_match_player_changes,
     run_historical_rating_kernel,
+    run_weighted_mse_gradient_kernel,
+    run_weighted_mse_loss_kernel,
     scatter_historical_outputs,
 )
 from spforge.ratings._player_rating_state import ArrayPlayerRatingState, ArrayRatingMapping
@@ -83,6 +86,28 @@ _BUILT_IN_PERFORMANCE_FEATURES = {
 }
 _HistoricalTransformMode = Literal["sample_collection", "direct_encoded", "match_df"]
 _RatingCalculationMode = Literal["sample_collection", "encoded_kernel", "array_fallback"]
+
+
+@dataclass(slots=True)
+class EncodedPredictionSampleInput:
+    player_indices: np.ndarray
+    spans: MatchSideSpans
+    performance: np.ndarray
+    performance_valid: np.ndarray
+    participation_weight: np.ndarray
+    projected_participation_weight: np.ndarray
+    defense_weight: np.ndarray
+    defense_performance: np.ndarray
+    defense_performance_valid: np.ndarray
+    extra_values: np.ndarray
+    n_players: int
+
+
+@dataclass(slots=True)
+class EncodedWeightedMSEEvaluation:
+    loss: float
+    gradients: np.ndarray
+    intercept_gradient: float
 
 
 def _safe_log_rating(value: float) -> float:
@@ -2078,8 +2103,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     def __init__(
         self,
         performance_column: str,
-        performance_weights: list[ColumnWeight | dict[str, float]] | None = None,
-        performance_manager: PerformanceManager | None = None,
         performance_predictor: (
             PerformancePredictor | Literal["difference", "mean", "ignore_opponent"] | None
         ) = None,
@@ -2115,9 +2138,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         rating_mean_adjustment_check_frequency: int = 50,
         rating_mean_adjustment_active_days: int = 250,
         defense_performance_column: str | None = None,
-        defense_performance_weights: list[ColumnWeight] | None = None,
-        defense_performance_manager: PerformanceManager | None = None,
-        defense_lower_is_better: bool = False,
         extra_granularity: list[str] | None = None,
         performance_coefficients: Mapping[str, float] | None = None,
         sigmoid: bool = False,
@@ -2125,23 +2145,26 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         **kwargs: Any,
     ):
         self._performance_rating_mean_target_explicit = rating_mean_adjustment_target is not None
-        if "auto_scale_performance" in kwargs:
-            raise TypeError(
-                "auto_scale_performance is not supported for PlayerPerformanceRatingGenerator"
-            )
-        if "auto_scale_defense_performance" in kwargs:
-            raise TypeError(
-                "auto_scale_defense_performance is not supported for "
-                "PlayerPerformanceRatingGenerator"
-            )
+        unsupported_transform_args = {
+            "auto_scale_performance",
+            "performance_weights",
+            "performance_manager",
+            "auto_scale_defense_performance",
+            "defense_performance_weights",
+            "defense_performance_manager",
+            "defense_lower_is_better",
+        } & kwargs.keys()
+        if unsupported_transform_args:
+            unsupported = ", ".join(sorted(unsupported_transform_args))
+            raise TypeError(f"{unsupported} is not supported for PlayerPerformanceRatingGenerator")
         if performance_coefficients is None and performance_predictor in (None, "difference"):
             performance_coefficients = {"player_rating": 1.0}
             performance_predictor = None
 
         super().__init__(
             performance_column=performance_column,
-            performance_weights=performance_weights,
-            performance_manager=performance_manager,
+            performance_weights=None,
+            performance_manager=None,
             auto_scale_performance=False,
             performance_predictor="difference",
             use_off_def_split=use_off_def_split,
@@ -2176,9 +2199,9 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             rating_mean_adjustment_active_days=rating_mean_adjustment_active_days,
             defense_performance_column=defense_performance_column,
             auto_scale_defense_performance=False,
-            defense_performance_weights=defense_performance_weights,
-            defense_performance_manager=defense_performance_manager,
-            defense_lower_is_better=defense_lower_is_better,
+            defense_performance_weights=None,
+            defense_performance_manager=None,
+            defense_lower_is_better=False,
             extra_granularity=extra_granularity,
             **kwargs,
         )
@@ -2252,6 +2275,225 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     @property
     def prediction_sample_batch(self) -> PredictedPerformanceSampleBatch | None:
         return self._prediction_sample_batch
+
+    @to_polars
+    @nw.narwhalify
+    def _prepare_prediction_sample_batch_input(
+        self,
+        df: IntoFrameT,
+        column_names: ColumnNames | None = None,
+    ) -> EncodedPredictionSampleInput | None:
+        pl_df, _ = self._to_polars_eager(df)
+        df = nw.from_native(pl_df)
+        self.column_names = column_names if column_names else self.column_names
+        if self.column_names.league:
+            return None
+        self._maybe_enable_participation_weight_scaling(df)
+        self._set_participation_weight_max(df)
+        self._validate_performance_features(pl_df)
+        self._validate_predictor_target(df)
+        self._prepare_rating_start_values(df)
+        pl_df = self._scale_participation_weight_columns(pl_df)
+        if (
+            not self._can_use_direct_encoded_historical_transform(pl_df)
+            or self._array_player_state.ids
+        ):
+            return None
+        return self._build_encoded_prediction_sample_input(pl_df)
+
+    def _collect_prediction_sample_batch_with_fixed_performance_predictor(
+        self,
+        prepared_input: EncodedPredictionSampleInput,
+    ) -> PredictedPerformanceSampleBatch:
+        if self._prediction_sample_target != "offense":
+            raise ValueError("Only offense prediction sample collection is supported")
+        self._ensure_compiled_performance_predictor()
+        n_players = prepared_input.n_players
+        start_rating = float(self.start_rating_generator.default_start_rating)
+        off_ratings = np.full(max(16, n_players), start_rating, dtype=np.float64)
+        def_ratings = np.full(max(16, n_players), start_rating, dtype=np.float64)
+        off_confidence = np.zeros(max(16, n_players), dtype=np.float64)
+        def_confidence = np.zeros(max(16, n_players), dtype=np.float64)
+        off_games = np.zeros(max(16, n_players), dtype=np.float64)
+        def_games = np.zeros(max(16, n_players), dtype=np.float64)
+        off_last_day = np.full(max(16, n_players), -1, dtype=np.int64)
+        def_last_day = np.full(max(16, n_players), -1, dtype=np.int64)
+        kernel_result = run_historical_rating_kernel(
+            compiled_predictor=self._compiled_performance_predictor,
+            side_starts=prepared_input.spans.side_starts,
+            side_lengths=prepared_input.spans.side_lengths,
+            side_match_indices=prepared_input.spans.side_match_indices,
+            match_day_numbers=prepared_input.spans.match_day_numbers,
+            match_update_indices=prepared_input.spans.match_update_indices,
+            player_indices=prepared_input.player_indices,
+            performance=prepared_input.performance,
+            performance_valid=prepared_input.performance_valid,
+            participation_weight=prepared_input.participation_weight,
+            projected_participation_weight=prepared_input.projected_participation_weight,
+            defense_weight=prepared_input.defense_weight,
+            defense_performance=prepared_input.defense_performance,
+            defense_performance_valid=prepared_input.defense_performance_valid,
+            extra_values=prepared_input.extra_values,
+            off_ratings=off_ratings,
+            def_ratings=def_ratings,
+            off_confidence=off_confidence,
+            def_confidence=def_confidence,
+            off_games=off_games,
+            def_games=def_games,
+            off_last_day=off_last_day,
+            def_last_day=def_last_day,
+            use_off_def_split=self.use_off_def_split,
+            use_projected_participation_weight=bool(
+                self.column_names.projected_participation_weight
+            ),
+            rating_change_multiplier_offense=self.rating_change_multiplier_offense,
+            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
+            min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
+            confidence_value_denom=self.confidence_value_denom,
+            confidence_weight=self.confidence_weight,
+            confidence_max_days=float(self.confidence_max_days),
+            confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
+            confidence_max_sum=float(self.confidence_max_sum),
+        )
+        feature_names = tuple(self._performance_predictor.coefficients)
+        features, predictions, targets, weights = build_prediction_sample_arrays(
+            compiled_predictor=self._compiled_performance_predictor,
+            player_ratings=kernel_result.pre_off_ratings,
+            team_ratings=kernel_result.team_ratings,
+            opponent_ratings=kernel_result.opponent_ratings,
+            extra_values=prepared_input.extra_values,
+            predictions=kernel_result.predicted_offense,
+            targets=prepared_input.performance,
+            target_valid=prepared_input.performance_valid,
+            weights=prepared_input.participation_weight,
+        )
+        self._prediction_sample_batch = PredictedPerformanceSampleBatch(
+            feature_names=feature_names,
+            features=features,
+            predictions=predictions,
+            targets=targets,
+            weights=weights,
+        )
+        return self._prediction_sample_batch
+
+    def _evaluate_weighted_mse_gradient_with_fixed_performance_predictor(
+        self,
+        prepared_input: EncodedPredictionSampleInput,
+        coefficient_values: np.ndarray,
+        intercept: float,
+    ) -> EncodedWeightedMSEEvaluation:
+        self._ensure_compiled_performance_predictor()
+        n_players = prepared_input.n_players
+        start_rating = float(self.start_rating_generator.default_start_rating)
+        off_ratings = np.full(max(16, n_players), start_rating, dtype=np.float64)
+        def_ratings = np.full(max(16, n_players), start_rating, dtype=np.float64)
+        off_confidence = np.zeros(max(16, n_players), dtype=np.float64)
+        def_confidence = np.zeros(max(16, n_players), dtype=np.float64)
+        off_games = np.zeros(max(16, n_players), dtype=np.float64)
+        def_games = np.zeros(max(16, n_players), dtype=np.float64)
+        off_last_day = np.full(max(16, n_players), -1, dtype=np.int64)
+        def_last_day = np.full(max(16, n_players), -1, dtype=np.int64)
+        loss, gradients, intercept_gradient = run_weighted_mse_gradient_kernel(
+            compiled_predictor=self._compiled_performance_predictor,
+            coefficient_values=coefficient_values,
+            intercept=intercept,
+            side_starts=prepared_input.spans.side_starts,
+            side_lengths=prepared_input.spans.side_lengths,
+            side_match_indices=prepared_input.spans.side_match_indices,
+            match_day_numbers=prepared_input.spans.match_day_numbers,
+            match_update_indices=prepared_input.spans.match_update_indices,
+            player_indices=prepared_input.player_indices,
+            performance=prepared_input.performance,
+            performance_valid=prepared_input.performance_valid,
+            participation_weight=prepared_input.participation_weight,
+            projected_participation_weight=prepared_input.projected_participation_weight,
+            defense_weight=prepared_input.defense_weight,
+            defense_performance=prepared_input.defense_performance,
+            defense_performance_valid=prepared_input.defense_performance_valid,
+            extra_values=prepared_input.extra_values,
+            off_ratings=off_ratings,
+            def_ratings=def_ratings,
+            off_confidence=off_confidence,
+            def_confidence=def_confidence,
+            off_games=off_games,
+            def_games=def_games,
+            off_last_day=off_last_day,
+            def_last_day=def_last_day,
+            use_off_def_split=self.use_off_def_split,
+            use_projected_participation_weight=bool(
+                self.column_names.projected_participation_weight
+            ),
+            rating_change_multiplier_offense=self.rating_change_multiplier_offense,
+            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
+            min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
+            confidence_value_denom=self.confidence_value_denom,
+            confidence_weight=self.confidence_weight,
+            confidence_max_days=float(self.confidence_max_days),
+            confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
+            confidence_max_sum=float(self.confidence_max_sum),
+        )
+        return EncodedWeightedMSEEvaluation(
+            loss=loss,
+            gradients=gradients,
+            intercept_gradient=intercept_gradient,
+        )
+
+    def _evaluate_weighted_mse_loss_with_fixed_performance_predictor(
+        self,
+        prepared_input: EncodedPredictionSampleInput,
+        coefficient_values: np.ndarray,
+        intercept: float,
+    ) -> float:
+        self._ensure_compiled_performance_predictor()
+        n_players = prepared_input.n_players
+        start_rating = float(self.start_rating_generator.default_start_rating)
+        off_ratings = np.full(max(16, n_players), start_rating, dtype=np.float64)
+        def_ratings = np.full(max(16, n_players), start_rating, dtype=np.float64)
+        off_confidence = np.zeros(max(16, n_players), dtype=np.float64)
+        def_confidence = np.zeros(max(16, n_players), dtype=np.float64)
+        off_games = np.zeros(max(16, n_players), dtype=np.float64)
+        def_games = np.zeros(max(16, n_players), dtype=np.float64)
+        off_last_day = np.full(max(16, n_players), -1, dtype=np.int64)
+        def_last_day = np.full(max(16, n_players), -1, dtype=np.int64)
+        return run_weighted_mse_loss_kernel(
+            compiled_predictor=self._compiled_performance_predictor,
+            coefficient_values=coefficient_values,
+            intercept=intercept,
+            side_starts=prepared_input.spans.side_starts,
+            side_lengths=prepared_input.spans.side_lengths,
+            side_match_indices=prepared_input.spans.side_match_indices,
+            match_day_numbers=prepared_input.spans.match_day_numbers,
+            match_update_indices=prepared_input.spans.match_update_indices,
+            player_indices=prepared_input.player_indices,
+            performance=prepared_input.performance,
+            performance_valid=prepared_input.performance_valid,
+            participation_weight=prepared_input.participation_weight,
+            projected_participation_weight=prepared_input.projected_participation_weight,
+            defense_weight=prepared_input.defense_weight,
+            defense_performance=prepared_input.defense_performance,
+            defense_performance_valid=prepared_input.defense_performance_valid,
+            extra_values=prepared_input.extra_values,
+            off_ratings=off_ratings,
+            def_ratings=def_ratings,
+            off_confidence=off_confidence,
+            def_confidence=def_confidence,
+            off_games=off_games,
+            def_games=def_games,
+            off_last_day=off_last_day,
+            def_last_day=def_last_day,
+            use_off_def_split=self.use_off_def_split,
+            use_projected_participation_weight=bool(
+                self.column_names.projected_participation_weight
+            ),
+            rating_change_multiplier_offense=self.rating_change_multiplier_offense,
+            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
+            min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
+            confidence_value_denom=self.confidence_value_denom,
+            confidence_weight=self.confidence_weight,
+            confidence_max_days=float(self.confidence_max_days),
+            confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
+            confidence_max_sum=float(self.confidence_max_sum),
+        )
 
     def _reset_rating_state(self) -> None:
         super()._reset_rating_state()
@@ -2747,6 +2989,112 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         if self.DIFF_PROJ_COL in requested_cols:
             series.append(pl.Series(self.DIFF_PROJ_COL, rating_difference))
         return series
+
+    def _build_encoded_prediction_sample_input(
+        self,
+        df: pl.DataFrame,
+    ) -> EncodedPredictionSampleInput:
+        cn = self.column_names
+        player_code_col = "__spforge_player_code"
+        match_code_col = "__spforge_match_code"
+        team_code_col = "__spforge_team_code"
+        work_df = self._add_day_number(
+            df.with_columns(
+                (pl.col(cn.player_id).rank("dense") - 1).cast(pl.Int64).alias(player_code_col),
+                (pl.col(cn.match_id).rank("dense") - 1).cast(pl.Int64).alias(match_code_col),
+                (pl.col(cn.team_id).rank("dense") - 1).cast(pl.Int64).alias(team_code_col),
+            ),
+            cn.start_date,
+            "__day_number",
+        )
+        player_indices = work_df[player_code_col].to_numpy().astype(np.int64, copy=False)
+        match_codes = work_df[match_code_col].to_numpy().astype(np.int64, copy=False)
+        team_codes = work_df[team_code_col].to_numpy().astype(np.int64, copy=False)
+        day_values = work_df["__day_number"].to_numpy().astype(np.int64, copy=False)
+        if not is_sorted_by_day_match_team(
+            day_numbers=day_values,
+            match_codes=match_codes,
+            team_codes=team_codes,
+        ):
+            work_df = work_df.sort(["__day_number", match_code_col, team_code_col])
+            player_indices = work_df[player_code_col].to_numpy().astype(np.int64, copy=False)
+            match_codes = work_df[match_code_col].to_numpy().astype(np.int64, copy=False)
+            team_codes = work_df[team_code_col].to_numpy().astype(np.int64, copy=False)
+            day_values = work_df["__day_number"].to_numpy().astype(np.int64, copy=False)
+        player_indices, n_players = densify_nonnegative_indices(player_indices)
+
+        performance_values = (
+            work_df[self.performance_column].to_numpy().astype(np.float64, copy=False)
+        )
+        performance_valid_values = np.isfinite(performance_values)
+        if _SCALED_PW in work_df.columns:
+            participation_values = work_df[_SCALED_PW].to_numpy().astype(np.float64, copy=False)
+        elif cn.participation_weight and cn.participation_weight in work_df.columns:
+            participation_values = (
+                work_df[cn.participation_weight].to_numpy().astype(np.float64, copy=False)
+            )
+        else:
+            participation_values = np.ones(df.height, dtype=np.float64)
+
+        if _SCALED_PPW in work_df.columns:
+            projected_participation_values = (
+                work_df[_SCALED_PPW].to_numpy().astype(np.float64, copy=False)
+            )
+        elif (
+            cn.projected_participation_weight
+            and cn.projected_participation_weight in work_df.columns
+        ):
+            projected_participation_values = (
+                work_df[cn.projected_participation_weight].to_numpy().astype(np.float64, copy=False)
+            )
+        else:
+            projected_participation_values = participation_values
+
+        if _SCALED_DPW in work_df.columns:
+            defense_weight_values = work_df[_SCALED_DPW].to_numpy().astype(np.float64, copy=False)
+        elif cn.defense_participation_weight and cn.defense_participation_weight in work_df.columns:
+            defense_weight_values = (
+                work_df[cn.defense_participation_weight].to_numpy().astype(np.float64, copy=False)
+            )
+        else:
+            defense_weight_values = participation_values
+
+        if self.defense_performance_column and self.defense_performance_column in work_df.columns:
+            defense_performance_values = (
+                work_df[self.defense_performance_column].to_numpy().astype(np.float64, copy=False)
+            )
+            defense_performance_valid_values = np.isfinite(defense_performance_values)
+        else:
+            defense_performance_values = np.full(df.height, math.nan, dtype=np.float64)
+            defense_performance_valid_values = np.zeros(df.height, dtype=np.bool_)
+
+        if self._performance_features:
+            extra_values = np.column_stack(
+                [
+                    work_df[feature].to_numpy().astype(np.float64, copy=False)
+                    for feature in self._performance_features
+                ]
+            )
+        else:
+            extra_values = np.empty((df.height, 0), dtype=np.float64)
+
+        return EncodedPredictionSampleInput(
+            player_indices=player_indices,
+            spans=build_match_side_spans(
+                match_codes=match_codes,
+                team_codes=team_codes,
+                day_numbers=day_values,
+            ),
+            performance=performance_values,
+            performance_valid=performance_valid_values,
+            participation_weight=participation_values,
+            projected_participation_weight=projected_participation_values,
+            defense_weight=defense_weight_values,
+            defense_performance=defense_performance_values,
+            defense_performance_valid=defense_performance_valid_values,
+            extra_values=extra_values,
+            n_players=n_players,
+        )
 
     def _historical_transform_encoded_direct_fresh(self, df: pl.DataFrame) -> pl.DataFrame:
         cn = self.column_names
@@ -3748,6 +4096,32 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         df: IntoFrameT,
         column_names: ColumnNames | None = None,
     ) -> DataFrame | IntoFrameT:
+        return self._fit_transform(
+            df,
+            column_names=column_names,
+            fit_performance_predictor=True,
+        )
+
+    @to_polars
+    @nw.narwhalify
+    def _fit_transform_with_fixed_performance_predictor(
+        self,
+        df: IntoFrameT,
+        column_names: ColumnNames | None = None,
+    ) -> DataFrame | IntoFrameT:
+        return self._fit_transform(
+            df,
+            column_names=column_names,
+            fit_performance_predictor=False,
+        )
+
+    def _fit_transform(
+        self,
+        df: IntoFrameT,
+        *,
+        column_names: ColumnNames | None,
+        fit_performance_predictor: bool,
+    ) -> DataFrame | IntoFrameT:
         pl_df, was_lazy = self._to_polars_eager(df)
         df = nw.from_native(pl_df)
 
@@ -3755,36 +4129,22 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self._maybe_enable_participation_weight_scaling(df)
         self._set_participation_weight_max(df)
 
-        if self._defense_performance_manager:
-            df = nw.from_native(self._defense_performance_manager.fit_transform(df))
-            if self.defense_lower_is_better:
-                df = df.with_columns(
-                    (1.0 - nw.col(self.defense_performance_column)).alias(
-                        self.defense_performance_column
-                    )
-                )
-
-        if not self.performance_manager:
-            assert self.performance_column in df.columns, (
-                f"{self.performance_column} not in df. If performance_weights are not set, "
-                "performance_column must exist in dataframe"
-            )
+        assert self.performance_column in df.columns, (
+            f"{self.performance_column} not in df. PlayerPerformanceRatingGenerator expects "
+            "raw performance values in performance_column."
+        )
 
         if self.column_names.league:
             from spforge.ratings.league_identifier import LeagueIdentifer2
 
             self.league_identifier = LeagueIdentifer2(column_names=self.column_names)
 
-        if self.performance_manager and self.performance_manager:
-            ori_perf_values = df[self.performance_manager.ori_performance_column].to_list()
-            df = nw.from_native(self.performance_manager.fit_transform(df))
-            assert df[self.performance_manager.ori_performance_column].to_list() == ori_perf_values
-
         self._validate_performance_features(
             df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
         )
-        self._performance_predictor.fit(df, self.performance_column)
-        self._refresh_compiled_performance_predictor()
+        if fit_performance_predictor:
+            self._performance_predictor.fit(df, self.performance_column)
+            self._refresh_compiled_performance_predictor()
         self._validate_predictor_target(df)
         self._prepare_rating_start_values(df)
         self._refresh_compiled_performance_predictor()
@@ -3797,15 +4157,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     @nw.narwhalify
     def transform(self, df: IntoFrameT) -> IntoFrameT:
         pl_df, was_lazy = self._to_polars_eager(df)
-        df = nw.from_native(pl_df)
-
-        if (
-            self.performance_manager
-            and self.performance_manager.ori_performance_column in df.columns
-        ):
-            df = nw.from_native(self.performance_manager.transform(df))
-
-        pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
         self._validate_performance_features(pl_df)
         self._refresh_compiled_performance_predictor()
         result = self._historical_transform(pl_df)
