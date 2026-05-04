@@ -12,6 +12,7 @@ from spforge.data_structures import (
     PreMatchPlayerRating,
 )
 from spforge.ratings import (
+    PerformancePredictor,
     PlayerPerformanceRatingGenerator,
     PlayerRatingGenerator,
     RatingKnownFeatures,
@@ -104,7 +105,7 @@ def test_performance_scale_rating__starts_from_performance_mean_and_predicts_fro
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        use_off_def_split=False,
+        off_def_split=False,
         features_out=[
             RatingKnownFeatures.PLAYER_OFF_RATING,
             RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE,
@@ -136,7 +137,7 @@ def test_performance_scale_rating__uses_explicit_update_parameters(base_cn):
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        use_off_def_split=False,
+        off_def_split=False,
         rating_change_multiplier_offense=0.5,
         rating_change_multiplier_defense=0.5,
         confidence_weight=0.0,
@@ -179,7 +180,7 @@ def test_performance_scale_rating__future_new_player_uses_fitted_performance_mea
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        use_off_def_split=False,
+        off_def_split=False,
         features_out=[
             RatingKnownFeatures.PLAYER_OFF_RATING,
             RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE,
@@ -226,7 +227,7 @@ def test_performance_scale_rating__uses_league_performance_mean_for_new_players(
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        use_off_def_split=False,
+        off_def_split=False,
         features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
     )
 
@@ -250,7 +251,7 @@ def test_performance_scale_rating__default_update_is_small_on_raw_scale(base_cn)
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        use_off_def_split=False,
+        off_def_split=False,
         features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
     )
 
@@ -284,7 +285,7 @@ def test_performance_scale_rating__default_cold_start_ignores_recent_rating_quan
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        use_off_def_split=False,
+        off_def_split=False,
         start_league_quantile=0.0,
         start_min_count_for_percentiles=1,
         features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
@@ -319,7 +320,7 @@ def test_performance_scale_rating__league_quantile_is_opt_in_for_cold_start(base
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        use_off_def_split=False,
+        off_def_split=False,
         start_use_league_quantile=True,
         start_league_quantile=0.0,
         start_min_count_for_percentiles=1,
@@ -445,20 +446,16 @@ def test_difference_predictor_scalar_fast_path_matches_object_path(base_cn):
 
 
 def test_linear_performance_predictor_scalar_fast_path_matches_object_path(base_cn):
-    generator = PlayerPerformanceRatingGenerator(
-        performance_column="perf",
-        column_names=base_cn,
-        performance_coefficients={
+    predictor = PerformancePredictor(
+        coefficients={
             "rating_difference": 0.001,
             "rating_diff_team_from_entity": 0.002,
             "team_rating_diff": 0.003,
         },
         intercept=0.4,
         sigmoid=False,
-        use_off_def_split=False,
     )
 
-    predictor = generator._performance_predictor
     prediction = predictor.predict(
         {
             "rating_difference": 15.0,
@@ -496,7 +493,7 @@ def test_linear_performance_predictor_allows_non_centered_mean_target(base_cn):
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=base_cn,
-        use_off_def_split=False,
+        off_def_split=False,
     )
 
     out = gen.fit_transform(df)
@@ -4125,3 +4122,159 @@ class TestLazyFrameSupport:
         result = gen.fit_transform(df.lazy())
         assert isinstance(result, pl.LazyFrame)
         assert len(result.collect()) == 4
+
+
+# -------------------- new API: PlayerPerformanceRatingGenerator --------------------
+
+
+def _pprg_split_df():
+    return pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P3", "P4"] * 2,
+            "tid": ["T1", "T1", "T2", "T2"] * 2,
+            "mid": ["M1", "M1", "M1", "M1", "M2", "M2", "M2", "M2"],
+            "dt": ["2024-05-01"] * 4 + ["2024-05-02"] * 4,
+            "perf": [0.5, 0.4, 0.6, 0.3, 0.55, 0.42, 0.58, 0.36],
+            "def_perf": [0.45, 0.50, 0.40, 0.55, 0.48, 0.52, 0.42, 0.50],
+            "pw": [1.0] * 8,
+        }
+    )
+
+
+def test_pprg__requires_defense_column_when_split_true(base_cn):
+    with pytest.raises(ValueError, match="defense_performance_column"):
+        PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=base_cn,
+            off_def_split=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "composite",
+    [
+        "rating_difference",
+        "rating_diff_team_from_entity",
+        "team_rating_diff",
+        "team_rating_difference",
+        "rating_mean",
+        "log_rating_mean",
+        "rating_over_reference",
+        "rating_mean_over_reference",
+    ],
+)
+def test_pprg__rejects_composite_predictor_coefficients(base_cn, composite):
+    with pytest.raises(ValueError, match="composite rating features"):
+        PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=base_cn,
+            coefficients={composite: 0.5, "player_rating": 1.0},
+            off_def_split=False,
+        )
+
+
+@pytest.mark.parametrize(
+    "composite_feature",
+    [
+        RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED,
+        RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_FROM_TEAM_PROJECTED,
+        RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED,
+        RatingKnownFeatures.RATING_MEAN_PROJECTED,
+        RatingKnownFeatures.PLAYER_OPPONENT_MEAN_PROJECTED,
+    ],
+)
+def test_pprg__rejects_composite_output_features(base_cn, composite_feature):
+    with pytest.raises(ValueError, match="composite output features"):
+        PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=base_cn,
+            features_out=[composite_feature],
+            off_def_split=False,
+        )
+
+
+def test_pprg__hoist_no_predictor_kwarg_required(base_cn):
+    df = _pprg_split_df()
+    hoisted = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        coefficients={"player_rating": 1.0},
+        intercept=0.0,
+        target_model="linear",
+        requires_centered_target_mean=False,
+        off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+    explicit = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            target_model="linear",
+            requires_centered_target_mean=False,
+        ),
+        off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+
+    out_h = hoisted.fit_transform(df).sort(["mid", "pid"])
+    out_e = explicit.fit_transform(df).sort(["mid", "pid"])
+    assert out_h.columns == out_e.columns
+    for col in out_h.columns:
+        assert out_h[col].to_list() == pytest.approx(out_e[col].to_list())
+
+
+def test_pprg__escape_hatch_rejects_duplicate_kwargs(base_cn):
+    with pytest.raises(ValueError, match="hoisted predictor kwargs"):
+        PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=base_cn,
+            performance_predictor=PerformancePredictor(
+                coefficients={"player_rating": 1.0},
+            ),
+            coefficients={"player_rating": 1.0},
+            off_def_split=False,
+        )
+
+
+def test_pprg__team_def_perf_uses_defense_column(base_cn):
+    df = _pprg_split_df()
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        coefficients={"player_rating": 1.0, "opponent_rating": 1.0},
+        target_model="linear",
+        requires_centered_target_mean=False,
+        off_def_split=True,
+        defense_performance_column="def_perf",
+        rating_change_multiplier_offense=0.1,
+        rating_change_multiplier_defense=0.1,
+        rating_mean_adjustment_enabled=False,
+        features_out=[
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingKnownFeatures.PLAYER_DEF_RATING,
+        ],
+    )
+    out = gen.fit_transform(df)
+    # Sanity: def_rating should converge toward the mean of def_perf, not 1 - perf.
+    def_rating_col = "player_def_rating_perf"
+    def_mean = float(out[def_rating_col].mean() or 0.0)
+    target_mean = 0.475  # mean of def_perf column
+    perf_complement_mean = 1.0 - 0.46375  # what 1 - opp_off would be (well above)
+    assert abs(def_mean - target_mean) < abs(def_mean - perf_complement_mean)
+
+
+def test_pprg__off_only_mode_does_not_require_defense_column(base_cn):
+    df = _pprg_split_df()
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+        coefficients={"player_rating": 1.0},
+        target_model="linear",
+        requires_centered_target_mean=False,
+        off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+    out = gen.fit_transform(df)
+    assert out.height == df.height

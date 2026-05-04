@@ -67,7 +67,7 @@ def player_perf_generator(column_names):
             min_prediction=0.0,
             max_prediction=1.0,
         ),
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
 

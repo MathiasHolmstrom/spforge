@@ -608,6 +608,7 @@ def test_default_search_space__uses_performance_scale_ranges(player_column_names
     generator = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=player_column_names,
+        off_def_split=False,
     )
 
     defaults = get_default_search_space(generator)

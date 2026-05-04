@@ -419,9 +419,8 @@ def test_performance_rating_generator__coefficients_override_preset_side_effects
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        performance_predictor="ignore_opponent",
-        performance_coefficients={"rating_difference": 0.0, "is_playoffs": 0.0},
-        use_off_def_split=False,
+        coefficients={"player_rating": 0.0, "is_playoffs": 0.0},
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
 
@@ -452,6 +451,7 @@ def test_performance_rating_generator__rejects_performance_transform_options(
             performance_column="perf",
             column_names=cn,
             **unsupported_kwargs,
+            off_def_split=False,
         )
 
 
@@ -523,13 +523,10 @@ def test_performance_rating_generator__performance_features_affect_rating_delta(
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        performance_predictor=PerformancePredictor(
-            intercept=0.5,
-            sigmoid=False,
-            requires_centered_target_mean=False,
-        ),
-        performance_coefficients={"rating_difference": 0.0, "is_playoffs": -0.1},
-        use_off_def_split=False,
+        coefficients={"player_rating": 0.0, "is_playoffs": -0.1},
+        intercept=0.5,
+        requires_centered_target_mean=False,
+        off_def_split=False,
         start_harcoded_start_rating=1000.0,
         rating_change_multiplier_offense=100.0,
         rating_change_multiplier_defense=100.0,
@@ -566,7 +563,7 @@ def test_performance_rating_generator__prefits_context_coefficients_before_ratin
         performance_column="perf",
         column_names=cn,
         performance_predictor=predictor,
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
 
@@ -599,7 +596,8 @@ def test_performance_features__missing_or_non_numeric_raises():
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        performance_coefficients={"rating_difference": 0.0, "is_playoffs": 0.0},
+        coefficients={"player_rating": 0.0, "is_playoffs": 0.0},
+        off_def_split=False,
     )
     missing_df = pl.DataFrame(
         {
@@ -623,7 +621,8 @@ def test_performance_coefficients__built_ins_do_not_require_dataframe_columns():
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        performance_coefficients={"rating_difference": 0.0},
+        coefficients={"player_rating": 0.0},
+        off_def_split=False,
     )
 
     df = pl.DataFrame(
@@ -661,11 +660,11 @@ def test_performance_rating_generator__linear_predictor_accepts_unbounded_perfor
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
-            coefficients={"rating_difference": 0.0},
+            coefficients={"player_rating": 0.0},
             sigmoid=False,
             requires_centered_target_mean=False,
         ),
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
 
@@ -690,6 +689,7 @@ def test_performance_rating_generator__sigmoid_predictor_rejects_unbounded_perfo
         column_names=cn,
         performance_predictor=PerformancePredictor(),
         rating_mean_adjustment_enabled=False,
+        off_def_split=False,
     )
 
     with pytest.raises(ValueError, match="logistic performance target"):
@@ -718,11 +718,11 @@ def test_predicted_performance_optimizer__updates_intercept():
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
-            coefficients={"rating_difference": 0.0},
+            coefficients={"player_rating": 0.0},
             sigmoid=False,
             requires_centered_target_mean=False,
         ),
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
     optimizer = PredictedPerformanceOptimizer(
@@ -758,7 +758,7 @@ def test_predicted_performance_optimizer__supports_performance_rating_generator(
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        use_off_def_split=False,
+        off_def_split=False,
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
@@ -805,7 +805,7 @@ def test_predicted_performance_optimizer__prepared_numba_path_matches_batch_fall
             min_prediction=0.0,
             max_prediction=1.0,
         ),
-        "use_off_def_split": False,
+        "off_def_split": False,
         "rating_mean_adjustment_enabled": False,
     }
     fast = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
@@ -864,7 +864,7 @@ def _build_three_coefficient_optimizer():
             min_prediction=0.0,
             max_prediction=1.0,
         ),
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
     return gen, df
@@ -915,12 +915,12 @@ def test_predicted_performance_optimizer__fit_intercept_false_keeps_intercept():
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
-            coefficients={"rating_difference": 0.0},
+            coefficients={"player_rating": 0.0},
             intercept=initial_intercept,
             sigmoid=False,
             requires_centered_target_mean=False,
         ),
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
     optimizer = PredictedPerformanceOptimizer(
@@ -1001,6 +1001,7 @@ def test_performance_rating_generator__prediction_samples_are_offense_only():
         performance_column="perf",
         column_names=cn,
         rating_mean_adjustment_enabled=False,
+        off_def_split=False,
     )
 
     gen.enable_prediction_sample_collection(True)
@@ -1036,10 +1037,11 @@ def test_performance_rating_generator__uses_compiled_prediction_without_sample_c
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        performance_coefficients={"log_player_rating": 1.0, "is_home": 0.0},
-        sigmoid=False,
+        coefficients={"log_player_rating": 1.0, "is_home": 0.0},
+        target_model="linear",
         requires_centered_target_mean=False,
         rating_mean_adjustment_enabled=False,
+        off_def_split=False,
     )
 
     def fail_build_features(*_args, **_kwargs):
@@ -1084,12 +1086,12 @@ def test_performance_rating_generator__refreshes_compiled_predictor_after_coeffi
         column_names=cn,
         features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
         performance_predictor=PerformancePredictor(
-            coefficients={"rating_difference": 0.0},
+            coefficients={"player_rating": 0.0},
             intercept=0.0,
             target_model="linear",
             requires_centered_target_mean=False,
         ),
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
     gen.fit_transform(train_df)
@@ -1128,10 +1130,9 @@ def test_performance_rating_generator__uses_encoded_path_with_sample_collection(
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        performance_coefficients={"rating_difference": 1.0, "is_home": 0.0},
-        sigmoid=False,
+        coefficients={"player_rating": 1.0, "is_home": 0.0},
         requires_centered_target_mean=False,
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
 
@@ -1148,7 +1149,7 @@ def test_performance_rating_generator__uses_encoded_path_with_sample_collection(
     assert sorted(sample.target for sample in gen.prediction_samples) == pytest.approx(
         sorted(df["perf"].to_list())
     )
-    assert set(gen.prediction_samples[0].features) == {"rating_difference", "is_home"}
+    assert set(gen.prediction_samples[0].features) == {"player_rating", "is_home"}
 
 
 def test_performance_rating_generator__encoded_prediction_samples_match_mapping_path():
@@ -1180,7 +1181,7 @@ def test_performance_rating_generator__encoded_prediction_samples_match_mapping_
             target_model="logistic",
             requires_centered_target_mean=False,
         ),
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
     encoded = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
@@ -1227,12 +1228,12 @@ def test_performance_rating_generator__encoded_path_supports_integer_ids():
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
-            coefficients={"rating_difference": 0.0},
+            coefficients={"player_rating": 0.0},
             requires_centered_target_mean=False,
         ),
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
-        features_out=[RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED],
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
     )
 
     out = gen.fit_transform(df)
@@ -1240,7 +1241,7 @@ def test_performance_rating_generator__encoded_path_supports_integer_ids():
     assert out.height == df.height
     assert out["pid"].to_list() == df["pid"].to_list()
     assert out["tid"].to_list() == df["tid"].to_list()
-    assert RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED.value + "_perf" in out.columns
+    assert RatingKnownFeatures.PLAYER_OFF_RATING.value + "_perf" in out.columns
 
 
 def test_predicted_performance_optimizer__uses_encoded_sample_path(monkeypatch):
@@ -1266,10 +1267,10 @@ def test_predicted_performance_optimizer__uses_encoded_sample_path(monkeypatch):
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
-            coefficients={"rating_difference": 0.0},
+            coefficients={"player_rating": 0.0},
             requires_centered_target_mean=False,
         ),
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
 
@@ -1314,12 +1315,12 @@ def test_predicted_performance_optimizer__uses_target_model_derivative():
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
-            coefficients={"rating_difference": 0.0},
+            coefficients={"player_rating": 0.0},
             target_model="log1p",
             fit_intercept=False,
             requires_centered_target_mean=False,
         ),
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
     optimizer = PredictedPerformanceOptimizer(
@@ -1335,7 +1336,9 @@ def test_predicted_performance_optimizer__uses_target_model_derivative():
 
 def test_predicted_performance_optimizer__rejects_non_offense_sample_target():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
-    gen = PlayerPerformanceRatingGenerator(performance_column="perf", column_names=cn)
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf", column_names=cn, off_def_split=False
+    )
 
     with pytest.raises(ValueError, match="Only offense"):
         PredictedPerformanceOptimizer(gen, sample_target="defense")
@@ -1343,7 +1346,9 @@ def test_predicted_performance_optimizer__rejects_non_offense_sample_target():
 
 def test_predicted_performance_optimizer__uses_loss_specific_defaults():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
-    gen = PlayerPerformanceRatingGenerator(performance_column="perf", column_names=cn)
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf", column_names=cn, off_def_split=False
+    )
 
     weighted_mse = PredictedPerformanceOptimizer(gen)
     binomial = PredictedPerformanceOptimizer(gen, loss="binomial")
@@ -1380,6 +1385,7 @@ def test_predicted_performance_optimizer__keeps_best_loss_with_aggressive_step()
         performance_column="perf",
         column_names=cn,
         rating_mean_adjustment_enabled=False,
+        off_def_split=False,
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
@@ -1416,11 +1422,11 @@ def test_predicted_performance_optimizer__returns_fitted_auto_target_model():
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
-            coefficients={"rating_difference": 0.0},
+            coefficients={"player_rating": 0.0},
             target_model="auto",
             requires_centered_target_mean=False,
         ),
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
     optimizer = PredictedPerformanceOptimizer(
@@ -1433,7 +1439,7 @@ def test_predicted_performance_optimizer__returns_fitted_auto_target_model():
     predictor = result.rating_generator._performance_predictor
 
     assert predictor.selected_target_model == "zero_inflated_log1p"
-    assert predictor.predict({"rating_difference": 0.0}) > 0.0
+    assert predictor.predict({"player_rating": 0.0}) > 0.0
 
 
 def test_predicted_performance_optimizer__learns_context_feature_coefficient():
@@ -1459,10 +1465,11 @@ def test_predicted_performance_optimizer__learns_context_feature_coefficient():
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(
+            coefficients={"rating_difference": 0.0, "is_playoffs": 0.0},
+            sigmoid=True,
             requires_centered_target_mean=False,
         ),
-        performance_coefficients={"rating_difference": 0.0, "is_playoffs": 0.0},
-        use_off_def_split=False,
+        off_def_split=False,
         start_harcoded_start_rating=1000.0,
         rating_mean_adjustment_enabled=False,
     )
@@ -1507,7 +1514,7 @@ def test_predicted_performance_optimizer__refines_prefit_context_coefficient():
         performance_column="perf",
         column_names=cn,
         performance_predictor=predictor,
-        use_off_def_split=False,
+        off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
     optimizer = PredictedPerformanceOptimizer(
@@ -1562,7 +1569,7 @@ def test_predicted_performance_optimizer__binomial_loss_learns_relative_context_
         performance_column="perf",
         column_names=cn,
         performance_predictor=predictor,
-        use_off_def_split=False,
+        off_def_split=False,
         rating_change_multiplier_offense=0.0,
         rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
@@ -1581,9 +1588,9 @@ def test_predicted_performance_optimizer__binomial_loss_learns_relative_context_
     assert result.loss_history[-1] < result.loss_history[0]
 
 
-@pytest.mark.parametrize("use_off_def_split", [False, True])
+@pytest.mark.parametrize("off_def_split", [False, True])
 def test_performance_rating_generator__compiled_match_kernel_matches_mapping_path(
-    use_off_def_split,
+    off_def_split,
 ):
     cn = ColumnNames(
         player_id="pid",
@@ -1666,7 +1673,7 @@ def test_performance_rating_generator__compiled_match_kernel_matches_mapping_pat
             target_model="logistic",
             requires_centered_target_mean=False,
         ),
-        use_off_def_split=use_off_def_split,
+        off_def_split=off_def_split,
         start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.2,
         rating_change_multiplier_defense=0.15,
@@ -1773,10 +1780,14 @@ def test_performance_rating_generator__direct_encoded_path_matches_mapping_path(
         rating_change_multiplier_defense=0.15,
         confidence_weight=0.35,
         rating_mean_adjustment_enabled=False,
-        features_out=[RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED],
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
     )
-    compiled = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
-    mapping = _MappingPathPlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+    compiled = PlayerPerformanceRatingGenerator(
+        **copy.deepcopy(generator_kwargs), off_def_split=False
+    )
+    mapping = _MappingPathPlayerPerformanceRatingGenerator(
+        **copy.deepcopy(generator_kwargs), off_def_split=False
+    )
 
     compiled_out = compiled.fit_transform(df).sort(["mid", "tid", "pid"])
     mapping_out = mapping.fit_transform(df).sort(["mid", "tid", "pid"])

@@ -6,7 +6,7 @@ import logging
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 import narwhals.stable.v2 as nw
 import numpy as np
@@ -43,10 +43,12 @@ from spforge.ratings._compiled_performance_predictor import (
 )
 from spforge.ratings._player_rating_state import ArrayPlayerRatingState, ArrayRatingMapping
 from spforge.ratings.player_performance_predictor import (
+    DEFAULT_REFERENCE_RATING,
     PerformancePredictor,
+    PerformanceTargetModel,
     PredictedPerformanceSample,
     PredictedPerformanceSampleBatch,
-    create_performance_predictor,
+    TargetModelName,
 )
 from spforge.ratings.start_rating_generator import StartRatingGenerator
 from spforge.ratings.utils import (
@@ -83,6 +85,23 @@ _BUILT_IN_PERFORMANCE_FEATURES = {
     "log_rating_mean",
     "rating_over_reference",
     "rating_mean_over_reference",
+}
+_PPRG_REJECTED_COMPOSITE_FEATURES = {
+    "rating_difference",
+    "rating_diff_team_from_entity",
+    "team_rating_diff",
+    "team_rating_difference",
+    "rating_mean",
+    "log_rating_mean",
+    "rating_over_reference",
+    "rating_mean_over_reference",
+}
+_PPRG_REJECTED_COMPOSITE_OUTPUT_FEATURES = {
+    "player_rating_difference_projected",
+    "player_rating_difference_from_team_projected",
+    "team_rating_difference_projected",
+    "rating_mean_projected",
+    "player_opponent_mean_projected",
 }
 _HistoricalTransformMode = Literal["sample_collection", "direct_encoded", "match_df"]
 _RatingCalculationMode = Literal["sample_collection", "encoded_kernel", "array_fallback"]
@@ -804,6 +823,25 @@ class PlayerRatingGenerator(RatingGenerator):
                 wsum += w
         return psum / wsum if wsum > 0 else None
 
+    def _compute_team_def_perfs(
+        self,
+        team1_off_perf: float | None,
+        team2_off_perf: float | None,
+        team1_mean_def: float | None,
+        team2_mean_def: float | None,
+    ) -> tuple[float | None, float | None]:
+        """Default behavior: zero-sum complement when split=True, own-team
+        offense when split=False. Subclasses override to drive defense
+        performance from a per-player defensive column (team*_mean_def).
+        """
+        if self.use_off_def_split:
+            team1_def_perf = 1.0 - team2_off_perf if team2_off_perf is not None else None
+            team2_def_perf = 1.0 - team1_off_perf if team1_off_perf is not None else None
+        else:
+            team1_def_perf = team1_off_perf
+            team2_def_perf = team2_off_perf
+        return team1_def_perf, team2_def_perf
+
     def _calculate_ratings(self, match_df: pl.DataFrame) -> pl.DataFrame:
         cn = self.column_names
 
@@ -851,21 +889,15 @@ class PlayerRatingGenerator(RatingGenerator):
             team1_off_perf = self._team_off_perf_from_collection(c1)
             team2_off_perf = self._team_off_perf_from_collection(c2)
 
-            team1_def_perf: float | None = None
-            team2_def_perf: float | None = None
+            team1_mean_def = self._team_individual_def_mean(c1) if self.use_off_def_split else None
+            team2_mean_def = self._team_individual_def_mean(c2) if self.use_off_def_split else None
 
-            if self.use_off_def_split:
-                team1_def_perf = 1.0 - team2_off_perf if team2_off_perf is not None else None
-                team2_def_perf = 1.0 - team1_off_perf if team1_off_perf is not None else None
-            else:
-                team1_def_perf = team1_off_perf
-                team2_def_perf = team2_off_perf
+            team1_def_perf, team2_def_perf = self._compute_team_def_perfs(
+                team1_off_perf, team2_off_perf, team1_mean_def, team2_mean_def
+            )
 
             team1_off_rating, team1_def_rating = self._team_off_def_rating_from_collection(c1)
             team2_off_rating, team2_def_rating = self._team_off_def_rating_from_collection(c2)
-
-            team1_mean_def = self._team_individual_def_mean(c1) if self.use_off_def_split else None
-            team2_mean_def = self._team_individual_def_mean(c2) if self.use_off_def_split else None
 
             team1_off_team = _PreMatchTeamView(
                 id=team1,
@@ -2112,13 +2144,39 @@ class PlayerRatingGenerator(RatingGenerator):
 
 
 class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
+    _PREDICTOR_HOIST_DEFAULTS: ClassVar[dict[str, Any]] = {
+        "target_model": None,
+        "coefficients": None,
+        "intercept": 0.0,
+        "fit_intercept": True,
+        "fit_features": None,
+        "fit_regularization": 1e-6,
+        "requires_centered_target_mean": False,
+        "min_prediction": None,
+        "max_prediction": None,
+        "reference_rating": DEFAULT_REFERENCE_RATING,
+    }
+
     def __init__(
         self,
         performance_column: str,
-        performance_predictor: (
-            PerformancePredictor | Literal["difference", "mean", "ignore_opponent"] | None
-        ) = None,
-        use_off_def_split: bool = True,
+        column_names: ColumnNames | None = None,
+        *,
+        # Predictor params (hoisted from PerformancePredictor)
+        target_model: PerformanceTargetModel | TargetModelName | None = None,
+        coefficients: Mapping[str, float] | None = None,
+        intercept: float = 0.0,
+        fit_intercept: bool = True,
+        fit_features: list[str] | None = None,
+        fit_regularization: float = 1e-6,
+        requires_centered_target_mean: bool = False,
+        min_prediction: float | None = None,
+        max_prediction: float | None = None,
+        reference_rating: float = DEFAULT_REFERENCE_RATING,
+        # Off/def
+        off_def_split: bool = True,
+        defense_performance_column: str | None = None,
+        # Rating dynamics
         rating_change_multiplier_offense: float = 0.05,
         rating_change_multiplier_defense: float = 0.05,
         confidence_days_ago_multiplier: float = 0.06,
@@ -2126,8 +2184,10 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         confidence_value_denom: float = 140,
         confidence_max_sum: float = 150,
         confidence_weight: float = 0.0,
+        # Output features
         features_out: list[RatingKnownFeatures] | None = None,
         non_predictor_features_out: list[RatingKnownFeatures | RatingUnknownFeatures] | None = None,
+        # Other
         min_rating_change_multiplier_ratio: float = 0.1,
         league_rating_change_update_threshold: float = 1.0,
         league_rating_adjustor_multiplier: float = 0.05,
@@ -2141,7 +2201,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         start_min_match_count_team_rating: int = 2,
         start_harcoded_start_rating: float | None = None,
         start_use_league_quantile: bool = False,
-        column_names: ColumnNames | None = None,
         output_suffix: str | None = None,
         scale_participation_weights: bool = False,
         auto_scale_participation_weights: bool = True,
@@ -2149,15 +2208,13 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         rating_mean_adjustment_target: float | None = None,
         rating_mean_adjustment_check_frequency: int = 50,
         rating_mean_adjustment_active_days: int = 250,
-        defense_performance_column: str | None = None,
         extra_granularity: list[str] | None = None,
-        performance_coefficients: Mapping[str, float] | None = None,
-        sigmoid: bool = False,
-        requires_centered_target_mean: bool = False,
+        # Escape hatch for advanced users (sharing a predictor across rating gens)
+        performance_predictor: PerformancePredictor | None = None,
         **kwargs: Any,
     ):
-        self._performance_rating_mean_target_explicit = rating_mean_adjustment_target is not None
-        unsupported_transform_args = {
+        # Reject removed/renamed kwargs explicitly so users get a clear error.
+        unsupported_kwargs = {
             "auto_scale_performance",
             "performance_weights",
             "performance_manager",
@@ -2165,13 +2222,84 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             "defense_performance_weights",
             "defense_performance_manager",
             "defense_lower_is_better",
+            "sigmoid",  # removed: derived from target_model
+            "performance_coefficients",  # renamed: use `coefficients`
+            "use_off_def_split",  # renamed: use `off_def_split`
         } & kwargs.keys()
-        if unsupported_transform_args:
-            unsupported = ", ".join(sorted(unsupported_transform_args))
-            raise TypeError(f"{unsupported} is not supported for PlayerPerformanceRatingGenerator")
-        if performance_coefficients is None and performance_predictor in (None, "difference"):
-            performance_coefficients = {"player_rating": 1.0}
-            performance_predictor = None
+        if unsupported_kwargs:
+            unsupported = ", ".join(sorted(unsupported_kwargs))
+            raise TypeError(
+                f"{unsupported} is not supported for PlayerPerformanceRatingGenerator. "
+                f"`sigmoid` is now derived from `target_model`; "
+                f"`performance_coefficients` is renamed to `coefficients`; "
+                f"`use_off_def_split` is renamed to `off_def_split`."
+            )
+
+        if off_def_split and not defense_performance_column:
+            raise ValueError(
+                "PlayerPerformanceRatingGenerator with off_def_split=True requires "
+                "`defense_performance_column` to be set. Pass a per-player defensive "
+                "performance column (e.g. 'forced_to_per_def_poss')."
+            )
+
+        # Reject mixing the escape hatch with hoisted predictor kwargs.
+        if performance_predictor is not None:
+            user_provided_hoisted = []
+            hoist_args = {
+                "target_model": target_model,
+                "coefficients": coefficients,
+                "intercept": intercept,
+                "fit_intercept": fit_intercept,
+                "fit_features": fit_features,
+                "fit_regularization": fit_regularization,
+                "requires_centered_target_mean": requires_centered_target_mean,
+                "min_prediction": min_prediction,
+                "max_prediction": max_prediction,
+                "reference_rating": reference_rating,
+            }
+            for name, value in hoist_args.items():
+                if value != self._PREDICTOR_HOIST_DEFAULTS[name]:
+                    user_provided_hoisted.append(name)
+            if user_provided_hoisted:
+                raise ValueError(
+                    "Cannot pass `performance_predictor` together with hoisted "
+                    f"predictor kwargs: {sorted(user_provided_hoisted)}. "
+                    "Either supply a fully-built PerformancePredictor as the escape "
+                    "hatch, or use the hoisted kwargs."
+                )
+
+        # Default coefficients when neither escape hatch nor explicit dict supplied.
+        effective_coefficients: Mapping[str, float] | None = coefficients
+        if performance_predictor is None and effective_coefficients is None:
+            effective_coefficients = {"player_rating": 1.0}
+
+        # Validate hoisted coefficients reject composite rating features.
+        # The escape-hatch performance_predictor is trusted (advanced users).
+        if performance_predictor is None and effective_coefficients is not None:
+            rejected_coefs = set(effective_coefficients) & _PPRG_REJECTED_COMPOSITE_FEATURES
+            if rejected_coefs:
+                raise ValueError(
+                    f"PlayerPerformanceRatingGenerator does not accept composite "
+                    f"rating features in predictor coefficients: {sorted(rejected_coefs)}. "
+                    f"Use individual features (player_rating, opponent_rating, "
+                    f"team_rating, opponent_team_rating, and their log_ variants) and "
+                    f"let the optimizer learn the coefficients."
+                )
+
+        # Validate features_out reject composite output features.
+        if features_out:
+            rejected_out = sorted(
+                {str(f) for f in features_out} & _PPRG_REJECTED_COMPOSITE_OUTPUT_FEATURES
+            )
+            if rejected_out:
+                raise ValueError(
+                    f"PlayerPerformanceRatingGenerator does not accept composite "
+                    f"output features in features_out: {rejected_out}. "
+                    f"Use individual rating features (PLAYER_OFF_RATING, "
+                    f"OPPONENT_DEF_RATING_PROJECTED, etc.)."
+                )
+
+        self._performance_rating_mean_target_explicit = rating_mean_adjustment_target is not None
 
         super().__init__(
             performance_column=performance_column,
@@ -2179,7 +2307,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             performance_manager=None,
             auto_scale_performance=False,
             performance_predictor="difference",
-            use_off_def_split=use_off_def_split,
+            use_off_def_split=off_def_split,
             rating_change_multiplier_offense=rating_change_multiplier_offense,
             rating_change_multiplier_defense=rating_change_multiplier_defense,
             confidence_days_ago_multiplier=confidence_days_ago_multiplier,
@@ -2218,18 +2346,22 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             **kwargs,
         )
 
-        predictor_params = {
-            name: kwargs[name]
-            for name in create_performance_predictor.__annotations__
-            if name in kwargs
-        }
-        predictor_params["sigmoid"] = sigmoid
-        predictor_params["requires_centered_target_mean"] = requires_centered_target_mean
-        self._performance_predictor = create_performance_predictor(
-            performance_predictor,
-            performance_coefficients=performance_coefficients,
-            **predictor_params,
-        )
+        if performance_predictor is not None:
+            self._performance_predictor = performance_predictor
+        else:
+            self._performance_predictor = PerformancePredictor(
+                coefficients=effective_coefficients,
+                intercept=intercept,
+                sigmoid=False,
+                min_prediction=min_prediction,
+                max_prediction=max_prediction,
+                reference_rating=reference_rating,
+                requires_centered_target_mean=requires_centered_target_mean,
+                fit_features=fit_features,
+                fit_intercept=fit_intercept,
+                fit_regularization=fit_regularization,
+                target_model=target_model,
+            )
         self.performance_predictor = self._performance_predictor
         self._performance_features = [
             feature
@@ -2249,6 +2381,26 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self.start_rating_generator.use_league_quantile = self.start_use_league_quantile
         self._set_explicit_default_start_reference()
         self._refresh_compiled_performance_predictor()
+
+    def _compute_team_def_perfs(
+        self,
+        team1_off_perf: float | None,
+        team2_off_perf: float | None,
+        team1_mean_def: float | None,
+        team2_mean_def: float | None,
+    ) -> tuple[float | None, float | None]:
+        """Drive team-level defensive performance from the per-player
+        defensive column. No zero-sum complement, no own-offense fallback.
+        """
+        if not self.use_off_def_split:
+            return None, None
+        if team1_mean_def is None or team2_mean_def is None:
+            raise ValueError(
+                "PlayerPerformanceRatingGenerator with off_def_split=True requires "
+                "defense_performance_column to produce per-player defensive values "
+                "for every player. Got None for at least one team."
+            )
+        return team1_mean_def, team2_mean_def
 
     def clear_prediction_samples(self) -> None:
         self._prediction_samples = []
@@ -2611,18 +2763,15 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             team1_off_perf = t1["team_off_perf"]
             team2_off_perf = t2["team_off_perf"]
 
-            if self.use_off_def_split:
-                team1_def_perf = 1.0 - team2_off_perf if team2_off_perf is not None else None
-                team2_def_perf = 1.0 - team1_off_perf if team1_off_perf is not None else None
-            else:
-                team1_def_perf = team1_off_perf
-                team2_def_perf = team2_off_perf
+            team1_mean_def = t1["team_mean_def"] if self.use_off_def_split else None
+            team2_mean_def = t2["team_mean_def"] if self.use_off_def_split else None
+
+            team1_def_perf, team2_def_perf = self._compute_team_def_perfs(
+                team1_off_perf, team2_off_perf, team1_mean_def, team2_mean_def
+            )
 
             team1_off_rating, team1_def_rating = self._array_team_rating(t1["indices"], t1["ppw"])
             team2_off_rating, team2_def_rating = self._array_team_rating(t2["indices"], t2["ppw"])
-
-            team1_mean_def = t1["team_mean_def"] if self.use_off_def_split else None
-            team2_mean_def = t2["team_mean_def"] if self.use_off_def_split else None
 
             t1_result = self._array_predict_team_updates(
                 team=t1,
