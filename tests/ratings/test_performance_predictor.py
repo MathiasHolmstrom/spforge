@@ -1591,6 +1591,111 @@ def test_predicted_performance_optimizer__binomial_loss_learns_relative_context_
     assert result.loss_history[-1] < result.loss_history[0]
 
 
+def test_predicted_performance_optimizer__binomial_uses_prepared_cache(monkeypatch):
+    """Binomial loss must reuse the prepared encoded-input cache.
+
+    The MSE path has always reused `_collect_prediction_sample_batch_with_fixed_performance_predictor`
+    once `_prepare_prediction_sample_batch_input` succeeds. Binomial used to
+    fall back to the slow `_fit_transform_with_fixed_performance_predictor`
+    path that rebuilt encoded inputs every gradient step. This test asserts
+    that the fast collector path is hit and the slow path is not.
+    """
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="exposure",
+    )
+    rows = []
+    for game_index in range(8):
+        match_id = f"M{game_index}"
+        date = f"2024-05-{game_index + 1:02d}"
+        for player_id, team_id, is_home, block_rate in [
+            ("P1", "T1", 1, 0.02),
+            ("P2", "T1", 1, 0.02),
+            ("P3", "T2", 0, 0.01),
+            ("P4", "T2", 0, 0.01),
+        ]:
+            rows.append(
+                {
+                    "pid": player_id,
+                    "tid": team_id,
+                    "mid": match_id,
+                    "dt": date,
+                    "perf": block_rate,
+                    "exposure": 100.0,
+                    "is_home": is_home,
+                }
+            )
+    df = pl.DataFrame(rows)
+    predictor = PerformancePredictor(
+        coefficients={"log_player_rating": 1.0, "is_home": 0.0},
+        target_model="log",
+        fit_intercept=False,
+        requires_centered_target_mean=False,
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=predictor,
+        off_def_split=False,
+        rating_change_multiplier_offense=0.0,
+        rating_change_multiplier_defense=0.0,
+        confidence_weight=0.0,
+        scale_participation_weights=False,
+        auto_scale_participation_weights=False,
+        rating_mean_adjustment_enabled=False,
+    )
+
+    # Patch the class methods so the spies survive copy.deepcopy inside
+    # PredictedPerformanceOptimizer.optimize().
+    fit_transform_calls = 0
+    collect_batch_calls = 0
+    original_fit_transform = (
+        PlayerPerformanceRatingGenerator._fit_transform_with_fixed_performance_predictor
+    )
+    original_collect_batch = PlayerPerformanceRatingGenerator._collect_prediction_sample_batch_with_fixed_performance_predictor
+
+    def counting_fit_transform(self, *args, **kwargs):
+        nonlocal fit_transform_calls
+        fit_transform_calls += 1
+        return original_fit_transform(self, *args, **kwargs)
+
+    def counting_collect_batch(self, *args, **kwargs):
+        nonlocal collect_batch_calls
+        collect_batch_calls += 1
+        return original_collect_batch(self, *args, **kwargs)
+
+    monkeypatch.setattr(
+        PlayerPerformanceRatingGenerator,
+        "_fit_transform_with_fixed_performance_predictor",
+        counting_fit_transform,
+    )
+    monkeypatch.setattr(
+        PlayerPerformanceRatingGenerator,
+        "_collect_prediction_sample_batch_with_fixed_performance_predictor",
+        counting_collect_batch,
+    )
+
+    optimizer = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        loss="binomial",
+        max_iterations=3,
+    )
+    result = optimizer.optimize(df)
+
+    assert result.loss_history, "optimizer must produce at least one loss value"
+    # Fast path uses the cached collector once per inner evaluation
+    # (gradient + backtracking). Slow path would call fit_transform per call.
+    assert collect_batch_calls > 0, (
+        f"binomial must use the cached collector path; collect_batch_calls={collect_batch_calls}"
+    )
+    assert fit_transform_calls == 0, (
+        f"binomial must not fall back to fit_transform; fit_transform_calls={fit_transform_calls}"
+    )
+
+
 @pytest.mark.parametrize("off_def_split", [False, True])
 def test_performance_rating_generator__compiled_match_kernel_matches_mapping_path(
     off_def_split,

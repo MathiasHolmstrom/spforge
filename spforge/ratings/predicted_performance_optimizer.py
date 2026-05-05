@@ -179,10 +179,7 @@ class PredictedPerformanceOptimizer:
                     f"fit_features must reference predictor coefficients; missing: {missing}"
                 )
         prepared_sample_input = None
-        if self.loss == "weighted_mse" and isinstance(
-            working_generator,
-            PreparedPredictionSampleBatchCollector,
-        ):
+        if isinstance(working_generator, PreparedPredictionSampleBatchCollector):
             prepared_sample_input = working_generator._prepare_prediction_sample_batch_input(df)
         if (
             self.loss == "weighted_mse"
