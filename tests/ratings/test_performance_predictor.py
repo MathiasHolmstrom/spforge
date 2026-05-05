@@ -527,7 +527,6 @@ def test_performance_rating_generator__performance_features_affect_rating_delta(
         intercept=0.5,
         requires_centered_target_mean=False,
         off_def_split=False,
-        start_harcoded_start_rating=1000.0,
         rating_change_multiplier_offense=100.0,
         rating_change_multiplier_defense=100.0,
         rating_mean_adjustment_enabled=False,
@@ -536,9 +535,14 @@ def test_performance_rating_generator__performance_features_affect_rating_delta(
 
     out = gen.fit_transform(df)
 
+    # Start rating is data-derived (mean of perf = 0.4). With coef=0 on
+    # player_rating, predicted perf does not depend on rating; with
+    # is_playoffs coef=-0.1 and intercept=0.5, pred = sigmoid(-0.1 + 0.5) = 0.4
+    # for the entire dataset, so the gradient is zero and ratings stay at the
+    # data-derived start.
     assert out.filter(pl.col("pid") == "P1")["player_predicted_performance_perf"][0] == 0.4
-    assert gen._player_off_ratings["P1"].rating_value == pytest.approx(1000.0)
-    assert gen._player_def_ratings["P1"].rating_value == pytest.approx(1000.0)
+    assert gen._player_off_ratings["P1"].rating_value == pytest.approx(0.4)
+    assert gen._player_def_ratings["P1"].rating_value == pytest.approx(0.4)
 
 
 def test_performance_rating_generator__prefits_context_coefficients_before_rating_updates():
@@ -1470,7 +1474,6 @@ def test_predicted_performance_optimizer__learns_context_feature_coefficient():
             requires_centered_target_mean=False,
         ),
         off_def_split=False,
-        start_harcoded_start_rating=1000.0,
         rating_mean_adjustment_enabled=False,
     )
     optimizer = PredictedPerformanceOptimizer(
@@ -1674,7 +1677,6 @@ def test_performance_rating_generator__compiled_match_kernel_matches_mapping_pat
             requires_centered_target_mean=False,
         ),
         off_def_split=off_def_split,
-        start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.2,
         rating_change_multiplier_defense=0.15,
         confidence_weight=0.35,
@@ -1775,7 +1777,6 @@ def test_performance_rating_generator__direct_encoded_path_matches_mapping_path(
             target_model="logistic",
             requires_centered_target_mean=False,
         ),
-        start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.2,
         rating_change_multiplier_defense=0.15,
         confidence_weight=0.35,

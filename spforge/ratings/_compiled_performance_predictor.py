@@ -942,8 +942,19 @@ def _run_weighted_mse_direct_kernel(
         )
 
         if use_off_def_split:
-            side1_def_perf = math.nan if math.isnan(side2_off_perf) else 1.0 - side2_off_perf
-            side2_def_perf = math.nan if math.isnan(side1_off_perf) else 1.0 - side1_off_perf
+            # When per-player defensive perf is available (defense_performance_column
+            # set — surfaces as a finite team mean), drive team-level def_perf from that
+            # mean directly (PlayerPerformanceRatingGenerator behavior). Otherwise fall
+            # back to the legacy zero-sum complement of opponent offense
+            # (PlayerRatingGenerator behavior).
+            if math.isnan(side1_def_mean):
+                side1_def_perf = math.nan if math.isnan(side2_off_perf) else 1.0 - side2_off_perf
+            else:
+                side1_def_perf = side1_def_mean
+            if math.isnan(side2_def_mean):
+                side2_def_perf = math.nan if math.isnan(side1_off_perf) else 1.0 - side1_off_perf
+            else:
+                side2_def_perf = side2_def_mean
         else:
             side1_def_perf = side1_off_perf
             side2_def_perf = side2_off_perf
@@ -1872,8 +1883,19 @@ def _run_historical_rating_kernel(
         )
 
         if use_off_def_split:
-            side1_def_perf = math.nan if math.isnan(side2_off_perf) else 1.0 - side2_off_perf
-            side2_def_perf = math.nan if math.isnan(side1_off_perf) else 1.0 - side1_off_perf
+            # When per-player defensive perf is available (defense_performance_column
+            # set — surfaces as a finite team mean), drive team-level def_perf from that
+            # mean directly (PlayerPerformanceRatingGenerator behavior). Otherwise fall
+            # back to the legacy zero-sum complement of opponent offense
+            # (PlayerRatingGenerator behavior).
+            if math.isnan(side1_def_mean):
+                side1_def_perf = math.nan if math.isnan(side2_off_perf) else 1.0 - side2_off_perf
+            else:
+                side1_def_perf = side1_def_mean
+            if math.isnan(side2_def_mean):
+                side2_def_perf = math.nan if math.isnan(side1_off_perf) else 1.0 - side1_off_perf
+            else:
+                side2_def_perf = side2_def_mean
         else:
             side1_def_perf = side1_off_perf
             side2_def_perf = side2_off_perf

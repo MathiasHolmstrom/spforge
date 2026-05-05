@@ -22,7 +22,11 @@ from spforge.data_structures import (
     PreMatchPlayersCollection,
 )
 from spforge.feature_generator._utils import to_polars
-from spforge.performance_transformers._performance_manager import ColumnWeight, PerformanceManager
+from spforge.performance_transformers._performance_manager import (
+    ColumnWeight,
+    PerformanceManager,
+    PerformanceWeightsManager,
+)
 from spforge.ratings._base import RatingGenerator, RatingKnownFeatures, RatingUnknownFeatures
 from spforge.ratings._compiled_performance_predictor import (
     CompiledPerformancePredictor,
@@ -42,8 +46,9 @@ from spforge.ratings._compiled_performance_predictor import (
     scatter_historical_outputs,
 )
 from spforge.ratings._player_rating_state import ArrayPlayerRatingState, ArrayRatingMapping
+from spforge.ratings.calibration import calibrate_reference_rating
+from spforge.ratings.league_identifier import LeagueIdentifer2
 from spforge.ratings.player_performance_predictor import (
-    DEFAULT_REFERENCE_RATING,
     PerformancePredictor,
     PerformanceTargetModel,
     PredictedPerformanceSample,
@@ -409,10 +414,6 @@ class PlayerRatingGenerator(RatingGenerator):
                         wd["name"] = wd.pop("col")
                     converted.append(ColumnWeight(**wd))
                 weights = converted
-            from spforge.performance_transformers._performance_manager import (
-                PerformanceWeightsManager,
-            )
-
             return PerformanceWeightsManager(
                 weights=weights,
                 performance_column=self.defense_performance_column,
@@ -511,8 +512,6 @@ class PlayerRatingGenerator(RatingGenerator):
 
     def _calibrate_reference_rating(self, df: DataFrame) -> None:
         """Run calibration pass and set reference rating for ignore_opponent predictor."""
-        from spforge.ratings.calibration import calibrate_reference_rating
-
         # Convert to polars for internal processing
         pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
 
@@ -2144,6 +2143,8 @@ class PlayerRatingGenerator(RatingGenerator):
 
 
 class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
+    # `reference_rating=None` here means "derive from data on first fit". The
+    # legacy 1000 fallback used by the base class never appears in PPRG.
     _PREDICTOR_HOIST_DEFAULTS: ClassVar[dict[str, Any]] = {
         "target_model": None,
         "coefficients": None,
@@ -2154,7 +2155,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         "requires_centered_target_mean": False,
         "min_prediction": None,
         "max_prediction": None,
-        "reference_rating": DEFAULT_REFERENCE_RATING,
+        "reference_rating": None,
     }
 
     def __init__(
@@ -2172,7 +2173,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         requires_centered_target_mean: bool = False,
         min_prediction: float | None = None,
         max_prediction: float | None = None,
-        reference_rating: float = DEFAULT_REFERENCE_RATING,
+        reference_rating: float | None = None,
         # Off/def
         off_def_split: bool = True,
         defense_performance_column: str | None = None,
@@ -2199,7 +2200,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         start_team_weight: float = 0,
         start_max_days_ago_league_entities: int = 600,
         start_min_match_count_team_rating: int = 2,
-        start_harcoded_start_rating: float | None = None,
         start_use_league_quantile: bool = False,
         output_suffix: str | None = None,
         scale_participation_weights: bool = False,
@@ -2225,6 +2225,10 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             "sigmoid",  # removed: derived from target_model
             "performance_coefficients",  # renamed: use `coefficients`
             "use_off_def_split",  # renamed: use `off_def_split`
+            # Hardcoded start ratings are not supported on PPRG: the start
+            # rating must always be derived from the data on first fit.
+            "start_harcoded_start_rating",
+            "start_hardcoded_start_rating",
         } & kwargs.keys()
         if unsupported_kwargs:
             unsupported = ", ".join(sorted(unsupported_kwargs))
@@ -2328,7 +2332,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             start_team_weight=start_team_weight,
             start_max_days_ago_league_entities=start_max_days_ago_league_entities,
             start_min_match_count_team_rating=start_min_match_count_team_rating,
-            start_harcoded_start_rating=start_harcoded_start_rating,
+            start_harcoded_start_rating=None,
             column_names=column_names,
             output_suffix=output_suffix,
             scale_participation_weights=scale_participation_weights,
@@ -2346,6 +2350,11 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             **kwargs,
         )
 
+        # `reference_rating=None` means "derive from data". Use NaN as the
+        # internal sentinel so any premature read fails loudly.
+        effective_reference_rating = (
+            float(reference_rating) if reference_rating is not None else math.nan
+        )
         if performance_predictor is not None:
             self._performance_predictor = performance_predictor
         else:
@@ -2355,7 +2364,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                 sigmoid=False,
                 min_prediction=min_prediction,
                 max_prediction=max_prediction,
-                reference_rating=reference_rating,
+                reference_rating=effective_reference_rating,
                 requires_centered_target_mean=requires_centered_target_mean,
                 fit_features=fit_features,
                 fit_intercept=fit_intercept,
@@ -2379,7 +2388,12 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self._array_player_state = ArrayPlayerRatingState()
         self.start_use_league_quantile = bool(start_use_league_quantile)
         self.start_rating_generator.use_league_quantile = self.start_use_league_quantile
-        self._set_explicit_default_start_reference()
+        # No 1000 fallback: both start rating + def start rating are NaN until
+        # `_prepare_rating_start_values` derives them from the data on first fit.
+        self.start_rating_generator.default_start_rating = math.nan
+        self._pprg_def_default_start_rating: float = math.nan
+        if not self._performance_rating_mean_target_explicit:
+            self._rating_mean_adjustment_target = math.nan
         self._refresh_compiled_performance_predictor()
 
     def _compute_team_def_perfs(
@@ -2401,6 +2415,59 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                 "for every player. Got None for at least one team."
             )
         return team1_mean_def, team2_mean_def
+
+    def _initial_off_def_starts(self) -> tuple[float, float]:
+        """Off-side: mean of `performance_column`. Def-side: mean of
+        `defense_performance_column` when off_def_split, else mean of
+        `performance_column`. Both must be set by `_prepare_rating_start_values`
+        — the legacy 1000 fallback is rejected loudly for this class.
+        """
+        off_start = float(self.start_rating_generator.default_start_rating)
+        def_start = (
+            float(self._pprg_def_default_start_rating) if self.use_off_def_split else off_start
+        )
+        if not math.isfinite(off_start):
+            raise ValueError(
+                "PlayerPerformanceRatingGenerator off start rating is unset. "
+                "`_prepare_rating_start_values` must run before state init "
+                "(it derives the start rating from `performance_column` mean)."
+            )
+        if not math.isfinite(def_start):
+            raise ValueError(
+                "PlayerPerformanceRatingGenerator def start rating is unset. "
+                "`_prepare_rating_start_values` must run before state init "
+                "(it derives the def start rating from `defense_performance_column` mean)."
+            )
+        return off_start, def_start
+
+    def _prepare_rating_start_values(self, df: nw.DataFrame) -> None:
+        super()._prepare_rating_start_values(df)
+        if not self.use_off_def_split:
+            self._pprg_def_default_start_rating = float(
+                self.start_rating_generator.default_start_rating
+            )
+            return
+        if not self.defense_performance_column:
+            raise ValueError(
+                "PlayerPerformanceRatingGenerator with off_def_split=True requires "
+                "`defense_performance_column` to derive the def start rating."
+            )
+        pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
+        if self.defense_performance_column not in pl_df.columns:
+            raise ValueError(
+                f"`defense_performance_column={self.defense_performance_column!r}` not "
+                f"present in the dataframe; cannot derive def start rating."
+            )
+        valid = pl_df.filter(pl.col(self.defense_performance_column).is_finite())
+        if valid.is_empty():
+            raise ValueError(
+                f"All rows of `defense_performance_column="
+                f"{self.defense_performance_column!r}` are non-finite; cannot derive "
+                f"def start rating."
+            )
+        self._pprg_def_default_start_rating = float(
+            valid.select(pl.col(self.defense_performance_column).mean()).item()
+        )
 
     def clear_prediction_samples(self) -> None:
         self._prediction_samples = []
@@ -2440,12 +2507,22 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     def prediction_sample_batch(self) -> PredictedPerformanceSampleBatch | None:
         return self._prediction_sample_batch
 
+    def _initial_off_def_starts(self) -> tuple[float, float]:
+        """Return (off_start, def_start) for new players.
+
+        Default behavior: both equal `default_start_rating` (legacy
+        single-rating-axis behavior). Subclasses override to provide separate
+        off/def starts derived from data.
+        """
+        start_rating = float(self.start_rating_generator.default_start_rating)
+        return start_rating, start_rating
+
     def _new_encoded_rating_state(self, n_players: int) -> EncodedRatingState:
         state_size = max(16, n_players)
-        start_rating = float(self.start_rating_generator.default_start_rating)
+        off_start, def_start = self._initial_off_def_starts()
         return EncodedRatingState(
-            off_ratings=np.full(state_size, start_rating, dtype=np.float64),
-            def_ratings=np.full(state_size, start_rating, dtype=np.float64),
+            off_ratings=np.full(state_size, off_start, dtype=np.float64),
+            def_ratings=np.full(state_size, def_start, dtype=np.float64),
             off_confidence=np.zeros(state_size, dtype=np.float64),
             def_confidence=np.zeros(state_size, dtype=np.float64),
             off_games=np.zeros(state_size, dtype=np.float64),
@@ -3289,9 +3366,9 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         state.id_to_index = {player_id: index for index, player_id in enumerate(state.ids)}
         state.most_recent_team_ids = [None] * n_players
         state.leagues = [None] * n_players
-        start_rating = float(self.start_rating_generator.default_start_rating)
-        state.off_rating[:n_players] = start_rating
-        state.def_rating[:n_players] = start_rating
+        off_start, def_start = self._initial_off_def_starts()
+        state.off_rating[:n_players] = off_start
+        state.def_rating[:n_players] = def_start
         state.off_confidence[:n_players] = 0.0
         state.def_confidence[:n_players] = 0.0
         state.off_games[:n_players] = 0.0
@@ -4283,8 +4360,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         )
 
         if self.column_names.league:
-            from spforge.ratings.league_identifier import LeagueIdentifer2
-
             self.league_identifier = LeagueIdentifer2(column_names=self.column_names)
 
         self._validate_performance_features(
