@@ -27,8 +27,6 @@ from spforge.ratings._compiled_performance_predictor import (
     is_sorted_by_day_match_team,
     predict_match_player_changes,
     run_historical_rating_kernel,
-    run_weighted_mse_gradient_kernel,
-    run_weighted_mse_loss_kernel,
     scatter_historical_outputs,
 )
 from spforge.ratings._player_rating import (
@@ -41,7 +39,6 @@ from spforge.ratings._player_rating import (
     PLAYER_STATS,
     EncodedPredictionSampleInput,
     EncodedRatingState,
-    EncodedWeightedMSEEvaluation,
     PlayerRatingGenerator,
     _HistoricalTransformMode,
     _PreMatchPlayerView,
@@ -549,123 +546,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             weights=weights,
         )
         return self._prediction_sample_batch
-
-    def _evaluate_weighted_mse_gradient_with_fixed_performance_predictor(
-        self,
-        prepared_input: EncodedPredictionSampleInput,
-        coefficient_values: np.ndarray,
-        intercept: float,
-    ) -> EncodedWeightedMSEEvaluation:
-        self._ensure_compiled_performance_predictor()
-        state = self._new_encoded_rating_state(prepared_input.n_players)
-        loss, gradients, intercept_gradient = run_weighted_mse_gradient_kernel(
-            compiled_predictor=self._compiled_performance_predictor,
-            coefficient_values=coefficient_values,
-            intercept=intercept,
-            side_starts=prepared_input.spans.side_starts,
-            side_lengths=prepared_input.spans.side_lengths,
-            side_match_indices=prepared_input.spans.side_match_indices,
-            match_day_numbers=prepared_input.spans.match_day_numbers,
-            match_update_indices=prepared_input.spans.match_update_indices,
-            player_indices=prepared_input.player_indices,
-            team_context_starts=prepared_input.team_context_starts,
-            team_context_lengths=prepared_input.team_context_lengths,
-            team_context_player_indices=prepared_input.team_context_player_indices,
-            team_context_weights=prepared_input.team_context_weights,
-            opponent_context_starts=prepared_input.opponent_context_starts,
-            opponent_context_lengths=prepared_input.opponent_context_lengths,
-            opponent_context_player_indices=prepared_input.opponent_context_player_indices,
-            opponent_context_weights=prepared_input.opponent_context_weights,
-            performance=prepared_input.performance,
-            performance_valid=prepared_input.performance_valid,
-            participation_weight=prepared_input.participation_weight,
-            projected_participation_weight=prepared_input.projected_participation_weight,
-            defense_weight=prepared_input.defense_weight,
-            defense_performance=prepared_input.defense_performance,
-            defense_performance_valid=prepared_input.defense_performance_valid,
-            extra_values=prepared_input.extra_values,
-            off_ratings=state.off_ratings,
-            def_ratings=state.def_ratings,
-            off_confidence=state.off_confidence,
-            def_confidence=state.def_confidence,
-            off_games=state.off_games,
-            def_games=state.def_games,
-            off_last_day=state.off_last_day,
-            def_last_day=state.def_last_day,
-            use_off_def_split=self.use_off_def_split,
-            use_projected_participation_weight=bool(
-                self.column_names.projected_participation_weight
-            ),
-            rating_change_multiplier_offense=self.rating_change_multiplier_offense,
-            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
-            min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
-            confidence_value_denom=self.confidence_value_denom,
-            confidence_weight=self.confidence_weight,
-            confidence_max_days=float(self.confidence_max_days),
-            confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
-            confidence_max_sum=float(self.confidence_max_sum),
-        )
-        return EncodedWeightedMSEEvaluation(
-            loss=loss,
-            gradients=gradients,
-            intercept_gradient=intercept_gradient,
-        )
-
-    def _evaluate_weighted_mse_loss_with_fixed_performance_predictor(
-        self,
-        prepared_input: EncodedPredictionSampleInput,
-        coefficient_values: np.ndarray,
-        intercept: float,
-    ) -> float:
-        self._ensure_compiled_performance_predictor()
-        state = self._new_encoded_rating_state(prepared_input.n_players)
-        return run_weighted_mse_loss_kernel(
-            compiled_predictor=self._compiled_performance_predictor,
-            coefficient_values=coefficient_values,
-            intercept=intercept,
-            side_starts=prepared_input.spans.side_starts,
-            side_lengths=prepared_input.spans.side_lengths,
-            side_match_indices=prepared_input.spans.side_match_indices,
-            match_day_numbers=prepared_input.spans.match_day_numbers,
-            match_update_indices=prepared_input.spans.match_update_indices,
-            player_indices=prepared_input.player_indices,
-            team_context_starts=prepared_input.team_context_starts,
-            team_context_lengths=prepared_input.team_context_lengths,
-            team_context_player_indices=prepared_input.team_context_player_indices,
-            team_context_weights=prepared_input.team_context_weights,
-            opponent_context_starts=prepared_input.opponent_context_starts,
-            opponent_context_lengths=prepared_input.opponent_context_lengths,
-            opponent_context_player_indices=prepared_input.opponent_context_player_indices,
-            opponent_context_weights=prepared_input.opponent_context_weights,
-            performance=prepared_input.performance,
-            performance_valid=prepared_input.performance_valid,
-            participation_weight=prepared_input.participation_weight,
-            projected_participation_weight=prepared_input.projected_participation_weight,
-            defense_weight=prepared_input.defense_weight,
-            defense_performance=prepared_input.defense_performance,
-            defense_performance_valid=prepared_input.defense_performance_valid,
-            extra_values=prepared_input.extra_values,
-            off_ratings=state.off_ratings,
-            def_ratings=state.def_ratings,
-            off_confidence=state.off_confidence,
-            def_confidence=state.def_confidence,
-            off_games=state.off_games,
-            def_games=state.def_games,
-            off_last_day=state.off_last_day,
-            def_last_day=state.def_last_day,
-            use_off_def_split=self.use_off_def_split,
-            use_projected_participation_weight=bool(
-                self.column_names.projected_participation_weight
-            ),
-            rating_change_multiplier_offense=self.rating_change_multiplier_offense,
-            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
-            min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
-            confidence_value_denom=self.confidence_value_denom,
-            confidence_weight=self.confidence_weight,
-            confidence_max_days=float(self.confidence_max_days),
-            confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
-            confidence_max_sum=float(self.confidence_max_sum),
-        )
 
     def _reset_rating_state(self) -> None:
         super()._reset_rating_state()

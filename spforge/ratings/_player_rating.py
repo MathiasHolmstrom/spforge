@@ -113,13 +113,6 @@ class EncodedPredictionSampleInput:
 
 
 @dataclass(slots=True)
-class EncodedWeightedMSEEvaluation:
-    loss: float
-    gradients: np.ndarray
-    intercept_gradient: float
-
-
-@dataclass(slots=True)
 class EncodedRatingState:
     off_ratings: np.ndarray
     def_ratings: np.ndarray
