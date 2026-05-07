@@ -1,7 +1,7 @@
-from ._player_rating import (
+from ._player_performance_rating import (
     PlayerPerformanceRatingGenerator as PlayerPerformanceRatingGenerator,
-    PlayerRatingGenerator as PlayerRatingGenerator,
 )
+from ._player_rating import PlayerRatingGenerator as PlayerRatingGenerator
 from ._team_rating import TeamRatingGenerator as TeamRatingGenerator
 from .calibration import (
     calibrate_reference_rating as calibrate_reference_rating,

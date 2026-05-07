@@ -295,6 +295,14 @@ def run_weighted_mse_gradient_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    team_context_starts: np.ndarray,
+    team_context_lengths: np.ndarray,
+    team_context_player_indices: np.ndarray,
+    team_context_weights: np.ndarray,
+    opponent_context_starts: np.ndarray,
+    opponent_context_lengths: np.ndarray,
+    opponent_context_player_indices: np.ndarray,
+    opponent_context_weights: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -337,6 +345,14 @@ def run_weighted_mse_gradient_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        team_context_starts,
+        team_context_lengths,
+        team_context_player_indices,
+        team_context_weights,
+        opponent_context_starts,
+        opponent_context_lengths,
+        opponent_context_player_indices,
+        opponent_context_weights,
         performance,
         performance_valid,
         participation_weight,
@@ -377,6 +393,14 @@ def run_weighted_mse_loss_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    team_context_starts: np.ndarray,
+    team_context_lengths: np.ndarray,
+    team_context_player_indices: np.ndarray,
+    team_context_weights: np.ndarray,
+    opponent_context_starts: np.ndarray,
+    opponent_context_lengths: np.ndarray,
+    opponent_context_player_indices: np.ndarray,
+    opponent_context_weights: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -419,6 +443,14 @@ def run_weighted_mse_loss_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        team_context_starts,
+        team_context_lengths,
+        team_context_player_indices,
+        team_context_weights,
+        opponent_context_starts,
+        opponent_context_lengths,
+        opponent_context_player_indices,
+        opponent_context_weights,
         performance,
         performance_valid,
         participation_weight,
@@ -457,6 +489,14 @@ def run_historical_rating_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    team_context_starts: np.ndarray,
+    team_context_lengths: np.ndarray,
+    team_context_player_indices: np.ndarray,
+    team_context_weights: np.ndarray,
+    opponent_context_starts: np.ndarray,
+    opponent_context_lengths: np.ndarray,
+    opponent_context_player_indices: np.ndarray,
+    opponent_context_weights: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -508,6 +548,14 @@ def run_historical_rating_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        team_context_starts,
+        team_context_lengths,
+        team_context_player_indices,
+        team_context_weights,
+        opponent_context_starts,
+        opponent_context_lengths,
+        opponent_context_player_indices,
+        opponent_context_weights,
         performance,
         performance_valid,
         participation_weight,
@@ -727,6 +775,14 @@ def _run_weighted_mse_gradient_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    team_context_starts: np.ndarray,
+    team_context_lengths: np.ndarray,
+    team_context_player_indices: np.ndarray,
+    team_context_weights: np.ndarray,
+    opponent_context_starts: np.ndarray,
+    opponent_context_lengths: np.ndarray,
+    opponent_context_player_indices: np.ndarray,
+    opponent_context_weights: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -769,6 +825,14 @@ def _run_weighted_mse_gradient_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        team_context_starts,
+        team_context_lengths,
+        team_context_player_indices,
+        team_context_weights,
+        opponent_context_starts,
+        opponent_context_lengths,
+        opponent_context_player_indices,
+        opponent_context_weights,
         performance,
         performance_valid,
         participation_weight,
@@ -815,6 +879,14 @@ def _run_weighted_mse_direct_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    team_context_starts: np.ndarray,
+    team_context_lengths: np.ndarray,
+    team_context_player_indices: np.ndarray,
+    team_context_weights: np.ndarray,
+    opponent_context_starts: np.ndarray,
+    opponent_context_lengths: np.ndarray,
+    opponent_context_player_indices: np.ndarray,
+    opponent_context_weights: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -956,8 +1028,8 @@ def _run_weighted_mse_direct_kernel(
             else:
                 side2_def_perf = side2_def_mean
         else:
-            side1_def_perf = side1_off_perf
-            side2_def_perf = side2_off_perf
+            side1_def_perf = math.nan
+            side2_def_perf = math.nan
 
         (
             pending_position,
@@ -978,6 +1050,14 @@ def _run_weighted_mse_direct_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            team_context_starts,
+            team_context_lengths,
+            team_context_player_indices,
+            team_context_weights,
+            opponent_context_starts,
+            opponent_context_lengths,
+            opponent_context_player_indices,
+            opponent_context_weights,
             performance,
             performance_valid,
             participation_weight,
@@ -1033,6 +1113,14 @@ def _run_weighted_mse_direct_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            team_context_starts,
+            team_context_lengths,
+            team_context_player_indices,
+            team_context_weights,
+            opponent_context_starts,
+            opponent_context_lengths,
+            opponent_context_player_indices,
+            opponent_context_weights,
             performance,
             performance_valid,
             participation_weight,
@@ -1115,6 +1203,14 @@ def _accumulate_side_weighted_mse(
     side_starts: np.ndarray,
     side_lengths: np.ndarray,
     player_indices: np.ndarray,
+    team_context_starts: np.ndarray,
+    team_context_lengths: np.ndarray,
+    team_context_player_indices: np.ndarray,
+    team_context_weights: np.ndarray,
+    opponent_context_starts: np.ndarray,
+    opponent_context_lengths: np.ndarray,
+    opponent_context_player_indices: np.ndarray,
+    opponent_context_weights: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1159,12 +1255,48 @@ def _accumulate_side_weighted_mse(
         player_index = player_indices[occurrence_index]
         off_pre = off_ratings[player_index]
         def_pre = def_ratings[player_index]
+        row_team_off_rating = _context_weighted_rating(
+            occurrence_index,
+            team_off_rating,
+            team_context_starts,
+            team_context_lengths,
+            team_context_player_indices,
+            team_context_weights,
+            off_ratings,
+        )
+        row_team_def_rating = _context_weighted_rating(
+            occurrence_index,
+            team_def_rating,
+            team_context_starts,
+            team_context_lengths,
+            team_context_player_indices,
+            team_context_weights,
+            def_ratings,
+        )
+        row_opponent_off_rating = _context_weighted_rating(
+            occurrence_index,
+            opponent_off_rating,
+            opponent_context_starts,
+            opponent_context_lengths,
+            opponent_context_player_indices,
+            opponent_context_weights,
+            off_ratings,
+        )
+        row_opponent_def_rating = _context_weighted_rating(
+            occurrence_index,
+            opponent_def_rating,
+            opponent_context_starts,
+            opponent_context_lengths,
+            opponent_context_player_indices,
+            opponent_context_weights,
+            def_ratings,
+        )
         pred_off = _predict_compiled_performance(
             feature_ids,
             coefficients,
             off_pre,
-            team_off_rating,
-            opponent_def_rating,
+            row_team_off_rating,
+            row_opponent_def_rating,
             extra_values[occurrence_index],
             intercept,
             reference_rating,
@@ -1177,8 +1309,8 @@ def _accumulate_side_weighted_mse(
             feature_ids,
             coefficients,
             def_pre,
-            team_def_rating,
-            opponent_off_rating,
+            row_team_def_rating,
+            row_opponent_off_rating,
             extra_values[occurrence_index],
             intercept,
             reference_rating,
@@ -1198,15 +1330,15 @@ def _accumulate_side_weighted_mse(
             weighted_error_sum += sample_weight * error * error
             weight_sum += sample_weight
             if compute_gradient:
-                rating_mean = 0.5 * off_pre + 0.5 * opponent_def_rating
-                team_rating_diff = team_off_rating - opponent_def_rating
+                rating_mean = 0.5 * off_pre + 0.5 * row_opponent_def_rating
+                team_rating_diff = row_team_off_rating - row_opponent_def_rating
                 score = intercept
                 for feature_index in range(feature_ids.shape[0]):
                     feature_value = _feature_value(
                         feature_ids[feature_index],
                         off_pre,
-                        team_off_rating,
-                        opponent_def_rating,
+                        row_team_off_rating,
+                        row_opponent_def_rating,
                         rating_mean,
                         team_rating_diff,
                         reference_rating,
@@ -1293,6 +1425,14 @@ def _run_weighted_mse_loss_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    team_context_starts: np.ndarray,
+    team_context_lengths: np.ndarray,
+    team_context_player_indices: np.ndarray,
+    team_context_weights: np.ndarray,
+    opponent_context_starts: np.ndarray,
+    opponent_context_lengths: np.ndarray,
+    opponent_context_player_indices: np.ndarray,
+    opponent_context_weights: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1335,6 +1475,14 @@ def _run_weighted_mse_loss_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        team_context_starts,
+        team_context_lengths,
+        team_context_player_indices,
+        team_context_weights,
+        opponent_context_starts,
+        opponent_context_lengths,
+        opponent_context_player_indices,
+        opponent_context_weights,
         performance,
         performance_valid,
         participation_weight,
@@ -1551,6 +1699,34 @@ def _side_team_rating(
 
 
 @njit(cache=True)
+def _context_weighted_rating(
+    occurrence_index: int,
+    fallback_rating: float,
+    context_starts: np.ndarray,
+    context_lengths: np.ndarray,
+    context_player_indices: np.ndarray,
+    context_weights: np.ndarray,
+    ratings: np.ndarray,
+) -> float:
+    length = context_lengths[occurrence_index]
+    if length <= 0:
+        return fallback_rating
+    start = context_starts[occurrence_index]
+    weighted_sum = 0.0
+    weight_sum = 0.0
+    for item in range(length):
+        context_index = start + item
+        weight = context_weights[context_index]
+        if weight <= 0.0 or not math.isfinite(weight):
+            continue
+        weighted_sum += ratings[context_player_indices[context_index]] * weight
+        weight_sum += weight
+    if weight_sum <= 0.0:
+        return fallback_rating
+    return weighted_sum / weight_sum
+
+
+@njit(cache=True)
 def _side_weighted_performance(
     side_index: int,
     side_starts: np.ndarray,
@@ -1590,6 +1766,14 @@ def _queue_side_updates(
     side_starts: np.ndarray,
     side_lengths: np.ndarray,
     player_indices: np.ndarray,
+    team_context_starts: np.ndarray,
+    team_context_lengths: np.ndarray,
+    team_context_player_indices: np.ndarray,
+    team_context_weights: np.ndarray,
+    opponent_context_starts: np.ndarray,
+    opponent_context_lengths: np.ndarray,
+    opponent_context_player_indices: np.ndarray,
+    opponent_context_weights: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1636,12 +1820,48 @@ def _queue_side_updates(
         player_index = player_indices[occurrence_index]
         off_pre = off_ratings[player_index]
         def_pre = def_ratings[player_index]
+        row_team_off_rating = _context_weighted_rating(
+            occurrence_index,
+            team_off_rating,
+            team_context_starts,
+            team_context_lengths,
+            team_context_player_indices,
+            team_context_weights,
+            off_ratings,
+        )
+        row_team_def_rating = _context_weighted_rating(
+            occurrence_index,
+            team_def_rating,
+            team_context_starts,
+            team_context_lengths,
+            team_context_player_indices,
+            team_context_weights,
+            def_ratings,
+        )
+        row_opponent_off_rating = _context_weighted_rating(
+            occurrence_index,
+            opponent_off_rating,
+            opponent_context_starts,
+            opponent_context_lengths,
+            opponent_context_player_indices,
+            opponent_context_weights,
+            off_ratings,
+        )
+        row_opponent_def_rating = _context_weighted_rating(
+            occurrence_index,
+            opponent_def_rating,
+            opponent_context_starts,
+            opponent_context_lengths,
+            opponent_context_player_indices,
+            opponent_context_weights,
+            def_ratings,
+        )
         pred_off = _predict_compiled_performance(
             feature_ids,
             coefficients,
             off_pre,
-            team_off_rating,
-            opponent_def_rating,
+            row_team_off_rating,
+            row_opponent_def_rating,
             extra_values[occurrence_index],
             intercept,
             reference_rating,
@@ -1654,8 +1874,8 @@ def _queue_side_updates(
             feature_ids,
             coefficients,
             def_pre,
-            team_def_rating,
-            opponent_off_rating,
+            row_team_def_rating,
+            row_opponent_off_rating,
             extra_values[occurrence_index],
             intercept,
             reference_rating,
@@ -1713,8 +1933,8 @@ def _queue_side_updates(
         out_pre_def[output_position] = def_pre
         out_pred_off[output_position] = pred_off
         out_pred_def[output_position] = pred_def
-        out_team_ratings[output_position] = team_off_rating
-        out_opponent_ratings[output_position] = opponent_def_rating
+        out_team_ratings[output_position] = row_team_off_rating
+        out_opponent_ratings[output_position] = row_opponent_def_rating
         output_position += 1
 
         pending_player_indices[pending_position] = player_index
@@ -1743,6 +1963,14 @@ def _run_historical_rating_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    team_context_starts: np.ndarray,
+    team_context_lengths: np.ndarray,
+    team_context_player_indices: np.ndarray,
+    team_context_weights: np.ndarray,
+    opponent_context_starts: np.ndarray,
+    opponent_context_lengths: np.ndarray,
+    opponent_context_player_indices: np.ndarray,
+    opponent_context_weights: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1897,8 +2125,8 @@ def _run_historical_rating_kernel(
             else:
                 side2_def_perf = side2_def_mean
         else:
-            side1_def_perf = side1_off_perf
-            side2_def_perf = side2_off_perf
+            side1_def_perf = math.nan
+            side2_def_perf = math.nan
 
         output_position, pending_position = _queue_side_updates(
             side1,
@@ -1915,6 +2143,14 @@ def _run_historical_rating_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            team_context_starts,
+            team_context_lengths,
+            team_context_player_indices,
+            team_context_weights,
+            opponent_context_starts,
+            opponent_context_lengths,
+            opponent_context_player_indices,
+            opponent_context_weights,
             performance,
             performance_valid,
             participation_weight,
@@ -1969,6 +2205,14 @@ def _run_historical_rating_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            team_context_starts,
+            team_context_lengths,
+            team_context_player_indices,
+            team_context_weights,
+            opponent_context_starts,
+            opponent_context_lengths,
+            opponent_context_player_indices,
+            opponent_context_weights,
             performance,
             performance_valid,
             participation_weight,
