@@ -395,8 +395,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         enabled: bool = True,
         sample_target: str = "offense",
     ) -> None:
-        if sample_target != "offense":
-            raise ValueError("Only offense prediction sample collection is supported")
+        if sample_target not in {"offense", "defense", "both"}:
+            raise ValueError("sample_target must be 'offense', 'defense', or 'both'")
         self._prediction_sample_target = sample_target
         self._collect_prediction_samples = bool(enabled)
         self._collect_prediction_sample_batch = False
@@ -412,8 +412,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         enabled: bool = True,
         sample_target: str = "offense",
     ) -> None:
-        if sample_target != "offense":
-            raise ValueError("Only offense prediction sample collection is supported")
+        if sample_target not in {"offense", "defense", "both"}:
+            raise ValueError("sample_target must be 'offense', 'defense', or 'both'")
         self._prediction_sample_target = sample_target
         self._collect_prediction_samples = bool(enabled)
         self._collect_prediction_sample_batch = bool(enabled)
@@ -477,8 +477,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self,
         prepared_input: EncodedPredictionSampleInput,
     ) -> PredictedPerformanceSampleBatch:
-        if self._prediction_sample_target != "offense":
-            raise ValueError("Only offense prediction sample collection is supported")
+        if self._prediction_sample_target not in {"offense", "defense", "both"}:
+            raise ValueError("sample_target must be 'offense', 'defense', or 'both'")
         self._ensure_compiled_performance_predictor()
         state = self._new_encoded_rating_state(prepared_input.n_players)
         kernel_result = run_historical_rating_kernel(
@@ -527,7 +527,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_sum=float(self.confidence_max_sum),
         )
         feature_names = tuple(self._performance_predictor.coefficients)
-        features, predictions, targets, weights = build_prediction_sample_arrays(
+        off_features, off_predictions, off_targets, off_weights = build_prediction_sample_arrays(
             compiled_predictor=self._compiled_performance_predictor,
             player_ratings=kernel_result.pre_off_ratings,
             team_ratings=kernel_result.team_ratings,
@@ -538,6 +538,36 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             target_valid=prepared_input.performance_valid,
             weights=prepared_input.participation_weight,
         )
+        def_features, def_predictions, def_targets, def_weights = build_prediction_sample_arrays(
+            compiled_predictor=self._compiled_performance_predictor,
+            player_ratings=kernel_result.pre_def_ratings,
+            team_ratings=kernel_result.def_team_ratings,
+            opponent_ratings=kernel_result.def_opponent_ratings,
+            extra_values=prepared_input.extra_values,
+            predictions=kernel_result.predicted_defense,
+            targets=prepared_input.defense_performance,
+            target_valid=prepared_input.defense_performance_valid,
+            weights=prepared_input.defense_weight,
+        )
+        if self._prediction_sample_target == "offense":
+            features, predictions, targets, weights = (
+                off_features,
+                off_predictions,
+                off_targets,
+                off_weights,
+            )
+        elif self._prediction_sample_target == "defense":
+            features, predictions, targets, weights = (
+                def_features,
+                def_predictions,
+                def_targets,
+                def_weights,
+            )
+        else:
+            features = np.vstack([off_features, def_features])
+            predictions = np.concatenate([off_predictions, def_predictions])
+            targets = np.concatenate([off_targets, def_targets])
+            weights = np.concatenate([off_weights, def_weights])
         self._prediction_sample_batch = PredictedPerformanceSampleBatch(
             feature_names=feature_names,
             features=features,
@@ -1431,6 +1461,9 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             performance=performance_values,
             performance_valid=performance_valid_values,
             participation_weight=participation_values,
+            defense_performance=defense_performance_values,
+            defense_performance_valid=defense_performance_valid_values,
+            defense_weight=defense_weight_values,
             extra_values=extra_values,
         )
 
@@ -1478,12 +1511,15 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         performance: np.ndarray,
         performance_valid: np.ndarray,
         participation_weight: np.ndarray,
+        defense_performance: np.ndarray,
+        defense_performance_valid: np.ndarray,
+        defense_weight: np.ndarray,
         extra_values: np.ndarray,
     ) -> None:
-        if not self._collect_prediction_samples or self._prediction_sample_target != "offense":
+        if not self._collect_prediction_samples:
             return
         feature_names = tuple(self._performance_predictor.coefficients)
-        features, predictions, targets, weights = build_prediction_sample_arrays(
+        off_features, off_predictions, off_targets, off_weights = build_prediction_sample_arrays(
             compiled_predictor=self._compiled_performance_predictor,
             player_ratings=kernel_result.pre_off_ratings,
             team_ratings=kernel_result.team_ratings,
@@ -1494,6 +1530,36 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             target_valid=performance_valid,
             weights=participation_weight,
         )
+        def_features, def_predictions, def_targets, def_weights = build_prediction_sample_arrays(
+            compiled_predictor=self._compiled_performance_predictor,
+            player_ratings=kernel_result.pre_def_ratings,
+            team_ratings=kernel_result.def_team_ratings,
+            opponent_ratings=kernel_result.def_opponent_ratings,
+            extra_values=extra_values,
+            predictions=kernel_result.predicted_defense,
+            targets=defense_performance,
+            target_valid=defense_performance_valid,
+            weights=defense_weight,
+        )
+        if self._prediction_sample_target == "offense":
+            features, predictions, targets, weights = (
+                off_features,
+                off_predictions,
+                off_targets,
+                off_weights,
+            )
+        elif self._prediction_sample_target == "defense":
+            features, predictions, targets, weights = (
+                def_features,
+                def_predictions,
+                def_targets,
+                def_weights,
+            )
+        else:
+            features = np.vstack([off_features, def_features])
+            predictions = np.concatenate([off_predictions, def_predictions])
+            targets = np.concatenate([off_targets, def_targets])
+            weights = np.concatenate([off_weights, def_weights])
         if self._collect_prediction_sample_batch:
             self._prediction_sample_batch = PredictedPerformanceSampleBatch(
                 feature_names=feature_names,

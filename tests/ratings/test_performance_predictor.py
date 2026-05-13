@@ -777,6 +777,55 @@ def test_predicted_performance_optimizer__supports_performance_rating_generator(
     assert result.coefficients["player_rating"] != 0.0
 
 
+def test_predicted_performance_optimizer__can_fit_defense_samples_for_performance_rating_generator():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        defense_participation_weight="dpw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P3", "P4", "P1", "P2", "P3", "P4"],
+            "tid": ["T1", "T1", "T2", "T2", "T1", "T1", "T2", "T2"],
+            "mid": ["M1", "M1", "M1", "M1", "M2", "M2", "M2", "M2"],
+            "dt": ["2024-05-01"] * 4 + ["2024-05-02"] * 4,
+            "perf": [0.2, 0.25, 0.55, 0.6, 0.22, 0.28, 0.58, 0.62],
+            "def_perf": [0.55, 0.6, 0.2, 0.25, 0.58, 0.62, 0.22, 0.28],
+            "pw": [1.0] * 8,
+            "dpw": [1.0] * 8,
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        defense_performance_column="def_perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 0.0, "opponent_team_rating": 0.0},
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+            fit_intercept=False,
+            requires_centered_target_mean=False,
+        ),
+        off_def_split=True,
+        rating_mean_adjustment_enabled=False,
+    )
+
+    result = PredictedPerformanceOptimizer(
+        gen,
+        sample_target="both",
+        learning_rate=0.05,
+        max_iterations=3,
+        tolerance=0.0,
+    ).optimize(df)
+
+    assert result.loss_history
+    assert set(result.coefficients) == {"player_rating", "opponent_team_rating"}
+
+
 def test_predicted_performance_optimizer__prepared_numba_path_matches_batch_fallback():
     cn = ColumnNames(
         player_id="pid",
@@ -1338,14 +1387,14 @@ def test_predicted_performance_optimizer__uses_target_model_derivative():
     assert result.loss_history[-1] < result.loss_history[0]
 
 
-def test_predicted_performance_optimizer__rejects_non_offense_sample_target():
+def test_predicted_performance_optimizer__rejects_unknown_sample_target():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf", column_names=cn, off_def_split=False
     )
 
-    with pytest.raises(ValueError, match="Only offense"):
-        PredictedPerformanceOptimizer(gen, sample_target="defense")
+    with pytest.raises(ValueError, match="sample_target"):
+        PredictedPerformanceOptimizer(gen, sample_target="unknown")
 
 
 def test_predicted_performance_optimizer__uses_loss_specific_defaults():

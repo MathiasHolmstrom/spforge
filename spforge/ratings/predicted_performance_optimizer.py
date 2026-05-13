@@ -133,8 +133,8 @@ class PredictedPerformanceOptimizer:
             raise ValueError("refit_rounds must be positive")
         if self.tolerance < 0:
             raise ValueError("tolerance must be non-negative")
-        if self.sample_target != "offense":
-            raise ValueError("Only offense predicted performance optimization is supported")
+        if self.sample_target not in {"offense", "defense", "both"}:
+            raise ValueError("sample_target must be 'offense', 'defense', or 'both'")
         if self.patience < 0:
             raise ValueError("patience must be non-negative")
         if self.max_gradient_norm <= 0:

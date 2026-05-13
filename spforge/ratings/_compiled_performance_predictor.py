@@ -157,6 +157,8 @@ class HistoricalRatingKernelResult:
     predicted_defense: np.ndarray
     team_ratings: np.ndarray
     opponent_ratings: np.ndarray
+    def_team_ratings: np.ndarray
+    def_opponent_ratings: np.ndarray
 
 
 @dataclass(slots=True)
@@ -337,6 +339,8 @@ def run_historical_rating_kernel(
         pred_def,
         team_ratings,
         opponent_ratings,
+        def_team_ratings,
+        def_opponent_ratings,
     ) = _run_historical_rating_kernel(
         compiled_predictor.feature_ids,
         compiled_predictor.coefficients,
@@ -396,6 +400,8 @@ def run_historical_rating_kernel(
         predicted_defense=pred_def,
         team_ratings=team_ratings,
         opponent_ratings=opponent_ratings,
+        def_team_ratings=def_team_ratings,
+        def_opponent_ratings=def_opponent_ratings,
     )
 
 
@@ -861,6 +867,8 @@ def _queue_side_updates(
     out_pred_def: np.ndarray,
     out_team_ratings: np.ndarray,
     out_opponent_ratings: np.ndarray,
+    out_def_team_ratings: np.ndarray,
+    out_def_opponent_ratings: np.ndarray,
 ) -> tuple[int, int]:
     start = side_starts[side_index]
     length = side_lengths[side_index]
@@ -984,6 +992,8 @@ def _queue_side_updates(
         out_pred_def[output_position] = pred_def
         out_team_ratings[output_position] = row_team_off_rating
         out_opponent_ratings[output_position] = row_opponent_def_rating
+        out_def_team_ratings[output_position] = row_team_def_rating
+        out_def_opponent_ratings[output_position] = row_opponent_off_rating
         output_position += 1
 
         pending_player_indices[pending_position] = player_index
@@ -1066,6 +1076,8 @@ def _run_historical_rating_kernel(
     out_pred_def = np.empty(n_occurrences, dtype=np.float64)
     out_team_ratings = np.empty(n_occurrences, dtype=np.float64)
     out_opponent_ratings = np.empty(n_occurrences, dtype=np.float64)
+    out_def_team_ratings = np.empty(n_occurrences, dtype=np.float64)
+    out_def_opponent_ratings = np.empty(n_occurrences, dtype=np.float64)
 
     pending_player_indices = np.empty(n_occurrences, dtype=np.int64)
     pending_pre_off = np.empty(n_occurrences, dtype=np.float64)
@@ -1238,6 +1250,8 @@ def _run_historical_rating_kernel(
             out_pred_def,
             out_team_ratings,
             out_opponent_ratings,
+            out_def_team_ratings,
+            out_def_opponent_ratings,
         )
         output_position, pending_position = _queue_side_updates(
             side2,
@@ -1300,6 +1314,8 @@ def _run_historical_rating_kernel(
             out_pred_def,
             out_team_ratings,
             out_opponent_ratings,
+            out_def_team_ratings,
+            out_def_opponent_ratings,
         )
         if last_update_index == -1:
             last_update_index = update_index
@@ -1333,6 +1349,8 @@ def _run_historical_rating_kernel(
         out_pred_def,
         out_team_ratings,
         out_opponent_ratings,
+        out_def_team_ratings,
+        out_def_opponent_ratings,
     )
 
 
