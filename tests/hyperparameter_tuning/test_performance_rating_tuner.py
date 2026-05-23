@@ -148,6 +148,31 @@ def test_performance_rating_tuner__deep_copies_generator_per_trial(player_perf_g
     assert player_perf_generator._performance_predictor.coefficients == snapshot
 
 
+def test_performance_rating_tuner__best_generator_keeps_optimized_predictor_on_fit_transform(
+    player_perf_generator,
+):
+    df = _build_synthetic_frame()
+    train, validation = _split(df)
+
+    tuner = PerformanceRatingTuner(
+        player_perf_generator,
+        validation_loss="weighted_mse",
+        n_trials=2,
+        sampler=optuna.samplers.TPESampler(seed=4),
+        show_progress_bar=False,
+        optimizer_kwargs={"max_iterations": 3, "tolerance": 0.0},
+    )
+
+    result = tuner.optimize(train, validation)
+    predictor = result.best_rating_generator._performance_predictor
+    intercept = predictor.intercept
+
+    result.best_rating_generator.fit_transform(train)
+
+    assert predictor.intercept == pytest.approx(intercept)
+    assert predictor._target_model_explicit is False
+
+
 def test_performance_rating_tuner__rejects_forbidden_optimizer_kwargs(player_perf_generator):
     with pytest.raises(ValueError, match="loss"):
         PerformanceRatingTuner(
