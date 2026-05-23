@@ -79,33 +79,37 @@ def _load_data() -> pl.DataFrame:
             pl.col("team_rush_yards").fill_null(0.0).cast(pl.Float64),
             pl.col("qb_rush_attempts").fill_null(0.0).cast(pl.Float64),
             pl.col("qb_rush_yards").fill_null(0.0).cast(pl.Float64),
-            (pl.col("team_rush_yards") / pl.col("team_rush_attempts")).alias(
-                "box_score_rush_ypa"
+            (pl.col("generic_predicted") + pl.col("net_over_predicted")).alias(
+                "target_rush_ypa"
             ),
             pl.col("conference_matchup").str.slice(0, 1).alias("post_conf_group"),
             pl.col("conference_matchup").str.slice(1, 1).alias("def_conf_group"),
         )
         .with_columns(
-            (pl.col("team_rush_attempts") - pl.col("qb_rush_attempts"))
-            .clip(0.0, 80.0)
-            .alias("non_qb_rush_attempts"),
-            (pl.col("team_rush_yards") - pl.col("qb_rush_yards")).alias("non_qb_rush_yards"),
+            (pl.col("target_rush_ypa") * pl.col("team_attempt_weight")).alias(
+                "target_rush_yards"
+            ),
+            (pl.col("team_attempt_weight") - pl.col("qb_rush_attempts")).alias(
+                "non_qb_rush_attempts"
+            ),
             pl.when(pl.col("team_rush_attempts") > 0.0)
-            .then(pl.col("qb_rush_attempts") / pl.col("team_rush_attempts"))
+            .then(pl.col("qb_rush_attempts") / pl.col("team_attempt_weight"))
             .otherwise(0.0)
-            .clip(0.0, 1.0)
             .alias("qb_rush_attempt_share"),
             pl.when(pl.col("qb_rush_attempts") > 0.0)
             .then(pl.col("qb_rush_yards") / pl.col("qb_rush_attempts"))
             .otherwise(0.0)
-            .clip(0.0, 25.0)
             .alias("qb_rush_yards_per_attempt"),
+        )
+        .with_columns(
+            (pl.col("target_rush_yards") - pl.col("qb_rush_yards")).alias(
+                "non_qb_rush_yards"
+            ),
         )
         .with_columns(
             pl.when(pl.col("non_qb_rush_attempts") > 0.0)
             .then(pl.col("non_qb_rush_yards") / pl.col("non_qb_rush_attempts"))
             .otherwise(0.0)
-            .clip(0.0, 20.0)
             .alias("non_qb_rush_yards_per_attempt"),
             pl.col("qb_rush_attempts").clip(0.0, 30.0).alias("qb_attempt_weight"),
             pl.col("non_qb_rush_attempts").clip(0.0, 80.0).alias("non_qb_attempt_weight"),
@@ -128,11 +132,17 @@ def _load_data() -> pl.DataFrame:
             [
                 "net_over_predicted",
                 "generic_predicted",
-                "box_score_rush_ypa",
+                "target_rush_ypa",
                 "current_prediction",
                 "tuned_prediction",
                 *CONTEXT_COLS,
             ]
+        )
+        .filter(
+            (pl.col("team_attempt_weight") > 0.0)
+            & (pl.col("non_qb_rush_attempts") > 0.0)
+            & (pl.col("qb_rush_attempt_share") >= 0.0)
+            & (pl.col("qb_rush_attempt_share") <= 1.0)
         )
         .sort(["start_date", "game_id", "team_id", "qb_player_id"])
     )
@@ -204,7 +214,7 @@ def _qb_ypa_generator() -> PlayerPerformanceRatingGenerator:
         column_names=_columns("qb_player_id", "qb_attempt_weight"),
         performance_coefficients=_context_coefficients({"player_rating": 1.0}),
         target_model="linear",
-        min_prediction=0.0,
+        min_prediction=-10.0,
         max_prediction=25.0,
         use_off_def_split=False,
         output_suffix="qb_rush_ypa",
@@ -219,7 +229,7 @@ def _non_qb_ypa_generator() -> PlayerPerformanceRatingGenerator:
         column_names=_columns("non_qb_player_id", "non_qb_attempt_weight"),
         performance_coefficients=_context_coefficients({"player_rating": 1.0}),
         target_model="linear",
-        min_prediction=0.0,
+        min_prediction=-10.0,
         max_prediction=20.0,
         use_off_def_split=False,
         output_suffix="non_qb_rush_ypa",
@@ -255,13 +265,15 @@ def _search_space(name: str) -> dict[str, ParamSpec]:
     if name == "qb_rush_ypa":
         return {
             **base,
-            "start_harcoded_start_rating": ParamSpec("float", low=0.1, high=12.0),
+            "start_harcoded_start_rating": ParamSpec("float", low=-2.0, high=12.0),
+            "_performance_predictor__min_prediction": ParamSpec("float", low=-12.0, high=-2.0),
             "_performance_predictor__max_prediction": ParamSpec("float", low=7.5, high=25.0),
         }
     return {
         **base,
-        "start_harcoded_start_rating": ParamSpec("float", low=1.0, high=8.0),
-        "_performance_predictor__max_prediction": ParamSpec("float", low=4.5, high=15.0),
+        "start_harcoded_start_rating": ParamSpec("float", low=-2.0, high=8.0),
+        "_performance_predictor__min_prediction": ParamSpec("float", low=-12.0, high=-2.0),
+        "_performance_predictor__max_prediction": ParamSpec("float", low=4.5, high=20.0),
     }
 
 
@@ -313,7 +325,7 @@ def _score(label: str, validation: pl.DataFrame, pred: np.ndarray) -> dict[str, 
 
 
 def _oracle_diagnostics(validation: pl.DataFrame) -> pl.DataFrame:
-    oracle_residual = validation["box_score_rush_ypa"].to_numpy() - validation[
+    oracle_residual = validation["target_rush_ypa"].to_numpy() - validation[
         "generic_predicted"
     ].to_numpy()
     target = validation["net_over_predicted"].to_numpy()
@@ -322,7 +334,7 @@ def _oracle_diagnostics(validation: pl.DataFrame) -> pl.DataFrame:
     return pl.DataFrame(
         [
             {
-                "diagnostic": "oracle_box_score_residual_vs_kf_target",
+                "diagnostic": "oracle_net_over_predicted_decomposition",
                 "mae": mean_absolute_error(target, oracle_residual),
                 "wmae": float(np.sum(weight * np.abs(err)) / np.sum(weight)),
                 "max_abs_error": float(np.max(np.abs(err))),
@@ -397,7 +409,7 @@ def run_comparison() -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
     separated_pred = (
         qb_share * qb_ypa + (1.0 - qb_share) * non_qb_ypa
     ) - separated_validation["generic_predicted"].to_numpy()
-    oracle_pred = validation["box_score_rush_ypa"].to_numpy() - validation[
+    oracle_pred = validation["target_rush_ypa"].to_numpy() - validation[
         "generic_predicted"
     ].to_numpy()
 
@@ -407,7 +419,7 @@ def run_comparison() -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
             _score("kf_tuned", validation, validation["tuned_prediction"].to_numpy()),
             _score("direct_residual_rating", direct_validation, direct_pred),
             _score("separated_qb_non_qb_formula", separated_validation, separated_pred),
-            _score("oracle_box_score_residual", validation, oracle_pred),
+            _score("oracle_net_over_predicted_decomposition", validation, oracle_pred),
         ]
     )
     direct_mae = metrics.filter(pl.col("model") == "direct_residual_rating")["mae"][0]
