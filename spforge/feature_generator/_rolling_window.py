@@ -15,6 +15,8 @@ from spforge.feature_generator._utils import (
     with_row_index_compatible,
 )
 
+_ROLLING_WEIGHT_EPSILON = 1e-12
+
 
 class RollingWindowTransformer(LagGenerator):
     """
@@ -185,7 +187,7 @@ class RollingWindowTransformer(LagGenerator):
                         self._float_output(
                             nw.when(
                                 (nw.col(f"__rolling_state_count_{feature}") >= self.min_periods)
-                                & (nw.col("__rolling_state_weight_sum") > 0.0)
+                                & (nw.col("__rolling_state_weight_sum") > _ROLLING_WEIGHT_EPSILON)
                             ).then(
                                 nw.col(f"__rolling_state_weighted_sum_{feature}")
                                 / nw.col("__rolling_state_weight_sum")
@@ -359,6 +361,10 @@ class RollingWindowTransformer(LagGenerator):
                                 nw.col(f"__rolling_scaled_prev_cumsum_{feature}")
                                 - nw.col(f"__rolling_scaled_prev_cumsum_lag_{feature}").fill_null(0)
                             ).alias(f"__rolling_scaled_sum_window_{feature}"),
+                            (
+                                nw.col("__rolling_weight_prev_cumsum")
+                                - nw.col("__rolling_weight_prev_cumsum_lag").fill_null(0)
+                            ).alias("__rolling_weight_window"),
                         ]
                     )
                 )
@@ -366,17 +372,10 @@ class RollingWindowTransformer(LagGenerator):
                     self._float_output(
                         nw.when(
                             (nw.col(f"__rolling_count_window_{feature}") >= self.min_periods)
-                            & (
-                                nw.col("__rolling_weight_prev_cumsum")
-                                - nw.col("__rolling_weight_prev_cumsum_lag").fill_null(0)
-                                > 0
-                            )
+                            & (nw.col("__rolling_weight_window") > _ROLLING_WEIGHT_EPSILON)
                         ).then(
                             nw.col(f"__rolling_scaled_sum_window_{feature}")
-                            / (
-                                nw.col("__rolling_weight_prev_cumsum")
-                                - nw.col("__rolling_weight_prev_cumsum_lag").fill_null(0)
-                            )
+                            / nw.col("__rolling_weight_window")
                         ),
                         f"{self.prefix}_{feature}{self.window}",
                         concat_df,
