@@ -129,6 +129,7 @@ def _load_qb_rush_data(path: Path) -> pl.DataFrame:
             pl.concat_str([pl.col("team_id"), pl.lit("_non_qb_rush_unit")]).alias(
                 "non_qb_player_id"
             ),
+            pl.concat_str([pl.col("team_id"), pl.lit("_rush_unit")]).alias("rush_player_id"),
         )
         .filter(pl.col("qb_player_id").is_not_null())
         .sort(["start_date", "game_id", "team_id", "qb_player_id"])
@@ -172,7 +173,10 @@ def _coefficient_variants(component: str) -> list[tuple[str, dict[str, float]]]:
     if component == "share":
         return variants
     return variants + [
-        ("log_player_team_opp", {"log_player_rating": 1.0, "log_team_rating": 0.0, "log_opponent_team_rating": 0.0}),
+        (
+            "log_player_team_opp",
+            {"log_player_rating": 1.0, "log_team_rating": 0.0, "log_opponent_team_rating": 0.0},
+        ),
     ]
 
 
@@ -198,97 +202,142 @@ def _rating_specs() -> list[RatingSpec]:
         start_date="start_date",
         participation_weight="non_qb_attempt_weight",
     )
+    direct_rush_columns = ColumnNames(
+        player_id="rush_player_id",
+        team_id="team_id",
+        match_id="game_id",
+        start_date="start_date",
+        participation_weight="team_attempt_weight",
+    )
 
     specs = []
     for coeff_name, coefficients in _coefficient_variants("share"):
-        specs.append(RatingSpec(
-            name="qb_rush_share",
-            variant=f"logistic_{coeff_name}",
-            column_names=qb_columns,
-            validation_loss="binomial",
-            param_search_space={
-                "start_harcoded_start_rating": ParamSpec(
-                    param_type="float", low=0.01, high=0.45
-                ),
-                "_performance_predictor__min_prediction": ParamSpec(
-                    param_type="float", low=0.0001, high=0.02, log=True
-                ),
-                "_performance_predictor__max_prediction": ParamSpec(
-                    param_type="float", low=0.94, high=0.999
-                ),
-            },
-            generator=PlayerPerformanceRatingGenerator(
-                performance_column="qb_rush_attempt_share",
+        specs.append(
+            RatingSpec(
+                name="qb_rush_share",
+                variant=f"logistic_{coeff_name}",
                 column_names=qb_columns,
-                performance_coefficients=coefficients,
-                target_model="logistic",
-                min_prediction=0.001,
-                max_prediction=0.999,
-                requires_centered_target_mean=False,
-                use_off_def_split=False,
-                output_suffix="qb_rush_share",
-                scale_participation_weights=True,
-                features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE],
-            ),
-        ))
+                validation_loss="binomial",
+                param_search_space={
+                    "start_harcoded_start_rating": ParamSpec(
+                        param_type="float", low=0.01, high=0.45
+                    ),
+                    "_performance_predictor__min_prediction": ParamSpec(
+                        param_type="float", low=0.0001, high=0.02, log=True
+                    ),
+                    "_performance_predictor__max_prediction": ParamSpec(
+                        param_type="float", low=0.94, high=0.999
+                    ),
+                },
+                generator=PlayerPerformanceRatingGenerator(
+                    performance_column="qb_rush_attempt_share",
+                    column_names=qb_columns,
+                    performance_coefficients=coefficients,
+                    target_model="logistic",
+                    min_prediction=0.001,
+                    max_prediction=0.999,
+                    requires_centered_target_mean=False,
+                    use_off_def_split=False,
+                    output_suffix="qb_rush_share",
+                    scale_participation_weights=True,
+                    features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE],
+                ),
+            )
+        )
 
     for target_model in ["log1p", "zero_inflated_log1p", "linear"]:
         for coeff_name, coefficients in _coefficient_variants("ypa"):
-            specs.append(RatingSpec(
-                name="qb_rush_ypa",
-                variant=f"{target_model}_{coeff_name}",
-                column_names=qb_yards_columns,
-                validation_loss="weighted_mse",
-                param_search_space={
-                    "start_harcoded_start_rating": ParamSpec(
-                        param_type="float", low=0.1, high=12.0
-                    ),
-                    "_performance_predictor__max_prediction": ParamSpec(
-                        param_type="float", low=7.5, high=25.0
-                    ),
-                },
-                generator=PlayerPerformanceRatingGenerator(
-                    performance_column="qb_rush_yards_per_attempt",
+            specs.append(
+                RatingSpec(
+                    name="qb_rush_ypa",
+                    variant=f"{target_model}_{coeff_name}",
                     column_names=qb_yards_columns,
-                    performance_coefficients=coefficients,
-                    target_model=target_model,
-                    min_prediction=0.0,
-                    max_prediction=25.0,
-                    use_off_def_split=False,
-                    output_suffix="qb_rush_ypa",
-                    scale_participation_weights=True,
-                    features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE],
-                ),
-            ))
+                    validation_loss="weighted_mse",
+                    param_search_space={
+                        "start_harcoded_start_rating": ParamSpec(
+                            param_type="float", low=0.1, high=12.0
+                        ),
+                        "_performance_predictor__max_prediction": ParamSpec(
+                            param_type="float", low=7.5, high=25.0
+                        ),
+                    },
+                    generator=PlayerPerformanceRatingGenerator(
+                        performance_column="qb_rush_yards_per_attempt",
+                        column_names=qb_yards_columns,
+                        performance_coefficients=coefficients,
+                        target_model=target_model,
+                        min_prediction=0.0,
+                        max_prediction=25.0,
+                        use_off_def_split=False,
+                        output_suffix="qb_rush_ypa",
+                        scale_participation_weights=True,
+                        features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE],
+                    ),
+                )
+            )
 
     for target_model in ["log1p", "linear"]:
         for coeff_name, coefficients in _coefficient_variants("ypa"):
-            specs.append(RatingSpec(
-                name="non_qb_rush_ypa",
-                variant=f"{target_model}_{coeff_name}",
-                column_names=non_qb_columns,
-                validation_loss="weighted_mse",
-                param_search_space={
-                    "start_harcoded_start_rating": ParamSpec(
-                        param_type="float", low=1.0, high=8.0
-                    ),
-                    "_performance_predictor__max_prediction": ParamSpec(
-                        param_type="float", low=4.5, high=15.0
-                    ),
-                },
-                generator=PlayerPerformanceRatingGenerator(
-                    performance_column="non_qb_rush_yards_per_attempt",
+            specs.append(
+                RatingSpec(
+                    name="non_qb_rush_ypa",
+                    variant=f"{target_model}_{coeff_name}",
                     column_names=non_qb_columns,
-                    performance_coefficients=coefficients,
-                    target_model=target_model,
-                    min_prediction=0.0,
-                    max_prediction=20.0,
-                    use_off_def_split=False,
-                    output_suffix="non_qb_rush_ypa",
-                    scale_participation_weights=True,
-                    features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE],
-                ),
-            ))
+                    validation_loss="weighted_mse",
+                    param_search_space={
+                        "start_harcoded_start_rating": ParamSpec(
+                            param_type="float", low=1.0, high=8.0
+                        ),
+                        "_performance_predictor__max_prediction": ParamSpec(
+                            param_type="float", low=4.5, high=15.0
+                        ),
+                    },
+                    generator=PlayerPerformanceRatingGenerator(
+                        performance_column="non_qb_rush_yards_per_attempt",
+                        column_names=non_qb_columns,
+                        performance_coefficients=coefficients,
+                        target_model=target_model,
+                        min_prediction=0.0,
+                        max_prediction=20.0,
+                        use_off_def_split=False,
+                        output_suffix="non_qb_rush_ypa",
+                        scale_participation_weights=True,
+                        features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE],
+                    ),
+                )
+            )
+    for use_off_def_split in [False, True]:
+        split_name = "off_def" if use_off_def_split else "single"
+        for target_model in ["log1p", "linear"]:
+            for coeff_name, coefficients in _coefficient_variants("ypa"):
+                specs.append(
+                    RatingSpec(
+                        name="direct_rush_yards",
+                        variant=f"{split_name}_{target_model}_{coeff_name}",
+                        column_names=direct_rush_columns,
+                        validation_loss="weighted_mse",
+                        param_search_space={
+                            "start_harcoded_start_rating": ParamSpec(
+                                param_type="float", low=40.0, high=220.0
+                            ),
+                            "_performance_predictor__max_prediction": ParamSpec(
+                                param_type="float", low=140.0, high=360.0
+                            ),
+                        },
+                        generator=PlayerPerformanceRatingGenerator(
+                            performance_column="team_rush_yards",
+                            column_names=direct_rush_columns,
+                            performance_coefficients=coefficients,
+                            target_model=target_model,
+                            min_prediction=0.0,
+                            max_prediction=300.0,
+                            use_off_def_split=use_off_def_split,
+                            output_suffix="direct_rush_yards",
+                            scale_participation_weights=True,
+                            features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE],
+                        ),
+                    )
+                )
     return specs
 
 
@@ -303,7 +352,9 @@ def _inner_split(train_df: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
     return inner_train, inner_validation
 
 
-def _inner_folds(train_df: pl.DataFrame, n_folds: int = INNER_FOLDS) -> list[tuple[pl.DataFrame, pl.DataFrame]]:
+def _inner_folds(
+    train_df: pl.DataFrame, n_folds: int = INNER_FOLDS
+) -> list[tuple[pl.DataFrame, pl.DataFrame]]:
     unique_dates = train_df["start_date"].unique().sort()
     if len(unique_dates) < 8 or n_folds <= 1:
         return [_inner_split(train_df)]
@@ -401,7 +452,12 @@ def _select_and_tune_spec(
     return best_spec, final_result, candidate_rows
 
 
-def _fit_tuned_ratings(train_df: pl.DataFrame, val_df: pl.DataFrame, season: int):
+def _fit_tuned_ratings(
+    train_df: pl.DataFrame,
+    val_df: pl.DataFrame,
+    season: int,
+    rating_names: list[str],
+):
     train_rated = train_df
     val_rated = val_df
     tuning_rows = []
@@ -412,7 +468,7 @@ def _fit_tuned_ratings(train_df: pl.DataFrame, val_df: pl.DataFrame, season: int
     for spec in _rating_specs():
         specs_by_name.setdefault(spec.name, []).append(spec)
 
-    for index, rating_name in enumerate(["qb_rush_share", "qb_rush_ypa", "non_qb_rush_ypa"]):
+    for index, rating_name in enumerate(rating_names):
         spec, result, spec_candidate_rows = _select_and_tune_spec(
             specs_by_name[rating_name], train_rated, season, index
         )
@@ -556,6 +612,28 @@ def _ml_combiner_prediction(
     )
 
 
+def _direct_rating_prediction(val_df: pl.DataFrame):
+    return np.clip(
+        val_df["player_predicted_off_performance_direct_rush_yards"].to_numpy(),
+        0.0,
+        300.0,
+    )
+
+
+def _direct_rating_ml_combiner_prediction(
+    train_df: pl.DataFrame, val_df: pl.DataFrame, rating_features: list[str]
+):
+    features = PREGAME_FEATURES + rating_features
+    params, _ = _tune_hist_gbr_params(train_df, "team_rush_yards", features, seed=6100)
+    return _fit_predict(
+        train_df,
+        val_df,
+        "team_rush_yards",
+        features,
+        _hist_gbr_from_params(params, seed=43),
+    )
+
+
 def _baseline_prediction(train_df: pl.DataFrame, val_df: pl.DataFrame):
     params, _ = _tune_hist_gbr_params(
         train_df, "team_rush_yards", PREGAME_FEATURES, seed=5100
@@ -647,33 +725,73 @@ def run_evaluation(data_path: Path = DATA_PATH):
         print(f"evaluating holdout season={season}", flush=True)
         train_df = df.filter(pl.col("season_year") < season)
         val_df = df.filter(pl.col("season_year") == season)
-        train_rated, val_rated, rating_features, season_tuning_rows, season_candidate_rows = _fit_tuned_ratings(
-            train_df, val_df, season
+        (
+            separated_train,
+            separated_val,
+            separated_rating_features,
+            separated_tuning_rows,
+            separated_candidate_rows,
+        ) = _fit_tuned_ratings(
+            train_df,
+            val_df,
+            season,
+            ["qb_rush_share", "qb_rush_ypa", "non_qb_rush_ypa"],
         )
-        tuning_rows.extend(season_tuning_rows)
-        candidate_rows.extend(season_candidate_rows)
+        (
+            direct_train,
+            direct_val,
+            direct_rating_features,
+            direct_tuning_rows,
+            direct_candidate_rows,
+        ) = _fit_tuned_ratings(
+            train_df,
+            val_df,
+            season,
+            ["direct_rush_yards"],
+        )
+        tuning_rows.extend(separated_tuning_rows + direct_tuning_rows)
+        candidate_rows.extend(separated_candidate_rows + direct_candidate_rows)
 
-        y_true = val_rated["team_rush_yards"].to_numpy()
-        baseline_pred = _baseline_prediction(train_rated, val_rated)
-        component_pred = _component_prediction(train_rated, val_rated, rating_features)
-        combiner_pred = _ml_combiner_prediction(train_rated, val_rated, rating_features)
+        y_true = separated_val["team_rush_yards"].to_numpy()
+        baseline_pred = _baseline_prediction(train_df, val_df)
+        direct_rating_pred = _direct_rating_prediction(direct_val)
+        direct_combiner_pred = _direct_rating_ml_combiner_prediction(
+            direct_train, direct_val, direct_rating_features
+        )
+        component_pred = _component_prediction(
+            separated_train, separated_val, separated_rating_features
+        )
+        combiner_pred = _ml_combiner_prediction(
+            separated_train, separated_val, separated_rating_features
+        )
 
         scores = [
             _score_predictions(season, "baseline_ml_lag_features", y_true, baseline_pred),
+            _score_predictions(season, "direct_rush_rating", y_true, direct_rating_pred),
+            _score_predictions(
+                season, "direct_rush_rating_ml_combiner", y_true, direct_combiner_pred
+            ),
             _score_predictions(season, "three_rating_component_formula", y_true, component_pred),
             _score_predictions(season, "three_rating_ml_combiner", y_true, combiner_pred),
         ]
         baseline = scores[0]
+        direct = next(score for score in scores if score["model"] == "direct_rush_rating")
         for score in scores:
-            score["rows"] = val_rated.height
+            score["rows"] = separated_val.height
             score["rmse_delta_pct_vs_baseline"] = (
                 100.0 * (score["rmse"] - baseline["rmse"]) / baseline["rmse"]
             )
             score["mae_delta_pct_vs_baseline"] = (
                 100.0 * (score["mae"] - baseline["mae"]) / baseline["mae"]
             )
+            score["rmse_delta_pct_vs_direct_rating"] = (
+                100.0 * (score["rmse"] - direct["rmse"]) / direct["rmse"]
+            )
+            score["mae_delta_pct_vs_direct_rating"] = (
+                100.0 * (score["mae"] - direct["mae"]) / direct["mae"]
+            )
             prediction_rows.append(score)
-        component_rows.extend(_score_components(season, val_rated))
+        component_rows.extend(_score_components(season, separated_val))
 
     return (
         pl.DataFrame(prediction_rows).sort(["season", "model"]),
@@ -699,6 +817,12 @@ def main() -> None:
         .agg(
             pl.col("rmse_delta_pct_vs_baseline").mean().alias("avg_rmse_delta_pct_vs_baseline"),
             pl.col("mae_delta_pct_vs_baseline").mean().alias("avg_mae_delta_pct_vs_baseline"),
+            pl.col("rmse_delta_pct_vs_direct_rating")
+            .mean()
+            .alias("avg_rmse_delta_pct_vs_direct_rating"),
+            pl.col("mae_delta_pct_vs_direct_rating")
+            .mean()
+            .alias("avg_mae_delta_pct_vs_direct_rating"),
         )
         .sort("model")
         .write_csv()
