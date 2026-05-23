@@ -253,6 +253,8 @@ class PerformanceRatingTuner:
         if coefficients:
             gen._performance_predictor.coefficients = dict(coefficients)
             gen._performance_predictor.intercept = float(intercept)
+            gen._performance_predictor.fit_features = []
+            gen._performance_predictor._target_model_explicit = False
         return gen
 
     def _merge_search_spaces(
