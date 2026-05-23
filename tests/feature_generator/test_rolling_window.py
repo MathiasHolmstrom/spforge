@@ -281,6 +281,51 @@ def test_rolling_mean_weighted_with_null_features_and_zero_weights(df, column_na
 
 
 @pytest.mark.parametrize("df", [pd.DataFrame, pl.DataFrame])
+def test_rolling_mean_weighted_with_zero_weight_window_does_not_divide_residuals(
+    df,
+    column_names,
+):
+    historical_df = df(
+        {
+            "player": ["a"] * 9,
+            "game": list(range(1, 10)),
+            "points": [0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2222222222222222],
+            "start_date": pd.to_datetime([f"2023-01-{i:02d}" for i in range(1, 10)]),
+            "team": [1] * 9,
+            "participation_weight": [
+                2.8666666666666667,
+                3.066666666666667,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                2.3,
+            ],
+        }
+    )
+    transformer = RollingWindowTransformer(
+        features=["points"],
+        window=5,
+        min_periods=1,
+        granularity=["player"],
+        scale_by_participation_weight=True,
+    )
+
+    transformed_df = transformer.fit_transform(historical_df, column_names=column_names)
+    col = transformer.features_out[0]
+
+    if isinstance(historical_df, pl.DataFrame):
+        rolling_vals = transformed_df[col].to_list()
+    else:
+        rolling_vals = transformed_df[col].tolist()
+
+    assert rolling_vals[8] is not None
+    assert rolling_vals[8] >= 0.0
+
+
+@pytest.mark.parametrize("df", [pd.DataFrame, pl.DataFrame])
 def test_rolling_mean_unweighted_with_null_features(df, column_names):
     """Same null cum_sum bug can affect the unweighted path."""
     historical_df = df(
