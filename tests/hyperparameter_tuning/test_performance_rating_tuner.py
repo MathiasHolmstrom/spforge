@@ -9,6 +9,7 @@ from spforge import ColumnNames
 from spforge.hyperparameter_tuning import (
     PerformanceRatingTuner,
     PerformanceRatingTunerResult,
+    PerformanceRatingValidationObjective,
 )
 from spforge.ratings import (
     PerformancePredictor,
@@ -24,6 +25,7 @@ def column_names():
         match_id="mid",
         start_date="dt",
         participation_weight="pw",
+        projected_participation_weight="ppw",
     )
 
 
@@ -46,6 +48,7 @@ def _build_synthetic_frame(seed: int = 0) -> pl.DataFrame:
                     "dt": dt,
                     "perf": perf,
                     "pw": 1.0,
+                    "ppw": 1.0,
                 }
             )
     return pl.DataFrame(rows)
@@ -127,6 +130,285 @@ def test_performance_rating_tuner__respects_fit_features(player_perf_generator):
     assert result.best_coefficients["team_rating"] == initial_team
     assert result.best_coefficients["opponent_team_rating"] == initial_opponent
     assert result.best_coefficients["player_rating"] != initial_player
+
+
+def test_performance_rating_tuner__validates_both_offense_and_defense_targets(monkeypatch):
+    column_names = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        defense_participation_weight="dpw",
+    )
+    df = _build_synthetic_frame().with_columns(
+        [
+            (1.0 - pl.col("perf")).alias("def_perf"),
+            pl.lit(2.0).alias("dpw"),
+        ]
+    )
+    train, validation = _split(df)
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        defense_performance_column="def_perf",
+        column_names=column_names,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 0.001},
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+        ),
+        off_def_split=True,
+        rating_mean_adjustment_enabled=False,
+    )
+    captured = {}
+
+    def capture_loss(loss_name, predictions, targets, weights):
+        captured["loss_name"] = loss_name
+        captured["predictions"] = predictions
+        captured["targets"] = targets
+        captured["weights"] = weights
+        return 0.0
+
+    monkeypatch.setattr(
+        "spforge.hyperparameter_tuning._performance_rating_tuner._validation_loss",
+        capture_loss,
+    )
+    tuner = PerformanceRatingTuner(
+        generator,
+        validation_loss="weighted_mse",
+        optimizer_kwargs={"sample_target": "both"},
+        n_trials=1,
+        show_progress_bar=False,
+    )
+
+    loss = tuner._evaluate_on_validation(generator, train, validation)
+
+    assert loss == 0.0
+    assert captured["loss_name"] == "weighted_mse"
+    assert captured["targets"].shape[0] == validation.height * 2
+    assert np.allclose(captured["targets"][: validation.height], validation["perf"].to_numpy())
+    assert np.allclose(captured["targets"][validation.height :], validation["def_perf"].to_numpy())
+    assert np.allclose(captured["weights"][: validation.height], 1.0)
+    assert np.allclose(captured["weights"][validation.height :], 2.0)
+
+
+def test_performance_rating_tuner__applies_sample_target_weights(monkeypatch):
+    column_names = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        defense_participation_weight="dpw",
+    )
+    df = _build_synthetic_frame().with_columns(
+        [
+            (1.0 - pl.col("perf")).alias("def_perf"),
+            pl.lit(2.0).alias("dpw"),
+        ]
+    )
+    train, validation = _split(df)
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        defense_performance_column="def_perf",
+        column_names=column_names,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 0.001},
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+        ),
+        off_def_split=True,
+        rating_mean_adjustment_enabled=False,
+    )
+    captured = {}
+
+    def capture_loss(loss_name, predictions, targets, weights):
+        captured["weights"] = weights
+        return 0.0
+
+    monkeypatch.setattr(
+        "spforge.hyperparameter_tuning._performance_rating_tuner._validation_loss",
+        capture_loss,
+    )
+    tuner = PerformanceRatingTuner(
+        generator,
+        validation_loss="weighted_mse",
+        optimizer_kwargs={
+            "sample_target": "both",
+            "sample_target_weights": {"offense": 3.0, "defense": 0.5},
+        },
+        n_trials=1,
+        show_progress_bar=False,
+    )
+
+    tuner._evaluate_on_validation(generator, train, validation)
+
+    assert np.allclose(captured["weights"][: validation.height], 3.0)
+    assert np.allclose(captured["weights"][validation.height :], 1.0)
+
+
+def test_performance_rating_tuner__supports_team_level_validation_objective(
+    player_perf_generator,
+    monkeypatch,
+):
+    validation = pl.DataFrame(
+        [
+            {
+                "pid": "P1",
+                "tid": "T1",
+                "mid": "M1",
+                "dt": "2024-01-01",
+                "perf": 10.0,
+                "pw": 2.0,
+                "ppw": 1.0,
+            },
+            {
+                "pid": "P2",
+                "tid": "T1",
+                "mid": "M1",
+                "dt": "2024-01-01",
+                "perf": 20.0,
+                "pw": 1.0,
+                "ppw": 3.0,
+            },
+            {
+                "pid": "P3",
+                "tid": "T2",
+                "mid": "M1",
+                "dt": "2024-01-01",
+                "perf": 30.0,
+                "pw": 1.0,
+                "ppw": 1.0,
+            },
+            {
+                "pid": "P4",
+                "tid": "T2",
+                "mid": "M1",
+                "dt": "2024-01-01",
+                "perf": 40.0,
+                "pw": 3.0,
+                "ppw": 1.0,
+            },
+        ]
+    )
+    train = validation.with_columns(pl.lit("M0").alias("mid"))
+    pred_col = player_perf_generator.PLAYER_PRED_PERF_COL
+    predicted_values = [11.0, 19.0, 31.0, 39.0]
+
+    def fake_fit_transform(df):
+        return df.with_columns(pl.Series(pred_col, predicted_values * 2))
+
+    monkeypatch.setattr(player_perf_generator, "fit_transform", fake_fit_transform)
+    captured = {}
+
+    def capture_loss(loss_name, predictions, targets, weights):
+        captured["loss_name"] = loss_name
+        captured["predictions"] = predictions
+        captured["targets"] = targets
+        captured["weights"] = weights
+        return 0.0
+
+    monkeypatch.setattr(
+        "spforge.hyperparameter_tuning._performance_rating_tuner._validation_loss",
+        capture_loss,
+    )
+    tuner = PerformanceRatingTuner(
+        player_perf_generator,
+        validation_objective=PerformanceRatingValidationObjective(level="team"),
+        validation_loss="weighted_mse",
+        n_trials=1,
+        show_progress_bar=False,
+    )
+
+    loss = tuner._evaluate_on_validation(player_perf_generator, train, validation)
+
+    assert loss == 0.0
+    assert captured["loss_name"] == "weighted_mse"
+    assert np.allclose(captured["predictions"], [17.0, 35.0])
+    assert np.allclose(captured["targets"], [40.0 / 3.0, 37.5])
+    assert np.allclose(captured["weights"], [3.0, 4.0])
+
+
+def test_performance_rating_tuner__supports_game_level_validation_objective(
+    player_perf_generator,
+    monkeypatch,
+):
+    validation = pl.DataFrame(
+        [
+            {
+                "pid": "P1",
+                "tid": "T1",
+                "mid": "M1",
+                "dt": "2024-01-01",
+                "perf": 10.0,
+                "pw": 2.0,
+                "ppw": 1.0,
+            },
+            {
+                "pid": "P2",
+                "tid": "T1",
+                "mid": "M1",
+                "dt": "2024-01-01",
+                "perf": 20.0,
+                "pw": 1.0,
+                "ppw": 3.0,
+            },
+            {
+                "pid": "P3",
+                "tid": "T2",
+                "mid": "M1",
+                "dt": "2024-01-01",
+                "perf": 30.0,
+                "pw": 1.0,
+                "ppw": 1.0,
+            },
+            {
+                "pid": "P4",
+                "tid": "T2",
+                "mid": "M1",
+                "dt": "2024-01-01",
+                "perf": 40.0,
+                "pw": 3.0,
+                "ppw": 1.0,
+            },
+        ]
+    )
+    train = validation.with_columns(pl.lit("M0").alias("mid"))
+    pred_col = player_perf_generator.PLAYER_PRED_PERF_COL
+
+    def fake_fit_transform(df):
+        return df.with_columns(pl.Series(pred_col, [11.0, 19.0, 31.0, 39.0] * 2))
+
+    monkeypatch.setattr(player_perf_generator, "fit_transform", fake_fit_transform)
+    captured = {}
+
+    def capture_loss(loss_name, predictions, targets, weights):
+        captured["predictions"] = predictions
+        captured["targets"] = targets
+        captured["weights"] = weights
+        return 0.0
+
+    monkeypatch.setattr(
+        "spforge.hyperparameter_tuning._performance_rating_tuner._validation_loss",
+        capture_loss,
+    )
+    tuner = PerformanceRatingTuner(
+        player_perf_generator,
+        validation_objective={"level": "game"},
+        validation_loss="weighted_mse",
+        n_trials=1,
+        show_progress_bar=False,
+    )
+
+    tuner._evaluate_on_validation(player_perf_generator, train, validation)
+
+    assert np.allclose(captured["predictions"], [23.0])
+    assert np.allclose(captured["targets"], [190.0 / 7.0])
+    assert np.allclose(captured["weights"], [7.0])
 
 
 def test_performance_rating_tuner__deep_copies_generator_per_trial(player_perf_generator):
