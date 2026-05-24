@@ -96,6 +96,14 @@ class EncodedPredictionSampleInput:
     performance_valid: np.ndarray
     participation_weight: np.ndarray
     projected_participation_weight: np.ndarray
+    team_exposure_starts: np.ndarray
+    team_exposure_lengths: np.ndarray
+    team_exposure_player_indices: np.ndarray
+    team_exposure_weights: np.ndarray
+    opponent_exposure_starts: np.ndarray
+    opponent_exposure_lengths: np.ndarray
+    opponent_exposure_player_indices: np.ndarray
+    opponent_exposure_weights: np.ndarray
     defense_weight: np.ndarray
     defense_performance: np.ndarray
     defense_performance_valid: np.ndarray
@@ -1491,6 +1499,45 @@ class PlayerRatingGenerator(RatingGenerator):
 
         return None
 
+    def _build_encoded_playing_time_exposures(
+        self,
+        work_df: pl.DataFrame,
+        player_id_to_index: Mapping[str, int],
+        column_name: str | None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        n_rows = work_df.height
+        starts = np.zeros(n_rows, dtype=np.int64)
+        lengths = np.zeros(n_rows, dtype=np.int64)
+        if not column_name or column_name not in work_df.columns:
+            return (
+                starts,
+                lengths,
+                np.empty(0, dtype=np.int64),
+                np.empty(0, dtype=np.float64),
+            )
+
+        exposure_indices: list[int] = []
+        exposure_weights: list[float] = []
+        for row_index, raw_value in enumerate(work_df[column_name].to_list()):
+            playing_time = self._normalize_players_playing_time(raw_value)
+            starts[row_index] = len(exposure_indices)
+            if not playing_time:
+                continue
+            for player_id, weight in playing_time.items():
+                player_index = player_id_to_index.get(str(player_id))
+                if player_index is None:
+                    continue
+                exposure_indices.append(int(player_index))
+                exposure_weights.append(float(weight))
+            lengths[row_index] = len(exposure_indices) - int(starts[row_index])
+
+        return (
+            starts,
+            lengths,
+            np.asarray(exposure_indices, dtype=np.int64),
+            np.asarray(exposure_weights, dtype=np.float64),
+        )
+
     def _create_pre_match_players_collection(
         self, r: dict, stats_col: str, day_number: int, team_id: str
     ) -> PreMatchPlayersCollection:
@@ -2347,6 +2394,14 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             performance_valid=prepared_input.performance_valid,
             participation_weight=prepared_input.participation_weight,
             projected_participation_weight=prepared_input.projected_participation_weight,
+            team_exposure_starts=prepared_input.team_exposure_starts,
+            team_exposure_lengths=prepared_input.team_exposure_lengths,
+            team_exposure_player_indices=prepared_input.team_exposure_player_indices,
+            team_exposure_weights=prepared_input.team_exposure_weights,
+            opponent_exposure_starts=prepared_input.opponent_exposure_starts,
+            opponent_exposure_lengths=prepared_input.opponent_exposure_lengths,
+            opponent_exposure_player_indices=prepared_input.opponent_exposure_player_indices,
+            opponent_exposure_weights=prepared_input.opponent_exposure_weights,
             defense_weight=prepared_input.defense_weight,
             defense_performance=prepared_input.defense_performance,
             defense_performance_valid=prepared_input.defense_performance_valid,
@@ -2415,6 +2470,14 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             performance_valid=prepared_input.performance_valid,
             participation_weight=prepared_input.participation_weight,
             projected_participation_weight=prepared_input.projected_participation_weight,
+            team_exposure_starts=prepared_input.team_exposure_starts,
+            team_exposure_lengths=prepared_input.team_exposure_lengths,
+            team_exposure_player_indices=prepared_input.team_exposure_player_indices,
+            team_exposure_weights=prepared_input.team_exposure_weights,
+            opponent_exposure_starts=prepared_input.opponent_exposure_starts,
+            opponent_exposure_lengths=prepared_input.opponent_exposure_lengths,
+            opponent_exposure_player_indices=prepared_input.opponent_exposure_player_indices,
+            opponent_exposure_weights=prepared_input.opponent_exposure_weights,
             defense_weight=prepared_input.defense_weight,
             defense_performance=prepared_input.defense_performance,
             defense_performance_valid=prepared_input.defense_performance_valid,
@@ -2468,6 +2531,14 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             performance_valid=prepared_input.performance_valid,
             participation_weight=prepared_input.participation_weight,
             projected_participation_weight=prepared_input.projected_participation_weight,
+            team_exposure_starts=prepared_input.team_exposure_starts,
+            team_exposure_lengths=prepared_input.team_exposure_lengths,
+            team_exposure_player_indices=prepared_input.team_exposure_player_indices,
+            team_exposure_weights=prepared_input.team_exposure_weights,
+            opponent_exposure_starts=prepared_input.opponent_exposure_starts,
+            opponent_exposure_lengths=prepared_input.opponent_exposure_lengths,
+            opponent_exposure_player_indices=prepared_input.opponent_exposure_player_indices,
+            opponent_exposure_weights=prepared_input.opponent_exposure_weights,
             defense_weight=prepared_input.defense_weight,
             defense_performance=prepared_input.defense_performance,
             defense_performance_valid=prepared_input.defense_performance_valid,
@@ -2715,7 +2786,9 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     def _can_use_direct_encoded_historical_transform(self, df: pl.DataFrame) -> bool:
         cn = self.column_names
         return (
-            self._can_use_encoded_historical_kernel()
+            not self._rating_mean_adjustment_enabled
+            and self.start_rating_generator.team_weight == 0
+            and not self.start_rating_generator.use_league_quantile
             and cn.update_match_id == cn.match_id
             and not getattr(self, "extra_granularity", [])
             and cn.player_id in df.columns
@@ -2875,6 +2948,27 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                     occurrence_position += 1
             match_index += 1
 
+        (
+            team_exposure_starts,
+            team_exposure_lengths,
+            team_exposure_player_indices,
+            team_exposure_weights,
+        ) = self._build_encoded_playing_time_exposures(
+            work_df,
+            {str(player_id): int(index) for player_id, index in state.id_to_index.items()},
+            cn.team_players_playing_time,
+        )
+        (
+            opponent_exposure_starts,
+            opponent_exposure_lengths,
+            opponent_exposure_player_indices,
+            opponent_exposure_weights,
+        ) = self._build_encoded_playing_time_exposures(
+            work_df,
+            {str(player_id): int(index) for player_id, index in state.id_to_index.items()},
+            cn.opponent_players_playing_time,
+        )
+
         kernel_result = run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             side_starts=np.asarray(side_starts, dtype=np.int64),
@@ -2887,6 +2981,14 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             performance_valid=performance_valid_values,
             participation_weight=participation_values,
             projected_participation_weight=projected_participation_values,
+            team_exposure_starts=team_exposure_starts,
+            team_exposure_lengths=team_exposure_lengths,
+            team_exposure_player_indices=team_exposure_player_indices,
+            team_exposure_weights=team_exposure_weights,
+            opponent_exposure_starts=opponent_exposure_starts,
+            opponent_exposure_lengths=opponent_exposure_lengths,
+            opponent_exposure_player_indices=opponent_exposure_player_indices,
+            opponent_exposure_weights=opponent_exposure_weights,
             defense_weight=defense_weight_values,
             defense_performance=defense_performance_values,
             defense_performance_valid=defense_performance_valid_values,
@@ -3021,6 +3123,32 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             team_codes = work_df[team_code_col].to_numpy().astype(np.int64, copy=False)
             day_values = work_df["__day_number"].to_numpy().astype(np.int64, copy=False)
         player_indices, n_players = densify_nonnegative_indices(player_indices)
+        player_id_to_index = {
+            str(player_id): int(player_index)
+            for player_id, player_index in zip(
+                work_df[cn.player_id].to_list(), player_indices, strict=False
+            )
+        }
+        (
+            team_exposure_starts,
+            team_exposure_lengths,
+            team_exposure_player_indices,
+            team_exposure_weights,
+        ) = self._build_encoded_playing_time_exposures(
+            work_df,
+            player_id_to_index,
+            cn.team_players_playing_time,
+        )
+        (
+            opponent_exposure_starts,
+            opponent_exposure_lengths,
+            opponent_exposure_player_indices,
+            opponent_exposure_weights,
+        ) = self._build_encoded_playing_time_exposures(
+            work_df,
+            player_id_to_index,
+            cn.opponent_players_playing_time,
+        )
 
         performance_values = (
             work_df[self.performance_column].to_numpy().astype(np.float64, copy=False)
@@ -3088,6 +3216,14 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             performance_valid=performance_valid_values,
             participation_weight=participation_values,
             projected_participation_weight=projected_participation_values,
+            team_exposure_starts=team_exposure_starts,
+            team_exposure_lengths=team_exposure_lengths,
+            team_exposure_player_indices=team_exposure_player_indices,
+            team_exposure_weights=team_exposure_weights,
+            opponent_exposure_starts=opponent_exposure_starts,
+            opponent_exposure_lengths=opponent_exposure_lengths,
+            opponent_exposure_player_indices=opponent_exposure_player_indices,
+            opponent_exposure_weights=opponent_exposure_weights,
             defense_weight=defense_weight_values,
             defense_performance=defense_performance_values,
             defense_performance_valid=defense_performance_valid_values,
@@ -3128,6 +3264,32 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             day_values = work_df["__day_number"].to_numpy().astype(np.int64, copy=False)
         player_indices, n_players = densify_nonnegative_indices(player_indices)
         n_teams = int(np.max(team_codes)) + 1 if team_codes.size else 0
+        player_id_to_index = {
+            str(player_id): int(player_index)
+            for player_id, player_index in zip(
+                work_df[cn.player_id].to_list(), player_indices, strict=False
+            )
+        }
+        (
+            team_exposure_starts,
+            team_exposure_lengths,
+            team_exposure_player_indices,
+            team_exposure_weights,
+        ) = self._build_encoded_playing_time_exposures(
+            work_df,
+            player_id_to_index,
+            cn.team_players_playing_time,
+        )
+        (
+            opponent_exposure_starts,
+            opponent_exposure_lengths,
+            opponent_exposure_player_indices,
+            opponent_exposure_weights,
+        ) = self._build_encoded_playing_time_exposures(
+            work_df,
+            player_id_to_index,
+            cn.opponent_players_playing_time,
+        )
         state = self._array_player_state
         state.reset()
         state._grow(max(16, n_players))
@@ -3231,6 +3393,14 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             performance_valid=performance_valid_values,
             participation_weight=participation_values,
             projected_participation_weight=projected_participation_values,
+            team_exposure_starts=team_exposure_starts,
+            team_exposure_lengths=team_exposure_lengths,
+            team_exposure_player_indices=team_exposure_player_indices,
+            team_exposure_weights=team_exposure_weights,
+            opponent_exposure_starts=opponent_exposure_starts,
+            opponent_exposure_lengths=opponent_exposure_lengths,
+            opponent_exposure_player_indices=opponent_exposure_player_indices,
+            opponent_exposure_weights=opponent_exposure_weights,
             defense_weight=defense_weight_values,
             defense_performance=defense_performance_values,
             defense_performance_valid=defense_performance_valid_values,

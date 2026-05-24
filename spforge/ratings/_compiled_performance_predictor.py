@@ -258,6 +258,24 @@ def densify_nonnegative_indices(indices: np.ndarray) -> tuple[np.ndarray, int]:
     return _densify_nonnegative_indices(indices)
 
 
+def _normalize_exposure_arrays(
+    n_rows: int,
+    starts: np.ndarray | None,
+    lengths: np.ndarray | None,
+    player_indices: np.ndarray | None,
+    weights: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    if starts is None:
+        starts = np.zeros(n_rows, dtype=np.int64)
+    if lengths is None:
+        lengths = np.zeros(n_rows, dtype=np.int64)
+    if player_indices is None:
+        player_indices = np.empty(0, dtype=np.int64)
+    if weights is None:
+        weights = np.empty(0, dtype=np.float64)
+    return starts, lengths, player_indices, weights
+
+
 def build_prediction_sample_arrays(
     *,
     compiled_predictor: CompiledPerformancePredictor,
@@ -321,7 +339,39 @@ def run_weighted_mse_gradient_kernel(
     confidence_max_days: float,
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
+    team_exposure_starts: np.ndarray | None = None,
+    team_exposure_lengths: np.ndarray | None = None,
+    team_exposure_player_indices: np.ndarray | None = None,
+    team_exposure_weights: np.ndarray | None = None,
+    opponent_exposure_starts: np.ndarray | None = None,
+    opponent_exposure_lengths: np.ndarray | None = None,
+    opponent_exposure_player_indices: np.ndarray | None = None,
+    opponent_exposure_weights: np.ndarray | None = None,
 ) -> tuple[float, np.ndarray, float]:
+    (
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+    ) = _normalize_exposure_arrays(
+        player_indices.shape[0],
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+    )
+    (
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
+    ) = _normalize_exposure_arrays(
+        player_indices.shape[0],
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
+    )
     return _run_weighted_mse_gradient_kernel(
         compiled_predictor.feature_ids,
         coefficient_values,
@@ -341,6 +391,14 @@ def run_weighted_mse_gradient_kernel(
         performance_valid,
         participation_weight,
         projected_participation_weight,
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
         defense_weight,
         defense_performance,
         defense_performance_valid,
@@ -403,7 +461,39 @@ def run_weighted_mse_loss_kernel(
     confidence_max_days: float,
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
+    team_exposure_starts: np.ndarray | None = None,
+    team_exposure_lengths: np.ndarray | None = None,
+    team_exposure_player_indices: np.ndarray | None = None,
+    team_exposure_weights: np.ndarray | None = None,
+    opponent_exposure_starts: np.ndarray | None = None,
+    opponent_exposure_lengths: np.ndarray | None = None,
+    opponent_exposure_player_indices: np.ndarray | None = None,
+    opponent_exposure_weights: np.ndarray | None = None,
 ) -> float:
+    (
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+    ) = _normalize_exposure_arrays(
+        player_indices.shape[0],
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+    )
+    (
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
+    ) = _normalize_exposure_arrays(
+        player_indices.shape[0],
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
+    )
     return _run_weighted_mse_loss_kernel(
         compiled_predictor.feature_ids,
         coefficient_values,
@@ -423,6 +513,14 @@ def run_weighted_mse_loss_kernel(
         performance_valid,
         participation_weight,
         projected_participation_weight,
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
         defense_weight,
         defense_performance,
         defense_performance_valid,
@@ -483,7 +581,39 @@ def run_historical_rating_kernel(
     confidence_max_days: float,
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
+    team_exposure_starts: np.ndarray | None = None,
+    team_exposure_lengths: np.ndarray | None = None,
+    team_exposure_player_indices: np.ndarray | None = None,
+    team_exposure_weights: np.ndarray | None = None,
+    opponent_exposure_starts: np.ndarray | None = None,
+    opponent_exposure_lengths: np.ndarray | None = None,
+    opponent_exposure_player_indices: np.ndarray | None = None,
+    opponent_exposure_weights: np.ndarray | None = None,
 ) -> HistoricalRatingKernelResult:
+    (
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+    ) = _normalize_exposure_arrays(
+        player_indices.shape[0],
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+    )
+    (
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
+    ) = _normalize_exposure_arrays(
+        player_indices.shape[0],
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
+    )
     (
         out_player_indices,
         out_team_side_indices,
@@ -512,6 +642,14 @@ def run_historical_rating_kernel(
         performance_valid,
         participation_weight,
         projected_participation_weight,
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
         defense_weight,
         defense_performance,
         defense_performance_valid,
@@ -731,6 +869,14 @@ def _run_weighted_mse_gradient_kernel(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     projected_participation_weight: np.ndarray,
+    team_exposure_starts: np.ndarray,
+    team_exposure_lengths: np.ndarray,
+    team_exposure_player_indices: np.ndarray,
+    team_exposure_weights: np.ndarray,
+    opponent_exposure_starts: np.ndarray,
+    opponent_exposure_lengths: np.ndarray,
+    opponent_exposure_player_indices: np.ndarray,
+    opponent_exposure_weights: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
@@ -773,6 +919,14 @@ def _run_weighted_mse_gradient_kernel(
         performance_valid,
         participation_weight,
         projected_participation_weight,
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
         defense_weight,
         defense_performance,
         defense_performance_valid,
@@ -819,6 +973,14 @@ def _run_weighted_mse_direct_kernel(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     projected_participation_weight: np.ndarray,
+    team_exposure_starts: np.ndarray,
+    team_exposure_lengths: np.ndarray,
+    team_exposure_player_indices: np.ndarray,
+    team_exposure_weights: np.ndarray,
+    opponent_exposure_starts: np.ndarray,
+    opponent_exposure_lengths: np.ndarray,
+    opponent_exposure_player_indices: np.ndarray,
+    opponent_exposure_weights: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
@@ -971,6 +1133,14 @@ def _run_weighted_mse_direct_kernel(
             performance_valid,
             participation_weight,
             projected_participation_weight,
+            team_exposure_starts,
+            team_exposure_lengths,
+            team_exposure_player_indices,
+            team_exposure_weights,
+            opponent_exposure_starts,
+            opponent_exposure_lengths,
+            opponent_exposure_player_indices,
+            opponent_exposure_weights,
             defense_weight,
             defense_performance,
             defense_performance_valid,
@@ -1026,6 +1196,14 @@ def _run_weighted_mse_direct_kernel(
             performance_valid,
             participation_weight,
             projected_participation_weight,
+            team_exposure_starts,
+            team_exposure_lengths,
+            team_exposure_player_indices,
+            team_exposure_weights,
+            opponent_exposure_starts,
+            opponent_exposure_lengths,
+            opponent_exposure_player_indices,
+            opponent_exposure_weights,
             defense_weight,
             defense_performance,
             defense_performance_valid,
@@ -1108,6 +1286,14 @@ def _accumulate_side_weighted_mse(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     projected_participation_weight: np.ndarray,
+    team_exposure_starts: np.ndarray,
+    team_exposure_lengths: np.ndarray,
+    team_exposure_player_indices: np.ndarray,
+    team_exposure_weights: np.ndarray,
+    opponent_exposure_starts: np.ndarray,
+    opponent_exposure_lengths: np.ndarray,
+    opponent_exposure_player_indices: np.ndarray,
+    opponent_exposure_weights: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
@@ -1148,12 +1334,48 @@ def _accumulate_side_weighted_mse(
         player_index = player_indices[occurrence_index]
         off_pre = off_ratings[player_index]
         def_pre = def_ratings[player_index]
+        row_team_off_rating = _exposure_weighted_rating(
+            occurrence_index,
+            team_exposure_starts,
+            team_exposure_lengths,
+            team_exposure_player_indices,
+            team_exposure_weights,
+            off_ratings,
+            team_off_rating,
+        )
+        row_team_def_rating = _exposure_weighted_rating(
+            occurrence_index,
+            team_exposure_starts,
+            team_exposure_lengths,
+            team_exposure_player_indices,
+            team_exposure_weights,
+            def_ratings if use_off_def_split else off_ratings,
+            team_def_rating,
+        )
+        row_opponent_def_rating = _exposure_weighted_rating(
+            occurrence_index,
+            opponent_exposure_starts,
+            opponent_exposure_lengths,
+            opponent_exposure_player_indices,
+            opponent_exposure_weights,
+            def_ratings if use_off_def_split else off_ratings,
+            opponent_def_rating,
+        )
+        row_opponent_off_rating = _exposure_weighted_rating(
+            occurrence_index,
+            opponent_exposure_starts,
+            opponent_exposure_lengths,
+            opponent_exposure_player_indices,
+            opponent_exposure_weights,
+            off_ratings,
+            opponent_off_rating,
+        )
         pred_off = _predict_compiled_performance(
             feature_ids,
             coefficients,
             off_pre,
-            team_off_rating,
-            opponent_def_rating,
+            row_team_off_rating,
+            row_opponent_def_rating,
             extra_values[occurrence_index],
             intercept,
             reference_rating,
@@ -1166,8 +1388,8 @@ def _accumulate_side_weighted_mse(
             feature_ids,
             coefficients,
             def_pre,
-            team_def_rating,
-            opponent_off_rating,
+            row_team_def_rating,
+            row_opponent_off_rating,
             extra_values[occurrence_index],
             intercept,
             reference_rating,
@@ -1187,15 +1409,15 @@ def _accumulate_side_weighted_mse(
             weighted_error_sum += sample_weight * error * error
             weight_sum += sample_weight
             if compute_gradient:
-                rating_mean = 0.5 * off_pre + 0.5 * opponent_def_rating
-                team_rating_diff = team_off_rating - opponent_def_rating
+                rating_mean = 0.5 * off_pre + 0.5 * row_opponent_def_rating
+                team_rating_diff = row_team_off_rating - row_opponent_def_rating
                 score = intercept
                 for feature_index in range(feature_ids.shape[0]):
                     feature_value = _feature_value(
                         feature_ids[feature_index],
                         off_pre,
-                        team_off_rating,
-                        opponent_def_rating,
+                        row_team_off_rating,
+                        row_opponent_def_rating,
                         rating_mean,
                         team_rating_diff,
                         reference_rating,
@@ -1286,6 +1508,14 @@ def _run_weighted_mse_loss_kernel(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     projected_participation_weight: np.ndarray,
+    team_exposure_starts: np.ndarray,
+    team_exposure_lengths: np.ndarray,
+    team_exposure_player_indices: np.ndarray,
+    team_exposure_weights: np.ndarray,
+    opponent_exposure_starts: np.ndarray,
+    opponent_exposure_lengths: np.ndarray,
+    opponent_exposure_player_indices: np.ndarray,
+    opponent_exposure_weights: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
@@ -1328,6 +1558,14 @@ def _run_weighted_mse_loss_kernel(
         performance_valid,
         participation_weight,
         projected_participation_weight,
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
         defense_weight,
         defense_performance,
         defense_performance_valid,
@@ -1540,6 +1778,35 @@ def _side_team_rating(
 
 
 @njit(cache=True)
+def _exposure_weighted_rating(
+    occurrence_index: int,
+    starts: np.ndarray,
+    lengths: np.ndarray,
+    exposure_player_indices: np.ndarray,
+    exposure_weights: np.ndarray,
+    ratings: np.ndarray,
+    fallback_rating: float,
+) -> float:
+    if occurrence_index >= lengths.shape[0]:
+        return fallback_rating
+    length = lengths[occurrence_index]
+    if length <= 0:
+        return fallback_rating
+    start = starts[occurrence_index]
+    weighted_sum = 0.0
+    weight_sum = 0.0
+    for item in range(length):
+        exposure_index = start + item
+        player_index = exposure_player_indices[exposure_index]
+        weight = exposure_weights[exposure_index]
+        weighted_sum += ratings[player_index] * weight
+        weight_sum += weight
+    if weight_sum <= 0.0:
+        return fallback_rating
+    return weighted_sum / weight_sum
+
+
+@njit(cache=True)
 def _side_weighted_performance(
     side_index: int,
     side_starts: np.ndarray,
@@ -1583,6 +1850,14 @@ def _queue_side_updates(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     projected_participation_weight: np.ndarray,
+    team_exposure_starts: np.ndarray,
+    team_exposure_lengths: np.ndarray,
+    team_exposure_player_indices: np.ndarray,
+    team_exposure_weights: np.ndarray,
+    opponent_exposure_starts: np.ndarray,
+    opponent_exposure_lengths: np.ndarray,
+    opponent_exposure_player_indices: np.ndarray,
+    opponent_exposure_weights: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
@@ -1625,12 +1900,48 @@ def _queue_side_updates(
         player_index = player_indices[occurrence_index]
         off_pre = off_ratings[player_index]
         def_pre = def_ratings[player_index]
+        row_team_off_rating = _exposure_weighted_rating(
+            occurrence_index,
+            team_exposure_starts,
+            team_exposure_lengths,
+            team_exposure_player_indices,
+            team_exposure_weights,
+            off_ratings,
+            team_off_rating,
+        )
+        row_team_def_rating = _exposure_weighted_rating(
+            occurrence_index,
+            team_exposure_starts,
+            team_exposure_lengths,
+            team_exposure_player_indices,
+            team_exposure_weights,
+            def_ratings if use_off_def_split else off_ratings,
+            team_def_rating,
+        )
+        row_opponent_def_rating = _exposure_weighted_rating(
+            occurrence_index,
+            opponent_exposure_starts,
+            opponent_exposure_lengths,
+            opponent_exposure_player_indices,
+            opponent_exposure_weights,
+            def_ratings if use_off_def_split else off_ratings,
+            opponent_def_rating,
+        )
+        row_opponent_off_rating = _exposure_weighted_rating(
+            occurrence_index,
+            opponent_exposure_starts,
+            opponent_exposure_lengths,
+            opponent_exposure_player_indices,
+            opponent_exposure_weights,
+            off_ratings,
+            opponent_off_rating,
+        )
         pred_off = _predict_compiled_performance(
             feature_ids,
             coefficients,
             off_pre,
-            team_off_rating,
-            opponent_def_rating,
+            row_team_off_rating,
+            row_opponent_def_rating,
             extra_values[occurrence_index],
             intercept,
             reference_rating,
@@ -1643,8 +1954,8 @@ def _queue_side_updates(
             feature_ids,
             coefficients,
             def_pre,
-            team_def_rating,
-            opponent_off_rating,
+            row_team_def_rating,
+            row_opponent_off_rating,
             extra_values[occurrence_index],
             intercept,
             reference_rating,
@@ -1702,8 +2013,8 @@ def _queue_side_updates(
         out_pre_def[output_position] = def_pre
         out_pred_off[output_position] = pred_off
         out_pred_def[output_position] = pred_def
-        out_team_ratings[output_position] = team_off_rating
-        out_opponent_ratings[output_position] = opponent_def_rating
+        out_team_ratings[output_position] = row_team_off_rating
+        out_opponent_ratings[output_position] = row_opponent_def_rating
         output_position += 1
 
         pending_player_indices[pending_position] = player_index
@@ -1736,6 +2047,14 @@ def _run_historical_rating_kernel(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     projected_participation_weight: np.ndarray,
+    team_exposure_starts: np.ndarray,
+    team_exposure_lengths: np.ndarray,
+    team_exposure_player_indices: np.ndarray,
+    team_exposure_weights: np.ndarray,
+    opponent_exposure_starts: np.ndarray,
+    opponent_exposure_lengths: np.ndarray,
+    opponent_exposure_player_indices: np.ndarray,
+    opponent_exposure_weights: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
@@ -1897,6 +2216,14 @@ def _run_historical_rating_kernel(
             performance_valid,
             participation_weight,
             projected_participation_weight,
+            team_exposure_starts,
+            team_exposure_lengths,
+            team_exposure_player_indices,
+            team_exposure_weights,
+            opponent_exposure_starts,
+            opponent_exposure_lengths,
+            opponent_exposure_player_indices,
+            opponent_exposure_weights,
             defense_weight,
             defense_performance,
             defense_performance_valid,
@@ -1951,6 +2278,14 @@ def _run_historical_rating_kernel(
             performance_valid,
             participation_weight,
             projected_participation_weight,
+            team_exposure_starts,
+            team_exposure_lengths,
+            team_exposure_player_indices,
+            team_exposure_weights,
+            opponent_exposure_starts,
+            opponent_exposure_lengths,
+            opponent_exposure_player_indices,
+            opponent_exposure_weights,
             defense_weight,
             defense_performance,
             defense_performance_valid,

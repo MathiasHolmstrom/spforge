@@ -251,6 +251,42 @@ def test_performance_rating_tuner__applies_sample_target_weights(monkeypatch):
     assert np.allclose(captured["weights"][validation.height :], 1.0)
 
 
+def test_performance_rating_tuner__validation_uses_fixed_predictor_transform(
+    player_perf_generator,
+    monkeypatch,
+):
+    df = _build_synthetic_frame()
+    train, validation = _split(df)
+    pred_col = player_perf_generator.PLAYER_PRED_PERF_COL
+    calls = {"fixed": 0, "fit": 0}
+
+    def fixed_transform(frame):
+        calls["fixed"] += 1
+        return frame.with_columns(pl.lit(0.5).alias(pred_col))
+
+    def fit_transform(frame):
+        calls["fit"] += 1
+        return frame.with_columns(pl.lit(0.5).alias(pred_col))
+
+    monkeypatch.setattr(
+        player_perf_generator,
+        "_fit_transform_with_fixed_performance_predictor",
+        fixed_transform,
+    )
+    monkeypatch.setattr(player_perf_generator, "fit_transform", fit_transform)
+    tuner = PerformanceRatingTuner(
+        player_perf_generator,
+        validation_loss="weighted_mse",
+        n_trials=1,
+        show_progress_bar=False,
+    )
+
+    loss = tuner._evaluate_on_validation(player_perf_generator, train, validation)
+
+    assert np.isfinite(loss)
+    assert calls == {"fixed": 1, "fit": 0}
+
+
 def test_performance_rating_tuner__supports_team_level_validation_objective(
     player_perf_generator,
     monkeypatch,
@@ -302,7 +338,11 @@ def test_performance_rating_tuner__supports_team_level_validation_objective(
     def fake_fit_transform(df):
         return df.with_columns(pl.Series(pred_col, predicted_values * 2))
 
-    monkeypatch.setattr(player_perf_generator, "fit_transform", fake_fit_transform)
+    monkeypatch.setattr(
+        player_perf_generator,
+        "_fit_transform_with_fixed_performance_predictor",
+        fake_fit_transform,
+    )
     captured = {}
 
     def capture_loss(loss_name, predictions, targets, weights):
@@ -383,7 +423,11 @@ def test_performance_rating_tuner__supports_game_level_validation_objective(
     def fake_fit_transform(df):
         return df.with_columns(pl.Series(pred_col, [11.0, 19.0, 31.0, 39.0] * 2))
 
-    monkeypatch.setattr(player_perf_generator, "fit_transform", fake_fit_transform)
+    monkeypatch.setattr(
+        player_perf_generator,
+        "_fit_transform_with_fixed_performance_predictor",
+        fake_fit_transform,
+    )
     captured = {}
 
     def capture_loss(loss_name, predictions, targets, weights):

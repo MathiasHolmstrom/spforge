@@ -1,5 +1,6 @@
 import copy
 import pickle
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import polars as pl
@@ -2835,6 +2836,47 @@ def test_fit_transform_weighted_calculation_with_playing_time(base_cn):
     predictions = result["player_predicted_off_performance_perf"].to_list()
     for pred in predictions:
         assert 0.0 <= pred <= 1.0, f"Prediction {pred} out of valid range [0, 1]"
+
+
+def test_playing_time_columns_keep_direct_encoded_historical_transform(base_cn):
+    cn = replace(
+        base_cn,
+        team_players_playing_time="team_pt",
+        opponent_players_playing_time="opp_pt",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P3", "P4"],
+            "tid": ["T1", "T1", "T2", "T2"],
+            "mid": ["M1", "M1", "M1", "M1"],
+            "dt": ["2024-01-01"] * 4,
+            "perf": [0.6, 0.4, 0.7, 0.3],
+            "pw": [1.0, 1.0, 1.0, 1.0],
+            "team_pt": [
+                {"P1": 0.0, "P2": 1.0},
+                {"P1": 1.0, "P2": 0.0},
+                {"P3": 0.0, "P4": 1.0},
+                {"P3": 1.0, "P4": 0.0},
+            ],
+            "opp_pt": [
+                {"P3": 1.0},
+                {"P4": 1.0},
+                {"P1": 1.0},
+                {"P2": 1.0},
+            ],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        rating_mean_adjustment_enabled=False,
+        non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+    )
+
+    assert gen._historical_transform_mode(df) == "direct_encoded"
+    result = gen.fit_transform(df)
+
+    assert "player_predicted_performance_perf" in result.columns
 
 
 def test_future_transform_weighted_calculation_with_playing_time(base_cn):

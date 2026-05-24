@@ -301,7 +301,12 @@ class PerformanceRatingTuner:
         val_marked = validation.with_columns(pl.lit(True).alias(_VALIDATION_MARKER))
         combined = pl.concat([train_marked, val_marked], how="vertical_relaxed")
 
-        df_with_features = optimized_generator.fit_transform(combined)
+        transform = getattr(
+            optimized_generator,
+            "_fit_transform_with_fixed_performance_predictor",
+            optimized_generator.fit_transform,
+        )
+        df_with_features = transform(combined)
         if not isinstance(df_with_features, pl.DataFrame):
             df_with_features = pl.from_pandas(df_with_features)
 
