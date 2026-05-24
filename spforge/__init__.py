@@ -7,5 +7,6 @@ from .hyperparameter_tuning import (
     ParamSpec as ParamSpec,
     PerformanceRatingTuner as PerformanceRatingTuner,
     PerformanceRatingTunerResult as PerformanceRatingTunerResult,
+    PerformanceRatingValidationObjective as PerformanceRatingValidationObjective,
     RatingHyperparameterTuner as RatingHyperparameterTuner,
 )

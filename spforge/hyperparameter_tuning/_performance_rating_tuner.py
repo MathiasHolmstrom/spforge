@@ -14,7 +14,7 @@ import copy
 import logging
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import optuna
@@ -42,6 +42,9 @@ _FORBIDDEN_OPTIMIZER_KWARGS = (
     "fit_intercept",
 )
 
+ObjectiveLevel = Literal["player", "team", "game"]
+GroupWeightStrategy = Literal["sum_target_weight", "equal"]
+
 
 @dataclass
 class PerformanceRatingTunerResult:
@@ -54,6 +57,51 @@ class PerformanceRatingTunerResult:
     best_train_loss: float
     best_rating_generator: Any
     study: optuna.Study
+
+
+@dataclass(frozen=True)
+class PerformanceRatingValidationObjective:
+    """Validation target level for :class:`PerformanceRatingTuner`.
+
+    ``player`` preserves the historical row-level objective. ``team`` and
+    ``game`` aggregate generated player predictions before scoring, which lets
+    rating dynamics be selected for the downstream level where the prior is used.
+    """
+
+    level: ObjectiveLevel = "player"
+    group_cols: tuple[str, ...] | None = None
+    prediction_weight_col: str | None = None
+    target_weight_col: str | None = None
+    group_weight_strategy: GroupWeightStrategy = "sum_target_weight"
+
+    @classmethod
+    def from_config(
+        cls,
+        config: PerformanceRatingValidationObjective | dict[str, Any] | str | None,
+    ) -> PerformanceRatingValidationObjective:
+        if config is None:
+            return cls()
+        if isinstance(config, cls):
+            return config
+        if isinstance(config, str):
+            return cls(level=_validate_objective_level(config))
+        if isinstance(config, dict):
+            data = dict(config)
+            if "level" in data:
+                data["level"] = _validate_objective_level(str(data["level"]))
+            if "group_cols" in data and data["group_cols"] is not None:
+                data["group_cols"] = tuple(data["group_cols"])
+            return cls(**data)
+        raise TypeError(
+            "validation_objective must be None, str, dict, or PerformanceRatingValidationObjective"
+        )
+
+    def __post_init__(self) -> None:
+        _validate_objective_level(self.level)
+        if self.group_weight_strategy not in {"sum_target_weight", "equal"}:
+            raise ValueError("group_weight_strategy must be 'sum_target_weight' or 'equal'")
+        if self.level == "player" and self.group_cols is not None:
+            raise ValueError("player-level validation objective cannot define group_cols")
 
 
 class PerformanceRatingTuner:
@@ -74,6 +122,10 @@ class PerformanceRatingTuner:
         fit_features: list[str] | None = None,
         fit_intercept: bool = True,
         optimizer_kwargs: dict[str, Any] | None = None,
+        validation_objective: PerformanceRatingValidationObjective
+        | dict[str, Any]
+        | str
+        | None = None,
         param_search_space: dict[str, ParamSpec] | None = None,
         param_ranges: dict[str, tuple[float | int, float | int]] | None = None,
         exclude_params: list[str] | None = None,
@@ -105,7 +157,27 @@ class PerformanceRatingTuner:
         self.fit_intercept = bool(fit_intercept)
         if self.fit_features is not None and not self.fit_features:
             raise ValueError("fit_features must be non-empty; pass None to fit all coefficients")
-        self.optimizer_kwargs = opt_kwargs
+        self.validation_objective = PerformanceRatingValidationObjective.from_config(
+            validation_objective
+        )
+        self.sample_target = str(opt_kwargs.get("sample_target", "offense"))
+        if self.sample_target not in {"offense", "defense", "both"}:
+            raise ValueError(
+                "optimizer_kwargs.sample_target must be 'offense', 'defense', or 'both'"
+            )
+        raw_sample_target_weights = opt_kwargs.get("sample_target_weights") or {}
+        self.sample_target_weights = {
+            "offense": float(raw_sample_target_weights.get("offense", 1.0)),
+            "defense": float(raw_sample_target_weights.get("defense", 1.0)),
+        }
+        if (
+            self.sample_target_weights["offense"] < 0.0
+            or self.sample_target_weights["defense"] < 0.0
+        ):
+            raise ValueError("optimizer_kwargs.sample_target_weights values must be non-negative")
+        self.optimizer_kwargs = {
+            key: value for key, value in opt_kwargs.items() if key != "sample_target_weights"
+        }
         self.custom_search_space = param_search_space
         self.param_ranges = param_ranges
         self.exclude_params = list(exclude_params or [])
@@ -214,10 +286,16 @@ class PerformanceRatingTuner:
         train: pl.DataFrame,
         validation: pl.DataFrame,
     ) -> float:
-        pred_col = optimized_generator.PLAYER_PRED_PERF_COL
+        pred_cols = [optimized_generator.PLAYER_PRED_PERF_COL]
+        if self.sample_target in {"defense", "both"}:
+            pred_cols.append(optimized_generator.PLAYER_PRED_DEF_PERF_COL)
+        if self.sample_target == "defense":
+            pred_cols = [optimized_generator.PLAYER_PRED_DEF_PERF_COL]
+
         existing_features = list(optimized_generator.non_predictor_features_out or [])
-        if pred_col not in existing_features:
-            optimized_generator.non_predictor_features_out = existing_features + [pred_col]
+        missing_pred_cols = [col for col in pred_cols if col not in existing_features]
+        if missing_pred_cols:
+            optimized_generator.non_predictor_features_out = existing_features + missing_pred_cols
 
         train_marked = train.with_columns(pl.lit(False).alias(_VALIDATION_MARKER))
         val_marked = validation.with_columns(pl.lit(True).alias(_VALIDATION_MARKER))
@@ -228,16 +306,261 @@ class PerformanceRatingTuner:
             df_with_features = pl.from_pandas(df_with_features)
 
         val_rows = df_with_features.filter(pl.col(_VALIDATION_MARKER))
-        predictions = val_rows[pred_col].to_numpy().astype(np.float64)
-        targets = val_rows[optimized_generator.performance_column].to_numpy().astype(np.float64)
+        predictions, targets, weights = self._validation_arrays(
+            optimized_generator,
+            val_rows,
+        )
 
-        weight_col = getattr(optimized_generator.column_names, "participation_weight", None)
+        return _validation_loss(self.validation_loss, predictions, targets, weights)
+
+    def _validation_arrays(
+        self,
+        optimized_generator: Any,
+        val_rows: pl.DataFrame,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        arrays: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+        if self.sample_target in {"offense", "both"}:
+            prediction_weight_col = self._resolve_prediction_weight_col(
+                optimized_generator,
+                sample_target="offense",
+            )
+            target_weight_col = self._resolve_target_weight_col(
+                optimized_generator,
+                sample_target="offense",
+            )
+            arrays.append(
+                self._objective_arrays(
+                    optimized_generator=optimized_generator,
+                    val_rows=val_rows,
+                    prediction_col=optimized_generator.PLAYER_PRED_PERF_COL,
+                    target_col=optimized_generator.performance_column,
+                    prediction_weight_col=prediction_weight_col,
+                    target_weight_col=target_weight_col,
+                    weight_multiplier=self.sample_target_weights["offense"],
+                )
+            )
+        if self.sample_target in {"defense", "both"}:
+            defense_target_col = getattr(optimized_generator, "defense_performance_column", None)
+            if not defense_target_col:
+                raise ValueError(
+                    "sample_target includes defense but generator has no defense_performance_column"
+                )
+            prediction_weight_col = self._resolve_prediction_weight_col(
+                optimized_generator,
+                sample_target="defense",
+            )
+            target_weight_col = self._resolve_target_weight_col(
+                optimized_generator,
+                sample_target="defense",
+            )
+            arrays.append(
+                self._objective_arrays(
+                    optimized_generator=optimized_generator,
+                    val_rows=val_rows,
+                    prediction_col=optimized_generator.PLAYER_PRED_DEF_PERF_COL,
+                    target_col=defense_target_col,
+                    prediction_weight_col=prediction_weight_col,
+                    target_weight_col=target_weight_col,
+                    weight_multiplier=self.sample_target_weights["defense"],
+                )
+            )
+        predictions = np.concatenate([item[0] for item in arrays])
+        targets = np.concatenate([item[1] for item in arrays])
+        weights = np.concatenate([item[2] for item in arrays])
+        return predictions, targets, weights
+
+    def _objective_arrays(
+        self,
+        *,
+        optimized_generator: Any,
+        val_rows: pl.DataFrame,
+        prediction_col: str,
+        target_col: str,
+        prediction_weight_col: str | None,
+        target_weight_col: str | None,
+        weight_multiplier: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        if self.validation_objective.level == "player":
+            return self._target_arrays(
+                val_rows=val_rows,
+                prediction_col=prediction_col,
+                target_col=target_col,
+                weight_col=target_weight_col,
+                weight_multiplier=weight_multiplier,
+            )
+        return self._grouped_target_arrays(
+            optimized_generator=optimized_generator,
+            val_rows=val_rows,
+            prediction_col=prediction_col,
+            target_col=target_col,
+            prediction_weight_col=prediction_weight_col,
+            target_weight_col=target_weight_col,
+            weight_multiplier=weight_multiplier,
+        )
+
+    @staticmethod
+    def _target_arrays(
+        *,
+        val_rows: pl.DataFrame,
+        prediction_col: str,
+        target_col: str,
+        weight_col: str | None,
+        weight_multiplier: float = 1.0,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        if prediction_col not in val_rows.columns:
+            raise ValueError(f"validation prediction column {prediction_col!r} was not generated")
+        if target_col not in val_rows.columns:
+            raise ValueError(f"validation target column {target_col!r} is missing")
+        predictions = val_rows[prediction_col].to_numpy().astype(np.float64)
+        targets = val_rows[target_col].to_numpy().astype(np.float64)
         if weight_col and weight_col in val_rows.columns:
             weights = val_rows[weight_col].to_numpy().astype(np.float64)
         else:
             weights = np.ones_like(predictions)
+        weights = weights * float(weight_multiplier)
+        valid = (
+            np.isfinite(predictions)
+            & np.isfinite(targets)
+            & np.isfinite(weights)
+            & (weights >= 0.0)
+        )
+        return predictions[valid], targets[valid], weights[valid]
 
-        return _validation_loss(self.validation_loss, predictions, targets, weights)
+    def _grouped_target_arrays(
+        self,
+        *,
+        optimized_generator: Any,
+        val_rows: pl.DataFrame,
+        prediction_col: str,
+        target_col: str,
+        prediction_weight_col: str | None,
+        target_weight_col: str | None,
+        weight_multiplier: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        group_cols = self._resolve_group_cols(optimized_generator)
+        required_cols = [
+            *group_cols,
+            prediction_col,
+            target_col,
+            prediction_weight_col,
+            target_weight_col,
+        ]
+        missing = [col for col in required_cols if col and col not in val_rows.columns]
+        if missing:
+            raise ValueError(f"grouped validation objective is missing columns: {missing}")
+        if prediction_weight_col is None:
+            raise ValueError("grouped validation objective requires prediction_weight_col")
+        if target_weight_col is None:
+            raise ValueError("grouped validation objective requires target_weight_col")
+
+        pred_weight = "__pft_prediction_weight__"
+        target_weight = "__pft_target_weight__"
+        weighted_pred = "__pft_weighted_prediction__"
+        weighted_target = "__pft_weighted_target__"
+        pred_weight_sum = "__pft_prediction_weight_sum__"
+        target_weight_sum = "__pft_target_weight_sum__"
+
+        grouped = (
+            val_rows.select(
+                [
+                    *[pl.col(col) for col in group_cols],
+                    pl.col(prediction_col).cast(pl.Float64).alias(prediction_col),
+                    pl.col(target_col).cast(pl.Float64).alias(target_col),
+                    pl.col(prediction_weight_col).cast(pl.Float64).alias(pred_weight),
+                    pl.col(target_weight_col).cast(pl.Float64).alias(target_weight),
+                ]
+            )
+            .filter(
+                pl.all_horizontal(
+                    [
+                        pl.col(prediction_col).is_finite(),
+                        pl.col(target_col).is_finite(),
+                        pl.col(pred_weight).is_finite() & (pl.col(pred_weight) >= 0.0),
+                        pl.col(target_weight).is_finite() & (pl.col(target_weight) >= 0.0),
+                    ]
+                )
+            )
+            .with_columns(
+                [
+                    (pl.col(prediction_col) * pl.col(pred_weight)).alias(weighted_pred),
+                    (pl.col(target_col) * pl.col(target_weight)).alias(weighted_target),
+                ]
+            )
+            .group_by(group_cols)
+            .agg(
+                [
+                    pl.col(weighted_pred).sum().alias(weighted_pred),
+                    pl.col(pred_weight).sum().alias(pred_weight_sum),
+                    pl.col(weighted_target).sum().alias(weighted_target),
+                    pl.col(target_weight).sum().alias(target_weight_sum),
+                ]
+            )
+            .sort(group_cols)
+            .filter((pl.col(pred_weight_sum) > 0.0) & (pl.col(target_weight_sum) > 0.0))
+            .with_columns(
+                [
+                    (pl.col(weighted_pred) / pl.col(pred_weight_sum)).alias("prediction"),
+                    (pl.col(weighted_target) / pl.col(target_weight_sum)).alias("target"),
+                    self._group_weight_expr(target_weight_sum, weight_multiplier).alias("weight"),
+                ]
+            )
+        )
+
+        return (
+            grouped["prediction"].to_numpy().astype(np.float64),
+            grouped["target"].to_numpy().astype(np.float64),
+            grouped["weight"].to_numpy().astype(np.float64),
+        )
+
+    def _group_weight_expr(self, target_weight_sum: str, weight_multiplier: float) -> pl.Expr:
+        if self.validation_objective.group_weight_strategy == "equal":
+            return pl.lit(float(weight_multiplier))
+        return pl.col(target_weight_sum) * float(weight_multiplier)
+
+    def _resolve_group_cols(self, optimized_generator: Any) -> tuple[str, ...]:
+        if self.validation_objective.group_cols is not None:
+            return self.validation_objective.group_cols
+        column_names = optimized_generator.column_names
+        if self.validation_objective.level == "team":
+            return (
+                _required_column_name(column_names, "match_id"),
+                _required_column_name(column_names, "team_id"),
+            )
+        if self.validation_objective.level == "game":
+            return (_required_column_name(column_names, "match_id"),)
+        raise ValueError(
+            f"Unsupported validation objective level: {self.validation_objective.level}"
+        )
+
+    def _resolve_prediction_weight_col(
+        self,
+        optimized_generator: Any,
+        *,
+        sample_target: Literal["offense", "defense"],
+    ) -> str | None:
+        if self.validation_objective.level == "player":
+            return None
+        if self.validation_objective.prediction_weight_col is not None:
+            return self.validation_objective.prediction_weight_col
+        column_attr = (
+            "projected_defense_participation_weight"
+            if sample_target == "defense"
+            else "projected_participation_weight"
+        )
+        return getattr(optimized_generator.column_names, column_attr, None)
+
+    def _resolve_target_weight_col(
+        self,
+        optimized_generator: Any,
+        *,
+        sample_target: Literal["offense", "defense"],
+    ) -> str | None:
+        if self.validation_objective.target_weight_col is not None:
+            return self.validation_objective.target_weight_col
+        column_attr = (
+            "defense_participation_weight" if sample_target == "defense" else "participation_weight"
+        )
+        return getattr(optimized_generator.column_names, column_attr, None)
 
     def _build_generator_with_params(
         self,
@@ -322,3 +645,16 @@ def _validation_loss(
     log_likelihood = successes * np.log(probs) + failures * np.log(1.0 - probs)
     exposure_sum = float(np.sum(weights))
     return float(-np.sum(log_likelihood) / exposure_sum) if exposure_sum else math.inf
+
+
+def _validate_objective_level(level: str) -> ObjectiveLevel:
+    if level not in {"player", "team", "game"}:
+        raise ValueError("validation objective level must be 'player', 'team', or 'game'")
+    return level  # type: ignore[return-value]
+
+
+def _required_column_name(column_names: Any, attr: str) -> str:
+    value = getattr(column_names, attr, None)
+    if not value:
+        raise ValueError(f"grouped validation objective requires column_names.{attr}")
+    return str(value)
