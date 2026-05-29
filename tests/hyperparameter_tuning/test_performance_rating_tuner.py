@@ -251,6 +251,65 @@ def test_performance_rating_tuner__applies_sample_target_weights(monkeypatch):
     assert np.allclose(captured["weights"][validation.height :], 1.0)
 
 
+def test_performance_rating_tuner__optimizes_with_both_validation_targets():
+    column_names = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        defense_participation_weight="dpw",
+    )
+    df = _build_synthetic_frame().with_columns(
+        [
+            (1.0 - pl.col("perf")).alias("def_perf"),
+            pl.lit(1.0).alias("dpw"),
+        ]
+    )
+    train, validation = _split(df)
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        defense_performance_column="def_perf",
+        column_names=column_names,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 0.001},
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+        ),
+        off_def_split=True,
+        rating_mean_adjustment_enabled=False,
+    )
+    tuner = PerformanceRatingTuner(
+        generator,
+        validation_loss="weighted_mse",
+        optimizer_kwargs={
+            "sample_target": "both",
+            "sample_target_weights": {"offense": 2.0, "defense": 1.0},
+            "max_iterations": 1,
+        },
+        n_trials=1,
+        show_progress_bar=False,
+    )
+
+    result = tuner.optimize(train, validation)
+
+    assert np.isfinite(result.best_validation_loss)
+
+
+def test_performance_rating_tuner__rejects_non_offense_optimizer_sample_target():
+    cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
+    gen = PlayerPerformanceRatingGenerator(performance_column="perf", column_names=cn)
+
+    with pytest.raises(ValueError, match="optimizer_sample_target"):
+        PerformanceRatingTuner(
+            gen,
+            optimizer_kwargs={"optimizer_sample_target": "defense"},
+            show_progress_bar=False,
+        )
+
+
 def test_performance_rating_tuner__validation_uses_fixed_predictor_transform(
     player_perf_generator,
     monkeypatch,

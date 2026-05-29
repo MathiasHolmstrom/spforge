@@ -160,12 +160,17 @@ class PerformanceRatingTuner:
         self.validation_objective = PerformanceRatingValidationObjective.from_config(
             validation_objective
         )
-        self.sample_target = str(opt_kwargs.get("sample_target", "offense"))
+        self.sample_target = str(opt_kwargs.pop("sample_target", "offense"))
         if self.sample_target not in {"offense", "defense", "both"}:
             raise ValueError(
                 "optimizer_kwargs.sample_target must be 'offense', 'defense', or 'both'"
             )
-        raw_sample_target_weights = opt_kwargs.get("sample_target_weights") or {}
+        self.optimizer_sample_target = str(opt_kwargs.pop("optimizer_sample_target", "offense"))
+        if self.optimizer_sample_target != "offense":
+            raise ValueError(
+                "optimizer_kwargs.optimizer_sample_target currently only supports 'offense'"
+            )
+        raw_sample_target_weights = opt_kwargs.pop("sample_target_weights", {}) or {}
         self.sample_target_weights = {
             "offense": float(raw_sample_target_weights.get("offense", 1.0)),
             "defense": float(raw_sample_target_weights.get("defense", 1.0)),
@@ -175,9 +180,7 @@ class PerformanceRatingTuner:
             or self.sample_target_weights["defense"] < 0.0
         ):
             raise ValueError("optimizer_kwargs.sample_target_weights values must be non-negative")
-        self.optimizer_kwargs = {
-            key: value for key, value in opt_kwargs.items() if key != "sample_target_weights"
-        }
+        self.optimizer_kwargs = opt_kwargs
         self.custom_search_space = param_search_space
         self.param_ranges = param_ranges
         self.exclude_params = list(exclude_params or [])
@@ -255,6 +258,7 @@ class PerformanceRatingTuner:
                 loss=self.validation_loss,
                 fit_features=self.fit_features,
                 fit_intercept=self.fit_intercept,
+                sample_target=self.optimizer_sample_target,
                 **self.optimizer_kwargs,
             )
             opt_result = optimizer.optimize(train)
