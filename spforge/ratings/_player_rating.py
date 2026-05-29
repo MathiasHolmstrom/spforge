@@ -22,7 +22,11 @@ from spforge.data_structures import (
     PreMatchPlayersCollection,
 )
 from spforge.feature_generator._utils import to_polars
-from spforge.performance_transformers._performance_manager import ColumnWeight, PerformanceManager
+from spforge.performance_transformers._performance_manager import (
+    ColumnWeight,
+    PerformanceManager,
+    PerformanceWeightsManager,
+)
 from spforge.ratings._base import RatingGenerator, RatingKnownFeatures, RatingUnknownFeatures
 from spforge.ratings._compiled_performance_predictor import (
     CompiledPerformancePredictor,
@@ -36,12 +40,16 @@ from spforge.ratings._compiled_performance_predictor import (
     densify_nonnegative_indices,
     is_sorted_by_day_match_team,
     predict_match_player_changes,
+    run_binomial_gradient_kernel,
+    run_binomial_loss_kernel,
     run_historical_rating_kernel,
     run_weighted_mse_gradient_kernel,
     run_weighted_mse_loss_kernel,
     scatter_historical_outputs,
 )
 from spforge.ratings._player_rating_state import ArrayPlayerRatingState, ArrayRatingMapping
+from spforge.ratings.calibration import calibrate_reference_rating
+from spforge.ratings.league_identifier import LeagueIdentifer2
 from spforge.ratings.player_performance_predictor import (
     PerformancePredictor,
     PredictedPerformanceSample,
@@ -398,10 +406,6 @@ class PlayerRatingGenerator(RatingGenerator):
                         wd["name"] = wd.pop("col")
                     converted.append(ColumnWeight(**wd))
                 weights = converted
-            from spforge.performance_transformers._performance_manager import (
-                PerformanceWeightsManager,
-            )
-
             return PerformanceWeightsManager(
                 weights=weights,
                 performance_column=self.defense_performance_column,
@@ -500,8 +504,6 @@ class PlayerRatingGenerator(RatingGenerator):
 
     def _calibrate_reference_rating(self, df: DataFrame) -> None:
         """Run calibration pass and set reference rating for ignore_opponent predictor."""
-        from spforge.ratings.calibration import calibrate_reference_rating
-
         # Convert to polars for internal processing
         pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
 
@@ -2565,6 +2567,123 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_sum=float(self.confidence_max_sum),
         )
 
+    def _evaluate_binomial_gradient_with_fixed_performance_predictor(
+        self,
+        prepared_input: EncodedPredictionSampleInput,
+        coefficient_values: np.ndarray,
+        intercept: float,
+    ) -> EncodedWeightedMSEEvaluation:
+        self._ensure_compiled_performance_predictor()
+        state = self._new_encoded_rating_state(prepared_input.n_players)
+        loss, gradients, intercept_gradient = run_binomial_gradient_kernel(
+            compiled_predictor=self._compiled_performance_predictor,
+            coefficient_values=coefficient_values,
+            intercept=intercept,
+            side_starts=prepared_input.spans.side_starts,
+            side_lengths=prepared_input.spans.side_lengths,
+            side_match_indices=prepared_input.spans.side_match_indices,
+            match_day_numbers=prepared_input.spans.match_day_numbers,
+            match_update_indices=prepared_input.spans.match_update_indices,
+            player_indices=prepared_input.player_indices,
+            performance=prepared_input.performance,
+            performance_valid=prepared_input.performance_valid,
+            participation_weight=prepared_input.participation_weight,
+            projected_participation_weight=prepared_input.projected_participation_weight,
+            team_exposure_starts=prepared_input.team_exposure_starts,
+            team_exposure_lengths=prepared_input.team_exposure_lengths,
+            team_exposure_player_indices=prepared_input.team_exposure_player_indices,
+            team_exposure_weights=prepared_input.team_exposure_weights,
+            opponent_exposure_starts=prepared_input.opponent_exposure_starts,
+            opponent_exposure_lengths=prepared_input.opponent_exposure_lengths,
+            opponent_exposure_player_indices=prepared_input.opponent_exposure_player_indices,
+            opponent_exposure_weights=prepared_input.opponent_exposure_weights,
+            defense_weight=prepared_input.defense_weight,
+            defense_performance=prepared_input.defense_performance,
+            defense_performance_valid=prepared_input.defense_performance_valid,
+            extra_values=prepared_input.extra_values,
+            off_ratings=state.off_ratings,
+            def_ratings=state.def_ratings,
+            off_confidence=state.off_confidence,
+            def_confidence=state.def_confidence,
+            off_games=state.off_games,
+            def_games=state.def_games,
+            off_last_day=state.off_last_day,
+            def_last_day=state.def_last_day,
+            use_off_def_split=self.use_off_def_split,
+            use_projected_participation_weight=bool(
+                self.column_names.projected_participation_weight
+            ),
+            rating_change_multiplier_offense=self.rating_change_multiplier_offense,
+            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
+            min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
+            confidence_value_denom=self.confidence_value_denom,
+            confidence_weight=self.confidence_weight,
+            confidence_max_days=float(self.confidence_max_days),
+            confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
+            confidence_max_sum=float(self.confidence_max_sum),
+        )
+        return EncodedWeightedMSEEvaluation(
+            loss=loss,
+            gradients=gradients,
+            intercept_gradient=intercept_gradient,
+        )
+
+    def _evaluate_binomial_loss_with_fixed_performance_predictor(
+        self,
+        prepared_input: EncodedPredictionSampleInput,
+        coefficient_values: np.ndarray,
+        intercept: float,
+    ) -> float:
+        self._ensure_compiled_performance_predictor()
+        state = self._new_encoded_rating_state(prepared_input.n_players)
+        return run_binomial_loss_kernel(
+            compiled_predictor=self._compiled_performance_predictor,
+            coefficient_values=coefficient_values,
+            intercept=intercept,
+            side_starts=prepared_input.spans.side_starts,
+            side_lengths=prepared_input.spans.side_lengths,
+            side_match_indices=prepared_input.spans.side_match_indices,
+            match_day_numbers=prepared_input.spans.match_day_numbers,
+            match_update_indices=prepared_input.spans.match_update_indices,
+            player_indices=prepared_input.player_indices,
+            performance=prepared_input.performance,
+            performance_valid=prepared_input.performance_valid,
+            participation_weight=prepared_input.participation_weight,
+            projected_participation_weight=prepared_input.projected_participation_weight,
+            team_exposure_starts=prepared_input.team_exposure_starts,
+            team_exposure_lengths=prepared_input.team_exposure_lengths,
+            team_exposure_player_indices=prepared_input.team_exposure_player_indices,
+            team_exposure_weights=prepared_input.team_exposure_weights,
+            opponent_exposure_starts=prepared_input.opponent_exposure_starts,
+            opponent_exposure_lengths=prepared_input.opponent_exposure_lengths,
+            opponent_exposure_player_indices=prepared_input.opponent_exposure_player_indices,
+            opponent_exposure_weights=prepared_input.opponent_exposure_weights,
+            defense_weight=prepared_input.defense_weight,
+            defense_performance=prepared_input.defense_performance,
+            defense_performance_valid=prepared_input.defense_performance_valid,
+            extra_values=prepared_input.extra_values,
+            off_ratings=state.off_ratings,
+            def_ratings=state.def_ratings,
+            off_confidence=state.off_confidence,
+            def_confidence=state.def_confidence,
+            off_games=state.off_games,
+            def_games=state.def_games,
+            off_last_day=state.off_last_day,
+            def_last_day=state.def_last_day,
+            use_off_def_split=self.use_off_def_split,
+            use_projected_participation_weight=bool(
+                self.column_names.projected_participation_weight
+            ),
+            rating_change_multiplier_offense=self.rating_change_multiplier_offense,
+            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
+            min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
+            confidence_value_denom=self.confidence_value_denom,
+            confidence_weight=self.confidence_weight,
+            confidence_max_days=float(self.confidence_max_days),
+            confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
+            confidence_max_sum=float(self.confidence_max_sum),
+        )
+
     def _reset_rating_state(self) -> None:
         super()._reset_rating_state()
         self._array_player_state.reset()
@@ -4304,8 +4423,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         )
 
         if self.column_names.league:
-            from spforge.ratings.league_identifier import LeagueIdentifer2
-
             self.league_identifier = LeagueIdentifer2(column_names=self.column_names)
 
         self._validate_performance_features(

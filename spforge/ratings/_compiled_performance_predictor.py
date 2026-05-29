@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from numba import njit
@@ -35,6 +36,9 @@ _TARGET_MODEL_IDS = {
     "log1p": 3,
     "zero_inflated_log1p": 4,
 }
+_LOSS_WEIGHTED_MSE = 0
+_LOSS_BINOMIAL = 1
+_PROBABILITY_EPSILON = 1e-12
 
 
 @dataclass(slots=True)
@@ -546,6 +550,144 @@ def run_weighted_mse_loss_kernel(
     )
 
 
+def run_binomial_gradient_kernel(**kwargs: Any) -> tuple[float, np.ndarray, float]:
+    return _run_prepared_loss_gradient_kernel(loss_kind=_LOSS_BINOMIAL, **kwargs)
+
+
+def run_binomial_loss_kernel(**kwargs: Any) -> float:
+    return _run_prepared_loss_kernel(loss_kind=_LOSS_BINOMIAL, **kwargs)
+
+
+def _run_prepared_loss_gradient_kernel(
+    *,
+    loss_kind: int,
+    compiled_predictor: CompiledPerformancePredictor,
+    coefficient_values: np.ndarray,
+    intercept: float,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    side_match_indices: np.ndarray,
+    match_day_numbers: np.ndarray,
+    match_update_indices: np.ndarray,
+    player_indices: np.ndarray,
+    performance: np.ndarray,
+    performance_valid: np.ndarray,
+    participation_weight: np.ndarray,
+    projected_participation_weight: np.ndarray,
+    defense_weight: np.ndarray,
+    defense_performance: np.ndarray,
+    defense_performance_valid: np.ndarray,
+    extra_values: np.ndarray,
+    off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
+    off_confidence: np.ndarray,
+    def_confidence: np.ndarray,
+    off_games: np.ndarray,
+    def_games: np.ndarray,
+    off_last_day: np.ndarray,
+    def_last_day: np.ndarray,
+    use_off_def_split: bool,
+    use_projected_participation_weight: bool,
+    rating_change_multiplier_offense: float,
+    rating_change_multiplier_defense: float,
+    min_rating_change_multiplier_ratio: float,
+    confidence_value_denom: float,
+    confidence_weight: float,
+    confidence_max_days: float,
+    confidence_days_ago_multiplier: float,
+    confidence_max_sum: float,
+    team_exposure_starts: np.ndarray | None = None,
+    team_exposure_lengths: np.ndarray | None = None,
+    team_exposure_player_indices: np.ndarray | None = None,
+    team_exposure_weights: np.ndarray | None = None,
+    opponent_exposure_starts: np.ndarray | None = None,
+    opponent_exposure_lengths: np.ndarray | None = None,
+    opponent_exposure_player_indices: np.ndarray | None = None,
+    opponent_exposure_weights: np.ndarray | None = None,
+) -> tuple[float, np.ndarray, float]:
+    (
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+    ) = _normalize_exposure_arrays(
+        player_indices.shape[0],
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+    )
+    (
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
+    ) = _normalize_exposure_arrays(
+        player_indices.shape[0],
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
+    )
+    return _run_weighted_mse_direct_kernel(
+        compiled_predictor.feature_ids,
+        coefficient_values,
+        float(intercept),
+        compiled_predictor.reference_rating,
+        compiled_predictor.target_model_id,
+        compiled_predictor.min_prediction,
+        compiled_predictor.max_prediction,
+        compiled_predictor.zero_inflated_probability,
+        side_starts,
+        side_lengths,
+        side_match_indices,
+        match_day_numbers,
+        match_update_indices,
+        player_indices,
+        performance,
+        performance_valid,
+        participation_weight,
+        projected_participation_weight,
+        team_exposure_starts,
+        team_exposure_lengths,
+        team_exposure_player_indices,
+        team_exposure_weights,
+        opponent_exposure_starts,
+        opponent_exposure_lengths,
+        opponent_exposure_player_indices,
+        opponent_exposure_weights,
+        defense_weight,
+        defense_performance,
+        defense_performance_valid,
+        extra_values,
+        off_ratings,
+        def_ratings,
+        off_confidence,
+        def_confidence,
+        off_games,
+        def_games,
+        off_last_day,
+        def_last_day,
+        use_off_def_split,
+        use_projected_participation_weight,
+        rating_change_multiplier_offense,
+        rating_change_multiplier_defense,
+        min_rating_change_multiplier_ratio,
+        confidence_value_denom,
+        confidence_weight,
+        confidence_max_days,
+        confidence_days_ago_multiplier,
+        confidence_max_sum,
+        True,
+        loss_kind,
+    )
+
+
+def _run_prepared_loss_kernel(**kwargs: Any) -> float:
+    loss, _, _ = _run_prepared_loss_gradient_kernel(**kwargs)
+    return loss
+
+
 def run_historical_rating_kernel(
     *,
     compiled_predictor: CompiledPerformancePredictor,
@@ -950,6 +1092,7 @@ def _run_weighted_mse_gradient_kernel(
         confidence_days_ago_multiplier,
         confidence_max_sum,
         True,
+        _LOSS_WEIGHTED_MSE,
     )
 
 
@@ -1004,6 +1147,7 @@ def _run_weighted_mse_direct_kernel(
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
     compute_gradient: bool,
+    loss_kind: int,
 ) -> tuple[float, np.ndarray, float]:
     n_occurrences = player_indices.shape[0]
     n_matches = match_day_numbers.shape[0]
@@ -1172,6 +1316,7 @@ def _run_weighted_mse_direct_kernel(
             weight_sum,
             intercept_gradient_sum,
             compute_gradient,
+            loss_kind,
         )
         (
             pending_position,
@@ -1235,6 +1380,7 @@ def _run_weighted_mse_direct_kernel(
             weight_sum,
             intercept_gradient_sum,
             compute_gradient,
+            loss_kind,
         )
         if last_update_index == -1:
             last_update_index = update_index
@@ -1325,6 +1471,7 @@ def _accumulate_side_weighted_mse(
     weight_sum: float,
     intercept_gradient_sum: float,
     compute_gradient: bool,
+    loss_kind: int,
 ) -> tuple[int, float, float, float]:
     start = side_starts[side_index]
     length = side_lengths[side_index]
@@ -1405,8 +1552,22 @@ def _accumulate_side_weighted_mse(
             and participation_weight[occurrence_index] > 0.0
         ):
             sample_weight = participation_weight[occurrence_index]
-            error = pred_off - performance[occurrence_index]
-            weighted_error_sum += sample_weight * error * error
+            target = performance[occurrence_index]
+            error = pred_off - target
+            if loss_kind == _LOSS_BINOMIAL:
+                if target < 0.0 or target > 1.0:
+                    return pending_position, math.inf, weight_sum, intercept_gradient_sum
+                probability = min(
+                    1.0 - _PROBABILITY_EPSILON,
+                    max(_PROBABILITY_EPSILON, pred_off),
+                )
+                successes = sample_weight * target
+                failures = sample_weight * (1.0 - target)
+                weighted_error_sum -= successes * math.log(probability) + failures * math.log(
+                    1.0 - probability
+                )
+            else:
+                weighted_error_sum += sample_weight * error * error
             weight_sum += sample_weight
             if compute_gradient:
                 rating_mean = 0.5 * off_pre + 0.5 * row_opponent_def_rating
@@ -1431,7 +1592,17 @@ def _accumulate_side_weighted_mse(
                     target_model_id,
                     zero_inflated_probability,
                 )
-                weighted_gradient = sample_weight * 2.0 * error * derivative
+                if loss_kind == _LOSS_BINOMIAL:
+                    probability = min(
+                        1.0 - _PROBABILITY_EPSILON,
+                        max(_PROBABILITY_EPSILON, pred_off),
+                    )
+                    sample_gradient = (
+                        (probability - target) * derivative / (probability * (1.0 - probability))
+                    )
+                else:
+                    sample_gradient = 2.0 * error * derivative
+                weighted_gradient = sample_weight * sample_gradient
                 intercept_gradient_sum += weighted_gradient
                 for feature_index in range(feature_ids.shape[0]):
                     gradient[feature_index] += weighted_gradient * feature_values[feature_index]
@@ -1589,6 +1760,7 @@ def _run_weighted_mse_loss_kernel(
         confidence_days_ago_multiplier,
         confidence_max_sum,
         False,
+        _LOSS_WEIGHTED_MSE,
     )
     return loss
 

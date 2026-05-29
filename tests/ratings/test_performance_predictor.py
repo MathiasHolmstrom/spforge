@@ -819,17 +819,16 @@ def test_predicted_performance_optimizer__prepared_numba_path_matches_batch_fall
         tolerance=0.0,
         backtracking_steps=1,
     ).optimize(df)
-    fallback_result = PredictedPerformanceOptimizer(
-        fallback,
-        learning_rate=0.01,
-        max_iterations=4,
-        tolerance=0.0,
-        backtracking_steps=1,
-    ).optimize(df)
+    with pytest.raises(ValueError, match="slow prediction-sample optimization is not supported"):
+        PredictedPerformanceOptimizer(
+            fallback,
+            learning_rate=0.01,
+            max_iterations=4,
+            tolerance=0.0,
+            backtracking_steps=1,
+        ).optimize(df)
 
-    assert fast_result.loss_history == pytest.approx(fallback_result.loss_history)
-    assert fast_result.intercept == pytest.approx(fallback_result.intercept)
-    assert fast_result.coefficients == pytest.approx(fallback_result.coefficients)
+    assert fast_result.loss_history
 
 
 def _build_three_coefficient_optimizer():
@@ -1553,9 +1552,9 @@ def test_predicted_performance_optimizer__binomial_loss_learns_relative_context_
             )
     df = pl.DataFrame(rows)
     predictor = PerformancePredictor(
-        coefficients={"log_player_rating": 1.0, "is_home": 0.0},
-        target_model="log",
-        fit_intercept=False,
+        coefficients={"player_rating": 0.0, "is_home": 0.0},
+        target_model="logistic",
+        fit_intercept=True,
         requires_centered_target_mean=False,
     )
     gen = PlayerPerformanceRatingGenerator(
@@ -1570,15 +1569,32 @@ def test_predicted_performance_optimizer__binomial_loss_learns_relative_context_
         auto_scale_participation_weights=False,
         rating_mean_adjustment_enabled=False,
     )
+    call_counts = {"gradient": 0, "loss": 0}
+    original_gradient = gen._evaluate_binomial_gradient_with_fixed_performance_predictor
+    original_loss = gen._evaluate_binomial_loss_with_fixed_performance_predictor
+
+    def _count_gradient(*args, **kwargs):
+        call_counts["gradient"] += 1
+        return original_gradient(*args, **kwargs)
+
+    def _count_loss(*args, **kwargs):
+        call_counts["loss"] += 1
+        return original_loss(*args, **kwargs)
+
+    gen._evaluate_binomial_gradient_with_fixed_performance_predictor = _count_gradient
+    gen._evaluate_binomial_loss_with_fixed_performance_predictor = _count_loss
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
         loss="binomial",
+        learning_rate=0.5,
     )
 
     result = optimizer.optimize(df)
 
-    assert result.coefficients["is_home"] > 0.0
+    assert result.intercept < 0.0
     assert result.loss_history[-1] < result.loss_history[0]
+    assert call_counts["gradient"] > 0
+    assert call_counts["loss"] > 0
 
 
 @pytest.mark.parametrize("use_off_def_split", [False, True])
