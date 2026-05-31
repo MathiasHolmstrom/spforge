@@ -1340,6 +1340,21 @@ def test_predicted_performance_optimizer__rejects_non_offense_sample_target():
         PredictedPerformanceOptimizer(gen, sample_target="defense")
 
 
+def test_player_performance_rating_generator__explicit_difference_uses_opponent_rating():
+    cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
+
+    default = PlayerPerformanceRatingGenerator(performance_column="perf", column_names=cn)
+    difference = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor="difference",
+    )
+
+    assert default.performance_predictor.coefficients == {"player_rating": 1.0}
+    assert "rating_difference" in difference.performance_predictor.coefficients
+    assert "player_rating" not in difference.performance_predictor.coefficients
+
+
 def test_predicted_performance_optimizer__uses_loss_specific_defaults():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
     gen = PlayerPerformanceRatingGenerator(performance_column="perf", column_names=cn)

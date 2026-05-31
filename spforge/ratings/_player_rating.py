@@ -2218,9 +2218,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         if unsupported_transform_args:
             unsupported = ", ".join(sorted(unsupported_transform_args))
             raise TypeError(f"{unsupported} is not supported for PlayerPerformanceRatingGenerator")
-        if performance_coefficients is None and performance_predictor in (None, "difference"):
+        if performance_coefficients is None and performance_predictor is None:
             performance_coefficients = {"player_rating": 1.0}
-            performance_predictor = None
 
         super().__init__(
             performance_column=performance_column,
