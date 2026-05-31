@@ -4011,6 +4011,50 @@ class TestIndividualDefensePerformance:
             "With use_off_def_split=False, defense_performance_column should have no effect"
         )
 
+    def test_performance_rating_allows_shared_projected_weight_for_offense_and_defense(
+        self,
+    ):
+        cn = ColumnNames(
+            player_id="pid",
+            team_id="tid",
+            match_id="mid",
+            start_date="dt",
+            update_match_id="mid",
+            participation_weight="pw",
+            projected_participation_weight="projected_weight",
+            defense_participation_weight="dpw",
+            projected_defense_participation_weight="projected_weight",
+        )
+        df = pl.DataFrame(
+            {
+                "pid": ["P1", "P2", "P3", "P4"] * 2,
+                "tid": ["T1", "T1", "T2", "T2"] * 2,
+                "mid": ["M1"] * 4 + ["M2"] * 4,
+                "dt": ["2024-01-01"] * 4 + ["2024-01-02"] * 4,
+                "perf": [0.6, 0.4, 0.7, 0.3] * 2,
+                "def_perf": [0.5, 0.5, 0.4, 0.6] * 2,
+                "pw": [1.0] * 8,
+                "dpw": [1.0] * 8,
+                "projected_weight": [1.0] * 8,
+            }
+        )
+        gen = PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            defense_performance_column="def_perf",
+            column_names=cn,
+            use_off_def_split=True,
+            performance_predictor="difference",
+            performance_coefficients={
+                "player_rating": 1.0,
+                "opponent_team_rating": 0.0,
+            },
+            start_use_league_quantile=True,
+        )
+
+        result = gen.fit_transform(df)
+
+        assert result.height == df.height
+
     def test_multiple_matches_rating_evolution(self, cn):
         """Defense ratings should evolve over multiple matches with individual defense."""
         df = pl.DataFrame(

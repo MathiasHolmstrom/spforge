@@ -1380,46 +1380,35 @@ class PlayerRatingGenerator(RatingGenerator):
         cn = self.column_names
 
         player_stat_cols = [cn.player_id]
+
+        def add_player_stat_col(column: str | None) -> None:
+            if column and column in df.columns and column not in player_stat_cols:
+                player_stat_cols.append(column)
+
         if self.performance_column in df.columns:
-            player_stat_cols.append(self.performance_column)
+            add_player_stat_col(self.performance_column)
 
-        if cn.participation_weight and cn.participation_weight in df.columns:
-            player_stat_cols.append(cn.participation_weight)
-        if _SCALED_PW in df.columns:
-            player_stat_cols.append(_SCALED_PW)
+        add_player_stat_col(cn.participation_weight)
+        add_player_stat_col(_SCALED_PW)
 
-        if cn.projected_participation_weight and cn.projected_participation_weight in df.columns:
-            player_stat_cols.append(cn.projected_participation_weight)
-        if _SCALED_PPW in df.columns:
-            player_stat_cols.append(_SCALED_PPW)
+        add_player_stat_col(cn.projected_participation_weight)
+        add_player_stat_col(_SCALED_PPW)
 
-        if cn.defense_participation_weight and cn.defense_participation_weight in df.columns:
-            player_stat_cols.append(cn.defense_participation_weight)
-        if _SCALED_DPW in df.columns:
-            player_stat_cols.append(_SCALED_DPW)
+        add_player_stat_col(cn.defense_participation_weight)
+        add_player_stat_col(_SCALED_DPW)
 
-        if (
-            cn.projected_defense_participation_weight
-            and cn.projected_defense_participation_weight in df.columns
-        ):
-            player_stat_cols.append(cn.projected_defense_participation_weight)
-        if _SCALED_PDPW in df.columns:
-            player_stat_cols.append(_SCALED_PDPW)
+        add_player_stat_col(cn.projected_defense_participation_weight)
+        add_player_stat_col(_SCALED_PDPW)
 
-        if cn.position and cn.position in df.columns:
-            player_stat_cols.append(cn.position)
+        add_player_stat_col(cn.position)
 
-        if cn.league and cn.league in df.columns:
-            player_stat_cols.append(cn.league)
+        add_player_stat_col(cn.league)
 
-        if cn.team_players_playing_time and cn.team_players_playing_time in df.columns:
-            player_stat_cols.append(cn.team_players_playing_time)
+        add_player_stat_col(cn.team_players_playing_time)
 
-        if cn.opponent_players_playing_time and cn.opponent_players_playing_time in df.columns:
-            player_stat_cols.append(cn.opponent_players_playing_time)
+        add_player_stat_col(cn.opponent_players_playing_time)
 
-        if self.defense_performance_column and self.defense_performance_column in df.columns:
-            player_stat_cols.append(self.defense_performance_column)
+        add_player_stat_col(self.defense_performance_column)
 
         for feature in getattr(self, "_performance_features", []):
             if feature in df.columns and feature not in player_stat_cols:
