@@ -531,8 +531,8 @@ def test_performance_rating_generator__performance_features_affect_rating_delta(
         performance_coefficients={"rating_difference": 0.0, "is_playoffs": -0.1},
         use_off_def_split=False,
         start_harcoded_start_rating=1000.0,
-        rating_change_multiplier_offense=100.0,
-        rating_change_multiplier_defense=100.0,
+        rating_change_multiplier_offense=0.2,
+        rating_change_multiplier_defense=0.2,
         rating_mean_adjustment_enabled=False,
         features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
     )
@@ -1353,6 +1353,42 @@ def test_player_performance_rating_generator__explicit_difference_uses_opponent_
     assert default.performance_predictor.coefficients == {"player_rating": 1.0}
     assert "rating_difference" in difference.performance_predictor.coefficients
     assert "player_rating" not in difference.performance_predictor.coefficients
+
+
+def test_player_performance_rating_generator__start_reference_uses_participation_weighted_mean():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2"],
+            "tid": ["T1", "T2"],
+            "mid": ["M1", "M1"],
+            "dt": ["2024-05-01", "2024-05-01"],
+            "perf": [0.0, 1.0],
+            "pw": [1.0, 9.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_coefficients={"player_rating": 1.0},
+        sigmoid=False,
+        target_model="linear",
+        requires_centered_target_mean=False,
+        rating_mean_adjustment_enabled=False,
+        scale_participation_weights=False,
+        auto_scale_participation_weights=False,
+    )
+
+    gen.fit_transform(df)
+
+    assert gen.start_rating_generator.default_start_rating == pytest.approx(0.9)
+    assert gen.performance_predictor.reference_rating == pytest.approx(0.9)
 
 
 def test_predicted_performance_optimizer__uses_loss_specific_defaults():

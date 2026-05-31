@@ -2160,7 +2160,12 @@ class PlayerRatingGenerator(RatingGenerator):
         return result
 
 
+MAX_PERFORMANCE_RATING_CHANGE_MULTIPLIER = 0.2
+
+
 class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
+    max_rating_change_multiplier = MAX_PERFORMANCE_RATING_CHANGE_MULTIPLIER
+
     def __init__(
         self,
         performance_column: str,
@@ -2220,6 +2225,14 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             raise TypeError(f"{unsupported} is not supported for PlayerPerformanceRatingGenerator")
         if performance_coefficients is None and performance_predictor is None:
             performance_coefficients = {"player_rating": 1.0}
+        self._validate_performance_rating_change_multiplier(
+            rating_change_multiplier_offense,
+            name="rating_change_multiplier_offense",
+        )
+        self._validate_performance_rating_change_multiplier(
+            rating_change_multiplier_defense,
+            name="rating_change_multiplier_defense",
+        )
 
         super().__init__(
             performance_column=performance_column,
@@ -4409,6 +4422,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         column_names: ColumnNames | None,
         fit_performance_predictor: bool,
     ) -> DataFrame | IntoFrameT:
+        self._validate_configured_performance_rating_change_multipliers()
         pl_df, was_lazy = self._to_polars_eager(df)
         df = nw.from_native(pl_df)
 
@@ -4441,6 +4455,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     @to_polars
     @nw.narwhalify
     def transform(self, df: IntoFrameT) -> IntoFrameT:
+        self._validate_configured_performance_rating_change_multipliers()
         pl_df, was_lazy = self._to_polars_eager(df)
         self._validate_performance_features(pl_df)
         self._refresh_compiled_performance_predictor()
@@ -4450,6 +4465,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     @to_polars
     @nw.narwhalify
     def future_transform(self, df: IntoFrameT) -> IntoFrameT:
+        self._validate_configured_performance_rating_change_multipliers()
         pl_df, was_lazy = self._to_polars_eager(df)
         self._validate_performance_features(pl_df)
         self._refresh_compiled_performance_predictor()
@@ -4472,6 +4488,29 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             or self._compiled_performance_predictor.signature != signature
         ):
             self._refresh_compiled_performance_predictor()
+
+    @staticmethod
+    def _validate_performance_rating_change_multiplier(value: float, *, name: str) -> None:
+        if float(value) > MAX_PERFORMANCE_RATING_CHANGE_MULTIPLIER:
+            raise ValueError(
+                f"{name}={float(value):g} is invalid for PlayerPerformanceRatingGenerator. "
+                "PlayerPerformanceRatingGenerator ratings are predicted performance values on "
+                "the target scale, so update multipliers above "
+                f"{MAX_PERFORMANCE_RATING_CHANGE_MULTIPLIER:g} let a single high-participation "
+                "game move the rating too far and turn the rating into a recent-game state "
+                "tracker instead of a stable player-performance estimate. Fix the rating setup "
+                "or tune within the supported performance-scale range."
+            )
+
+    def _validate_configured_performance_rating_change_multipliers(self) -> None:
+        self._validate_performance_rating_change_multiplier(
+            self.rating_change_multiplier_offense,
+            name="rating_change_multiplier_offense",
+        )
+        self._validate_performance_rating_change_multiplier(
+            self.rating_change_multiplier_defense,
+            name="rating_change_multiplier_defense",
+        )
 
     def _validate_predictor_target(self, df: nw.DataFrame) -> None:
         perf = df[self.performance_column]
@@ -4687,7 +4726,22 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         if valid.is_empty():
             return
 
-        overall_mean = float(valid.select(pl.col(self.performance_column).mean()).item())
+        weight_expr = self._performance_mean_weight_expr(valid)
+        if weight_expr is not None:
+            weighted = valid.select(
+                [
+                    (pl.col(self.performance_column) * weight_expr).sum().alias("__weighted_sum"),
+                    weight_expr.sum().alias("__weight_sum"),
+                ]
+            ).row(0, named=True)
+            weight_sum = float(weighted["__weight_sum"] or 0.0)
+            overall_mean = (
+                float(weighted["__weighted_sum"]) / weight_sum
+                if weight_sum > 0.0
+                else float(valid.select(pl.col(self.performance_column).mean()).item())
+            )
+        else:
+            overall_mean = float(valid.select(pl.col(self.performance_column).mean()).item())
         self.start_rating_generator.default_start_rating = overall_mean
         if not self._performance_rating_mean_target_explicit:
             self._rating_mean_adjustment_target = overall_mean
@@ -4695,16 +4749,46 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
 
         cn = self.column_names
         if cn and cn.league and cn.league in valid.columns:
-            league_means = (
-                valid.group_by(cn.league)
-                .agg(pl.col(self.performance_column).mean().alias("__performance_mean"))
-                .iter_rows(named=True)
-            )
+            if weight_expr is not None:
+                league_mean_df = (
+                    valid.group_by(cn.league)
+                    .agg(
+                        [
+                            (pl.col(self.performance_column) * weight_expr)
+                            .sum()
+                            .alias("__weighted_sum"),
+                            weight_expr.sum().alias("__weight_sum"),
+                            pl.col(self.performance_column).mean().alias("__fallback_mean"),
+                        ]
+                    )
+                    .with_columns(
+                        pl.when(pl.col("__weight_sum") > 0.0)
+                        .then(pl.col("__weighted_sum") / pl.col("__weight_sum"))
+                        .otherwise(pl.col("__fallback_mean"))
+                        .alias("__performance_mean")
+                    )
+                )
+            else:
+                league_mean_df = valid.group_by(cn.league).agg(
+                    pl.col(self.performance_column).mean().alias("__performance_mean")
+                )
+            league_means = league_mean_df.iter_rows(named=True)
             self.start_rating_generator.league_ratings = {
                 row[cn.league]: float(row["__performance_mean"]) for row in league_means
             }
         else:
             self.start_rating_generator.league_ratings = {None: overall_mean}
+
+    def _performance_mean_weight_expr(self, df: pl.DataFrame) -> pl.Expr | None:
+        cn = self.column_names
+        if not cn or not cn.participation_weight or cn.participation_weight not in df.columns:
+            return None
+        weight_expr = pl.col(cn.participation_weight).cast(pl.Float64, strict=False)
+        if self.scale_participation_weights and self._participation_weight_max:
+            weight_expr = (weight_expr / float(self._participation_weight_max)).clip(0.0, 1.0)
+        return (
+            pl.when(weight_expr.is_finite() & (weight_expr > 0.0)).then(weight_expr).otherwise(0.0)
+        )
 
     def _set_explicit_default_start_reference(self) -> None:
         default_start = self.start_hardcoded_start_rating

@@ -1,9 +1,13 @@
 import copy
+import math
 import pickle
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
+import numpy as np
+import pandas as pd
 import polars as pl
+import polars.testing as pl_testing
 import pytest
 
 from spforge import ColumnNames
@@ -138,8 +142,8 @@ def test_performance_scale_rating__uses_explicit_update_parameters(base_cn):
         performance_column="perf",
         column_names=base_cn,
         use_off_def_split=False,
-        rating_change_multiplier_offense=0.5,
-        rating_change_multiplier_defense=0.5,
+        rating_change_multiplier_offense=0.2,
+        rating_change_multiplier_defense=0.2,
         confidence_weight=0.0,
         features_out=[
             RatingKnownFeatures.PLAYER_OFF_RATING,
@@ -150,11 +154,20 @@ def test_performance_scale_rating__uses_explicit_update_parameters(base_cn):
     out = gen.fit_transform(df).sort(["mid", "pid"])
 
     p1_second = out.filter((pl.col("mid") == "M2") & (pl.col("pid") == "P1")).row(0, named=True)
-    assert gen.rating_change_multiplier_offense == pytest.approx(0.5)
-    assert gen.rating_change_multiplier_defense == pytest.approx(0.5)
+    assert gen.rating_change_multiplier_offense == pytest.approx(0.2)
+    assert gen.rating_change_multiplier_defense == pytest.approx(0.2)
     assert gen.confidence_weight == pytest.approx(0.0)
-    assert p1_second["player_off_rating_perf"] == pytest.approx(0.4)
-    assert p1_second["player_predicted_off_performance_perf"] == pytest.approx(0.4)
+    assert p1_second["player_off_rating_perf"] == pytest.approx(0.34)
+    assert p1_second["player_predicted_off_performance_perf"] == pytest.approx(0.34)
+
+
+def test_performance_scale_rating__rejects_update_multiplier_above_performance_scale_limit(base_cn):
+    with pytest.raises(ValueError, match="recent-game state tracker"):
+        PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=base_cn,
+            rating_change_multiplier_offense=0.21,
+        )
 
 
 def test_performance_scale_rating__future_new_player_uses_fitted_performance_mean(base_cn):
@@ -335,8 +348,6 @@ def test_performance_scale_rating__league_quantile_is_opt_in_for_cold_start(base
 
 def test_pre_match_collection_parses_playing_time_json(base_cn):
     """JSON strings in the team/opponent playing time columns should become dicts."""
-    from dataclasses import replace
-
     cn = replace(
         base_cn,
         team_players_playing_time="team_pt",
@@ -570,8 +581,6 @@ def test_difference_predictor_scalar_path_falls_back_for_playing_time_weights(ba
 
 def test_fit_transform_batch_update_logic(base_cn):
     """Test that ratings do not update between matches if update_match_id is the same."""
-    from dataclasses import replace
-
     df = pl.DataFrame(
         {
             "pid": ["P1", "P2", "P1", "P2"],
@@ -772,8 +781,6 @@ def test_future_transform_cold_start_player(base_cn, sample_df):
 
 def test_transform_is_identical_to_future_transform(base_cn, sample_df):
     """Verify transform and future_transform produce identical projections for shared columns."""
-    import polars.testing as pl_testing
-
     gen = PlayerRatingGenerator(
         performance_column="perf", column_names=base_cn, auto_scale_performance=True
     )
@@ -932,16 +939,12 @@ def _create_date_column_player(date_format: str, dates: list) -> pl.Series:
         ]
         return pl.Series("dt", date_strings)
     elif date_format == "date_type":
-        from datetime import date
-
         date_objs = [
             date(2024, 1, int(d.split("-")[2])) if isinstance(d, str) and "-" in d else d
             for d in dates
         ]
         return pl.Series("dt", date_objs, dtype=pl.Date)
     elif date_format == "datetime_type":
-        from datetime import datetime
-
         datetime_objs = [
             datetime(2024, 1, int(d.split("-")[2])) if isinstance(d, str) and "-" in d else d
             for d in dates
@@ -1518,8 +1521,6 @@ def test_transform_error_before_fit(base_cn, sample_df):
 
 def test_future_transform_extreme_rating_differences(base_cn):
     """Verify predictions stay within [0, 1] even with massive rating gaps."""
-    from spforge.data_structures import PlayerRating
-    from spforge.ratings import RatingUnknownFeatures
 
     gen = PlayerRatingGenerator(
         performance_column="perf",
@@ -1685,8 +1686,6 @@ def test_fit_transform_team_change_in_same_batch(base_cn):
             "pw": [1.0, 1.0, 1.0, 1.0],
         }
     )
-    from dataclasses import replace
-
     cn = replace(base_cn, update_match_id="update_id")
     gen = PlayerRatingGenerator(
         performance_column="perf", column_names=cn, auto_scale_performance=True
@@ -1852,8 +1851,6 @@ def test_fit_transform_league_specific_start_rating(base_cn):
             "league": ["NBA", "NBA", "G-League", "G-League"],
         }
     )
-    from dataclasses import replace
-
     cn = replace(base_cn, league="league")
     gen = PlayerRatingGenerator(
         performance_column="perf",
@@ -1896,8 +1893,6 @@ def test_fit_transform_league_quantile_calculation(base_cn):
             "league": ["NBA"] * 60,
         }
     )
-    from dataclasses import replace
-
     cn = replace(base_cn, league="league")
 
     gen = PlayerRatingGenerator(
@@ -1944,8 +1939,6 @@ def test_fit_transform_league_max_days_ago_filtering(base_cn):
             "league": ["NBA", "NBA"],
         }
     )
-    from dataclasses import replace
-
     cn = replace(base_cn, league="league")
 
     gen = PlayerRatingGenerator(
@@ -2102,8 +2095,6 @@ def test_fit_transform_league_change_tracking(base_cn):
             "league": ["NBA", "NBA"],
         }
     )
-    from dataclasses import replace
-
     cn = replace(base_cn, league="league")
 
     gen = PlayerRatingGenerator(
@@ -2150,8 +2141,6 @@ def test_fit_transform_multiple_league_changes(base_cn):
     """NOTE: League change tracking via update_players_to_leagues is not currently automatic.
     This test verifies that league-specific start ratings work correctly across different leagues.
     """
-    from dataclasses import replace
-
     cn = replace(base_cn, league="league")
 
     # Test that players get appropriate start ratings based on their current league
@@ -2455,8 +2444,6 @@ def test_fit_transform__start_league_quantile_uses_existing_player_ratings(base_
     Expected: New player P_NEW should start at 5th percentile of existing ratings (~920)
     Actual: New player starts at default 1000 because _league_player_ratings is empty
     """
-    import numpy as np
-
     num_existing_players = 60
     player_ids = [f"P{i}" for i in range(num_existing_players)]
     team_ids = [f"T{i % 2 + 1}" for i in range(num_existing_players)]
@@ -2677,8 +2664,6 @@ def test_null_individual_perf_still_updates_def_rating(base_cn):
 
 def test_fit_transform_team_players_playing_time_column_not_found_raises_error(base_cn):
     """Specifying a nonexistent team_players_playing_time column should raise ValueError."""
-    from dataclasses import replace
-
     cn = replace(base_cn, team_players_playing_time="nonexistent_column")
 
     df = pl.DataFrame(
@@ -2703,8 +2688,6 @@ def test_fit_transform_team_players_playing_time_column_not_found_raises_error(b
 
 def test_fit_transform_opponent_players_playing_time_column_not_found_raises_error(base_cn):
     """Specifying a nonexistent opponent_players_playing_time column should raise ValueError."""
-    from dataclasses import replace
-
     cn = replace(base_cn, opponent_players_playing_time="nonexistent_column")
 
     df = pl.DataFrame(
@@ -2729,8 +2712,6 @@ def test_fit_transform_opponent_players_playing_time_column_not_found_raises_err
 
 def test_fit_transform_null_playing_time_uses_standard_team_rating(base_cn):
     """When team_players_playing_time is null for a row, should use standard team rating."""
-    from dataclasses import replace
-
     cn = replace(
         base_cn,
         team_players_playing_time="team_pt",
@@ -2781,8 +2762,6 @@ def test_fit_transform_weighted_calculation_with_playing_time(base_cn):
     test_opponent_players_playing_time_uses_def_ratings_for_offense_prediction which
     uses a simplified 2-player setup that more directly tests the opponent DEF rating fix.
     """
-    from dataclasses import replace
-
     cn = replace(
         base_cn,
         team_players_playing_time="team_pt",
@@ -2881,8 +2860,6 @@ def test_playing_time_columns_keep_direct_encoded_historical_transform(base_cn):
 
 def test_future_transform_weighted_calculation_with_playing_time(base_cn):
     """Test that future_transform correctly uses playing time weights."""
-    from dataclasses import replace
-
     cn = replace(
         base_cn,
         team_players_playing_time="team_pt",
@@ -2946,8 +2923,6 @@ def test_future_transform_weighted_calculation_with_playing_time(base_cn):
 
 def test_future_transform_without_playing_time_columns_works(base_cn):
     """future_transform should work when playing time columns are missing from future data."""
-    from dataclasses import replace
-
     cn = replace(
         base_cn,
         team_players_playing_time="team_pt",
@@ -3077,8 +3052,6 @@ def test_fit_transform_reference_rating_predictor_adapts_to_performance_drift(ba
     With pre-scaled data (mean=0.48 ≠ 0.5), predictions should converge to 0.48,
     not stay stuck at 0.5. This verifies the fixed reference allows convergence.
     """
-    import numpy as np
-
     np.random.seed(42)  # Reproducible test
     n_matches = 1500
     n_players_per_team = 5
@@ -3174,8 +3147,6 @@ def test_fit_transform_reference_rating_feature_with_autoscale_and_temporal_drif
     - Predictions track the SCALED values (not raw 0.505/0.495)
     - Drift is preserved (early predictions > late predictions)
     """
-    import numpy as np
-
     np.random.seed(42)
     n_matches = 1000
     n_players_per_team = 5
@@ -3368,8 +3339,6 @@ def test_separate_offense_defense_participation_weights(base_cn):
     using it for both offense and defense updates creates bias. This test verifies
     that defense_participation_weight is used for defensive rating updates.
     """
-    from dataclasses import replace
-
     cn = replace(
         base_cn,
         participation_weight="shots_attempted",
@@ -3441,8 +3410,6 @@ def test_separate_offense_defense_participation_weights(base_cn):
 @pytest.mark.parametrize("library", ["polars", "pandas"])
 def test_defense_participation_weight_backwards_compatibility(base_cn, library):
     """Test that when defense_participation_weight is not set, it defaults to participation_weight."""
-    import pandas as pd
-
     df_data = {
         "pid": ["P1", "P2", "P3", "P4"],
         "tid": ["T1", "T1", "T2", "T2"],
@@ -3475,8 +3442,6 @@ def test_fit_transform_null_defense_participation_weight_with_off_def_split__no_
     """
     Null defense_participation_weight should skip DEF update for that player.
     """
-    from dataclasses import replace
-
     cn = replace(base_cn, defense_participation_weight="dpw")
 
     df1 = pl.DataFrame(
@@ -3601,7 +3566,6 @@ class TestNaNPerformanceHandling:
 
     def _create_test_df(self, performance_values: list) -> pl.DataFrame:
         """Create minimal test DataFrame with 2 teams, 2 players each."""
-        import numpy as np
 
         return pl.DataFrame(
             {
@@ -3616,7 +3580,6 @@ class TestNaNPerformanceHandling:
 
     def test_nan_performance_does_not_raise(self, nan_cn):
         """NaN performance values should not raise ValueError."""
-        import numpy as np
 
         # Use values that give mean ~0.5 when NaN is excluded
         df = self._create_test_df([0.6, np.nan, 0.4, 0.5])
@@ -3661,7 +3624,6 @@ class TestNaNPerformanceHandling:
 
     def test_nan_performance_treated_as_zero_rating_change(self, nan_cn):
         """Players with NaN performance should have zero rating change."""
-        import numpy as np
 
         # Two games: first establishes ratings, second tests NaN handling
         df = pl.DataFrame(
@@ -3697,7 +3659,6 @@ class TestNaNPerformanceHandling:
 
     def test_all_nan_performance_in_match_handled(self, nan_cn):
         """Match where all players have NaN should not raise."""
-        import numpy as np
 
         # All NaN - validation is skipped when no finite values exist
         df = self._create_test_df([np.nan, np.nan, np.nan, np.nan])
@@ -3713,7 +3674,6 @@ class TestNaNPerformanceHandling:
 
     def test_mixed_nan_none_performance(self, nan_cn):
         """Mix of NaN and None performance values should both be handled."""
-        import numpy as np
 
         # Use values that give mean ~0.5 when NaN/None are excluded
         df = self._create_test_df([0.6, np.nan, None, 0.5])
@@ -3740,9 +3700,6 @@ def test_opponent_players_playing_time_uses_def_ratings_for_offense_prediction(b
     This test sets up players with divergent OFF and DEF ratings and verifies the correct
     ratings are used.
     """
-    import math
-    from dataclasses import replace
-
     cn = replace(
         base_cn,
         team_players_playing_time="team_pt",

@@ -11,6 +11,7 @@ from spforge.hyperparameter_tuning import (
     PerformanceRatingTunerResult,
     PerformanceRatingValidationObjective,
 )
+from spforge.hyperparameter_tuning._param_spec import ParamSpec
 from spforge.ratings import (
     PerformancePredictor,
     PlayerPerformanceRatingGenerator,
@@ -575,3 +576,23 @@ def test_performance_rating_tuner__rejects_forbidden_optimizer_kwargs(player_per
 def test_performance_rating_tuner__rejects_empty_fit_features(player_perf_generator):
     with pytest.raises(ValueError, match="fit_features must be non-empty"):
         PerformanceRatingTuner(player_perf_generator, fit_features=[])
+
+
+def test_performance_rating_tuner__rejects_performance_multiplier_search_above_limit(
+    player_perf_generator,
+):
+    tuner = PerformanceRatingTuner(
+        player_perf_generator,
+        param_search_space={
+            "rating_change_multiplier_offense": ParamSpec(
+                param_type="float",
+                low=0.005,
+                high=0.21,
+            )
+        },
+        n_trials=1,
+        show_progress_bar=False,
+    )
+
+    with pytest.raises(ValueError, match="recent-game state tracker"):
+        tuner.optimize(_build_synthetic_frame(), _build_synthetic_frame(seed=1))

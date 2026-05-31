@@ -197,6 +197,7 @@ class PerformanceRatingTuner:
     def optimize(self, train: Any, validation: Any) -> PerformanceRatingTunerResult:
         defaults = get_default_search_space(self.rating_generator)
         search_space = self._merge_search_spaces(self.custom_search_space, defaults)
+        self._validate_performance_rating_change_multiplier_bounds(search_space)
 
         train_pl = self._to_polars(train)
         validation_pl = self._to_polars(validation)
@@ -623,6 +624,37 @@ class PerformanceRatingTuner:
             merged.pop(name, None)
         return merged
 
+    def _validate_performance_rating_change_multiplier_bounds(
+        self,
+        search_space: dict[str, ParamSpec],
+    ) -> None:
+        max_multiplier = getattr(self.rating_generator, "max_rating_change_multiplier", None)
+        if max_multiplier is None:
+            return
+        for name in (
+            "rating_change_multiplier_offense",
+            "rating_change_multiplier_defense",
+        ):
+            if name in self.fixed_params and float(self.fixed_params[name]) > float(max_multiplier):
+                raise ValueError(
+                    _performance_rating_multiplier_limit_message(
+                        name,
+                        self.fixed_params[name],
+                        max_multiplier,
+                    )
+                )
+            spec = search_space.get(name)
+            if spec is None or spec.high is None:
+                continue
+            if float(spec.high) > float(max_multiplier):
+                raise ValueError(
+                    _performance_rating_multiplier_limit_message(
+                        name,
+                        spec.high,
+                        max_multiplier,
+                    )
+                )
+
     @staticmethod
     def _to_polars(df: Any) -> pl.DataFrame:
         if isinstance(df, pl.DataFrame):
@@ -654,6 +686,22 @@ def _validation_loss(
     log_likelihood = successes * np.log(probs) + failures * np.log(1.0 - probs)
     exposure_sum = float(np.sum(weights))
     return float(-np.sum(log_likelihood) / exposure_sum) if exposure_sum else math.inf
+
+
+def _performance_rating_multiplier_limit_message(
+    name: str,
+    value: float,
+    max_multiplier: float,
+) -> str:
+    return (
+        f"{name}={float(value):g} is invalid for PlayerPerformanceRatingGenerator. "
+        "PlayerPerformanceRatingGenerator ratings are predicted performance values on the "
+        "target scale, so update multipliers above "
+        f"{float(max_multiplier):g} let a single high-participation game move the rating too "
+        "far and turn the rating into a recent-game state tracker instead of a stable "
+        "player-performance estimate. Fix the rating setup or tune within the supported "
+        "performance-scale range."
+    )
 
 
 def _validate_objective_level(level: str) -> ObjectiveLevel:
