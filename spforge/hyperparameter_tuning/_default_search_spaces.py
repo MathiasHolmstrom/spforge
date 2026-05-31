@@ -182,13 +182,13 @@ def get_default_player_performance_rating_search_space() -> dict[str, ParamSpec]
     return {
         "rating_change_multiplier_offense": ParamSpec(
             param_type="float",
-            low=0.005,
+            low=0.001,
             high=0.2,
             log=True,
         ),
         "rating_change_multiplier_defense": ParamSpec(
             param_type="float",
-            low=0.005,
+            low=0.001,
             high=0.2,
             log=True,
         ),

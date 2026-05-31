@@ -592,9 +592,9 @@ def test_default_search_space__uses_performance_scale_ranges(player_column_names
 
     defaults = get_default_search_space(generator)
 
-    assert defaults["rating_change_multiplier_offense"].low == pytest.approx(0.005)
+    assert defaults["rating_change_multiplier_offense"].low == pytest.approx(0.001)
     assert defaults["rating_change_multiplier_offense"].high == pytest.approx(0.2)
-    assert defaults["rating_change_multiplier_defense"].low == pytest.approx(0.005)
+    assert defaults["rating_change_multiplier_defense"].low == pytest.approx(0.001)
     assert defaults["rating_change_multiplier_defense"].high == pytest.approx(0.2)
     assert defaults["confidence_weight"].low == pytest.approx(0.0)
     assert defaults["confidence_weight"].high == pytest.approx(0.3)
