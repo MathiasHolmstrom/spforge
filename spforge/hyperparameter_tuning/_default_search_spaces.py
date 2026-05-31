@@ -207,6 +207,16 @@ def get_default_player_performance_rating_search_space() -> dict[str, ParamSpec]
             low=10.0,
             high=150.0,
         ),
+        "start_league_quantile": ParamSpec(
+            param_type="float",
+            low=0.05,
+            high=0.5,
+        ),
+        "start_min_count_for_percentiles": ParamSpec(
+            param_type="int",
+            low=40,
+            high=500,
+        ),
     }
 
 

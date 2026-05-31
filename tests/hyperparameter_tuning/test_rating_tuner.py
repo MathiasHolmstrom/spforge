@@ -19,6 +19,7 @@ from spforge.hyperparameter_tuning._default_search_spaces import (
     get_default_search_space,
     get_full_player_rating_search_space,
 )
+from spforge.hyperparameter_tuning._performance_rating_tuner import PerformanceRatingTuner
 from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
     PlayerRatingGenerator,
@@ -598,8 +599,48 @@ def test_default_search_space__uses_performance_scale_ranges(player_column_names
     assert defaults["rating_change_multiplier_defense"].high == pytest.approx(0.2)
     assert defaults["confidence_weight"].low == pytest.approx(0.0)
     assert defaults["confidence_weight"].high == pytest.approx(0.3)
-    assert "start_league_quantile" not in defaults
-    assert "start_min_count_for_percentiles" not in defaults
+    assert defaults["start_league_quantile"].low == pytest.approx(0.05)
+    assert defaults["start_league_quantile"].high == pytest.approx(0.5)
+    assert defaults["start_min_count_for_percentiles"].low == 40
+    assert defaults["start_min_count_for_percentiles"].high == 500
+
+
+def test_performance_rating_tuner__supports_quantile_starts(
+    player_column_names,
+    sample_player_df_pl,
+):
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        performance_coefficients={"player_rating": 1.0},
+        column_names=player_column_names,
+        start_use_league_quantile=True,
+    )
+    train = sample_player_df_pl.filter(pl.col("date") < pl.datetime(2024, 1, 8))
+    validation = sample_player_df_pl.filter(pl.col("date") >= pl.datetime(2024, 1, 8))
+
+    result = PerformanceRatingTuner(
+        rating_generator=generator,
+        fit_features=None,
+        fit_intercept=False,
+        param_search_space={
+            "start_league_quantile": ParamSpec(
+                param_type="float",
+                low=0.1,
+                high=0.2,
+            ),
+            "start_min_count_for_percentiles": ParamSpec(
+                param_type="int",
+                low=2,
+                high=4,
+            ),
+        },
+        n_trials=1,
+        show_progress_bar=False,
+    ).optimize(train, validation)
+
+    assert "start_league_quantile" in result.best_rating_params
+    assert "start_min_count_for_percentiles" in result.best_rating_params
+    assert np.isfinite(result.best_validation_loss)
 
 
 def test_full_player_rating_search_space__includes_all_params():

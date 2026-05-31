@@ -2382,11 +2382,24 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self._prepare_rating_start_values(df)
         pl_df = self._scale_participation_weight_columns(pl_df)
         if (
-            not self._can_use_direct_encoded_historical_transform(pl_df)
+            not self._can_prepare_prediction_sample_batch_input(pl_df)
             or self._array_player_state.ids
         ):
             return None
         return self._build_encoded_prediction_sample_input(pl_df)
+
+    def _can_prepare_prediction_sample_batch_input(self, df: pl.DataFrame) -> bool:
+        cn = self.column_names
+        return (
+            not self._rating_mean_adjustment_enabled
+            and self.start_rating_generator.team_weight == 0
+            and cn.update_match_id == cn.match_id
+            and not getattr(self, "extra_granularity", [])
+            and cn.player_id in df.columns
+            and cn.team_id in df.columns
+            and cn.match_id in df.columns
+            and cn.start_date in df.columns
+        )
 
     def _collect_prediction_sample_batch_with_fixed_performance_predictor(
         self,
