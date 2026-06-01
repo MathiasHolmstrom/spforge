@@ -183,7 +183,8 @@ def test_performance_rating_tuner__validates_both_offense_and_defense_targets(mo
         show_progress_bar=False,
     )
 
-    loss = tuner._evaluate_on_validation(generator, train, validation)
+    validation_data = tuner._prepare_validation_data(train, validation)
+    loss = tuner._evaluate_on_prepared_validation(generator, validation_data)
 
     assert loss == 0.0
     assert captured["loss_name"] == "weighted_mse"
@@ -245,10 +246,153 @@ def test_performance_rating_tuner__applies_sample_target_weights(monkeypatch):
         show_progress_bar=False,
     )
 
-    tuner._evaluate_on_validation(generator, train, validation)
+    validation_data = tuner._prepare_validation_data(train, validation)
+    tuner._evaluate_on_prepared_validation(generator, validation_data)
 
     assert np.allclose(captured["weights"][: validation.height], 3.0)
     assert np.allclose(captured["weights"][validation.height :], 1.0)
+
+
+def test_performance_rating_tuner__optimizes_with_both_validation_targets():
+    column_names = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        defense_participation_weight="dpw",
+    )
+    df = _build_synthetic_frame().with_columns(
+        [
+            (1.0 - pl.col("perf")).alias("def_perf"),
+            pl.lit(1.0).alias("dpw"),
+        ]
+    )
+    train, validation = _split(df)
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        defense_performance_column="def_perf",
+        column_names=column_names,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 0.001},
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+        ),
+        off_def_split=True,
+        rating_mean_adjustment_enabled=False,
+    )
+    tuner = PerformanceRatingTuner(
+        generator,
+        validation_loss="weighted_mse",
+        optimizer_kwargs={
+            "sample_target": "both",
+            "sample_target_weights": {"offense": 2.0, "defense": 1.0},
+            "max_iterations": 1,
+        },
+        n_trials=1,
+        show_progress_bar=False,
+    )
+
+    result = tuner.optimize(train, validation)
+
+    assert np.isfinite(result.best_validation_loss)
+
+
+def test_performance_rating_tuner__rejects_non_offense_optimizer_sample_target():
+    cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
+    gen = PlayerPerformanceRatingGenerator(performance_column="perf", column_names=cn)
+
+    with pytest.raises(ValueError, match="optimizer_sample_target"):
+        PerformanceRatingTuner(
+            gen,
+            optimizer_kwargs={"optimizer_sample_target": "defense"},
+            show_progress_bar=False,
+        )
+
+
+def test_performance_rating_tuner__validation_uses_prepared_predictions(
+    player_perf_generator,
+    monkeypatch,
+):
+    df = _build_synthetic_frame()
+    train, validation = _split(df)
+    calls = {"prepared": 0}
+    original_predict_prepared = (
+        PlayerPerformanceRatingGenerator._predict_prepared_with_fixed_performance_predictor
+    )
+
+    monkeypatch.setattr(
+        PlayerPerformanceRatingGenerator,
+        "_fit_transform_with_fixed_performance_predictor",
+        lambda self, _frame: pytest.fail("validation must use prepared predictions"),
+    )
+
+    def count_prepared_predict(self, prepared_input):
+        calls["prepared"] += 1
+        return original_predict_prepared(self, prepared_input)
+
+    monkeypatch.setattr(
+        PlayerPerformanceRatingGenerator,
+        "_predict_prepared_with_fixed_performance_predictor",
+        count_prepared_predict,
+    )
+    tuner = PerformanceRatingTuner(
+        player_perf_generator,
+        validation_loss="weighted_mse",
+        n_trials=1,
+        show_progress_bar=False,
+    )
+
+    validation_data = tuner._prepare_validation_data(train, validation)
+    loss = tuner._evaluate_on_prepared_validation(player_perf_generator, validation_data)
+
+    assert np.isfinite(loss)
+    assert calls == {"prepared": 1}
+
+
+def test_performance_rating_tuner__optimize_uses_prepared_validation_data(
+    player_perf_generator,
+    monkeypatch,
+):
+    df = _build_synthetic_frame()
+    train, validation = _split(df)
+    calls = {"prepared_predict": 0}
+    original_predict_prepared = (
+        PlayerPerformanceRatingGenerator._predict_prepared_with_fixed_performance_predictor
+    )
+
+    def fail_fixed_transform(self, _frame):
+        raise AssertionError("validation should use prepared predictions")
+
+    def count_prepared_predict(self, prepared_input):
+        calls["prepared_predict"] += 1
+        return original_predict_prepared(self, prepared_input)
+
+    monkeypatch.setattr(
+        PlayerPerformanceRatingGenerator,
+        "_fit_transform_with_fixed_performance_predictor",
+        fail_fixed_transform,
+    )
+    monkeypatch.setattr(
+        PlayerPerformanceRatingGenerator,
+        "_predict_prepared_with_fixed_performance_predictor",
+        count_prepared_predict,
+    )
+    tuner = PerformanceRatingTuner(
+        player_perf_generator,
+        validation_loss="weighted_mse",
+        n_trials=1,
+        sampler=optuna.samplers.TPESampler(seed=7),
+        show_progress_bar=False,
+        optimizer_kwargs={"max_iterations": 1, "tolerance": 0.0},
+    )
+
+    result = tuner.optimize(train, validation)
+
+    assert np.isfinite(result.best_validation_loss)
+    assert calls["prepared_predict"] == 1
 
 
 def test_performance_rating_tuner__supports_team_level_validation_objective(
@@ -296,13 +440,22 @@ def test_performance_rating_tuner__supports_team_level_validation_objective(
         ]
     )
     train = validation.with_columns(pl.lit("M0").alias("mid"))
-    pred_col = player_perf_generator.PLAYER_PRED_PERF_COL
+    player_perf_generator._performance_predictor.requires_centered_target_mean = False
     predicted_values = [11.0, 19.0, 31.0, 39.0]
 
-    def fake_fit_transform(df):
-        return df.with_columns(pl.Series(pred_col, predicted_values * 2))
+    def fake_prepared_predictions(prepared_input):
+        return {
+            player_perf_generator.PLAYER_PRED_PERF_COL: np.asarray(
+                predicted_values * 2,
+                dtype=np.float64,
+            )
+        }
 
-    monkeypatch.setattr(player_perf_generator, "fit_transform", fake_fit_transform)
+    monkeypatch.setattr(
+        player_perf_generator,
+        "_predict_prepared_with_fixed_performance_predictor",
+        fake_prepared_predictions,
+    )
     captured = {}
 
     def capture_loss(loss_name, predictions, targets, weights):
@@ -324,7 +477,8 @@ def test_performance_rating_tuner__supports_team_level_validation_objective(
         show_progress_bar=False,
     )
 
-    loss = tuner._evaluate_on_validation(player_perf_generator, train, validation)
+    validation_data = tuner._prepare_validation_data(train, validation)
+    loss = tuner._evaluate_on_prepared_validation(player_perf_generator, validation_data)
 
     assert loss == 0.0
     assert captured["loss_name"] == "weighted_mse"
@@ -378,12 +532,21 @@ def test_performance_rating_tuner__supports_game_level_validation_objective(
         ]
     )
     train = validation.with_columns(pl.lit("M0").alias("mid"))
-    pred_col = player_perf_generator.PLAYER_PRED_PERF_COL
+    player_perf_generator._performance_predictor.requires_centered_target_mean = False
 
-    def fake_fit_transform(df):
-        return df.with_columns(pl.Series(pred_col, [11.0, 19.0, 31.0, 39.0] * 2))
+    def fake_prepared_predictions(prepared_input):
+        return {
+            player_perf_generator.PLAYER_PRED_PERF_COL: np.asarray(
+                [11.0, 19.0, 31.0, 39.0] * 2,
+                dtype=np.float64,
+            )
+        }
 
-    monkeypatch.setattr(player_perf_generator, "fit_transform", fake_fit_transform)
+    monkeypatch.setattr(
+        player_perf_generator,
+        "_predict_prepared_with_fixed_performance_predictor",
+        fake_prepared_predictions,
+    )
     captured = {}
 
     def capture_loss(loss_name, predictions, targets, weights):
@@ -404,7 +567,8 @@ def test_performance_rating_tuner__supports_game_level_validation_objective(
         show_progress_bar=False,
     )
 
-    tuner._evaluate_on_validation(player_perf_generator, train, validation)
+    validation_data = tuner._prepare_validation_data(train, validation)
+    tuner._evaluate_on_prepared_validation(player_perf_generator, validation_data)
 
     assert np.allclose(captured["predictions"], [23.0])
     assert np.allclose(captured["targets"], [190.0 / 7.0])
