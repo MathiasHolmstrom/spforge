@@ -98,6 +98,7 @@ _RatingCalculationMode = Literal["sample_collection", "encoded_kernel", "array_f
 
 @dataclass(slots=True)
 class EncodedPredictionSampleInput:
+    row_indices: np.ndarray
     player_indices: np.ndarray
     spans: MatchSideSpans
     performance: np.ndarray
@@ -2396,9 +2397,35 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     ) -> PredictedPerformanceSampleBatch:
         if self._prediction_sample_target != "offense":
             raise ValueError("Only offense prediction sample collection is supported")
+        kernel_result = self._run_prepared_historical_rating_kernel(prepared_input)
+        feature_names = tuple(self._performance_predictor.coefficients)
+        features, predictions, targets, weights = build_prediction_sample_arrays(
+            compiled_predictor=self._compiled_performance_predictor,
+            player_ratings=kernel_result.pre_off_ratings,
+            team_ratings=kernel_result.team_ratings,
+            opponent_ratings=kernel_result.opponent_ratings,
+            extra_values=prepared_input.extra_values,
+            predictions=kernel_result.predicted_offense,
+            targets=prepared_input.performance,
+            target_valid=prepared_input.performance_valid,
+            weights=prepared_input.participation_weight,
+        )
+        self._prediction_sample_batch = PredictedPerformanceSampleBatch(
+            feature_names=feature_names,
+            features=features,
+            predictions=predictions,
+            targets=targets,
+            weights=weights,
+        )
+        return self._prediction_sample_batch
+
+    def _run_prepared_historical_rating_kernel(
+        self,
+        prepared_input: EncodedPredictionSampleInput,
+    ) -> HistoricalRatingKernelResult:
         self._ensure_compiled_performance_predictor()
         state = self._new_encoded_rating_state(prepared_input.n_players)
-        kernel_result = run_historical_rating_kernel(
+        return run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             side_starts=prepared_input.spans.side_starts,
             side_lengths=prepared_input.spans.side_lengths,
@@ -2443,26 +2470,26 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
         )
-        feature_names = tuple(self._performance_predictor.coefficients)
-        features, predictions, targets, weights = build_prediction_sample_arrays(
-            compiled_predictor=self._compiled_performance_predictor,
-            player_ratings=kernel_result.pre_off_ratings,
-            team_ratings=kernel_result.team_ratings,
-            opponent_ratings=kernel_result.opponent_ratings,
-            extra_values=prepared_input.extra_values,
-            predictions=kernel_result.predicted_offense,
-            targets=prepared_input.performance,
-            target_valid=prepared_input.performance_valid,
-            weights=prepared_input.participation_weight,
+
+    def _predict_prepared_with_fixed_performance_predictor(
+        self,
+        prepared_input: EncodedPredictionSampleInput,
+    ) -> dict[str, np.ndarray]:
+        kernel_result = self._run_prepared_historical_rating_kernel(prepared_input)
+        output_len = (
+            int(np.max(prepared_input.row_indices)) + 1 if prepared_input.row_indices.size else 0
         )
-        self._prediction_sample_batch = PredictedPerformanceSampleBatch(
-            feature_names=feature_names,
-            features=features,
-            predictions=predictions,
-            targets=targets,
-            weights=weights,
+        output_arrays = scatter_historical_outputs(
+            row_indices=prepared_input.row_indices,
+            side_team_codes=prepared_input.spans.side_team_codes,
+            kernel_result=kernel_result,
+            output_len=output_len,
+            n_players=prepared_input.n_players,
         )
-        return self._prediction_sample_batch
+        return {
+            self.PLAYER_PRED_PERF_COL: output_arrays.predicted_offense,
+            self.PLAYER_PRED_DEF_PERF_COL: output_arrays.predicted_defense,
+        }
 
     def _evaluate_weighted_mse_gradient_with_fixed_performance_predictor(
         self,
@@ -3229,11 +3256,12 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         df: pl.DataFrame,
     ) -> EncodedPredictionSampleInput:
         cn = self.column_names
+        row_index_col = "__spforge_row_index"
         player_code_col = "__spforge_player_code"
         match_code_col = "__spforge_match_code"
         team_code_col = "__spforge_team_code"
         work_df = self._add_day_number(
-            df.with_columns(
+            df.with_row_index(row_index_col).with_columns(
                 (pl.col(cn.player_id).rank("dense") - 1).cast(pl.Int64).alias(player_code_col),
                 (pl.col(cn.match_id).rank("dense") - 1).cast(pl.Int64).alias(match_code_col),
                 (pl.col(cn.team_id).rank("dense") - 1).cast(pl.Int64).alias(team_code_col),
@@ -3242,6 +3270,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             "__day_number",
         )
         player_indices = work_df[player_code_col].to_numpy().astype(np.int64, copy=False)
+        row_indices = work_df[row_index_col].to_numpy().astype(np.int64, copy=False)
         match_codes = work_df[match_code_col].to_numpy().astype(np.int64, copy=False)
         team_codes = work_df[team_code_col].to_numpy().astype(np.int64, copy=False)
         day_values = work_df["__day_number"].to_numpy().astype(np.int64, copy=False)
@@ -3251,6 +3280,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             team_codes=team_codes,
         ):
             work_df = work_df.sort(["__day_number", match_code_col, team_code_col])
+            row_indices = work_df[row_index_col].to_numpy().astype(np.int64, copy=False)
             player_indices = work_df[player_code_col].to_numpy().astype(np.int64, copy=False)
             match_codes = work_df[match_code_col].to_numpy().astype(np.int64, copy=False)
             team_codes = work_df[team_code_col].to_numpy().astype(np.int64, copy=False)
@@ -3339,6 +3369,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             extra_values = np.empty((df.height, 0), dtype=np.float64)
 
         return EncodedPredictionSampleInput(
+            row_indices=row_indices,
             player_indices=player_indices,
             spans=build_match_side_spans(
                 match_codes=match_codes,

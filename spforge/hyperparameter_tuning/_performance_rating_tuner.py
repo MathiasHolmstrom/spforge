@@ -59,6 +59,13 @@ class PerformanceRatingTunerResult:
     study: optuna.Study
 
 
+@dataclass
+class _PreparedValidationData:
+    combined: pl.DataFrame
+    prepared_input: Any
+    preparation_generator: Any
+
+
 @dataclass(frozen=True)
 class PerformanceRatingValidationObjective:
     """Validation target level for :class:`PerformanceRatingTuner`.
@@ -201,6 +208,7 @@ class PerformanceRatingTuner:
 
         train_pl = self._to_polars(train)
         validation_pl = self._to_polars(validation)
+        validation_data = self._prepare_validation_data(train_pl, validation_pl)
 
         study = optuna.create_study(
             direction="minimize",
@@ -212,7 +220,12 @@ class PerformanceRatingTuner:
         )
 
         study.optimize(
-            lambda trial: self._objective(trial, train_pl, validation_pl, search_space),
+            lambda trial: self._objective(
+                trial,
+                train_pl,
+                search_space,
+                validation_data,
+            ),
             n_trials=self.n_trials,
             n_jobs=self.n_jobs,
             timeout=self.timeout,
@@ -244,8 +257,8 @@ class PerformanceRatingTuner:
         self,
         trial: optuna.Trial,
         train: pl.DataFrame,
-        validation: pl.DataFrame,
         search_space: dict[str, ParamSpec],
+        validation_data: _PreparedValidationData,
     ) -> float:
         try:
             copied_gen = copy.deepcopy(self.rating_generator)
@@ -265,10 +278,9 @@ class PerformanceRatingTuner:
             opt_result = optimizer.optimize(train)
             train_loss = float(opt_result.loss_history[-1]) if opt_result.loss_history else math.inf
 
-            validation_loss = self._evaluate_on_validation(
+            validation_loss = self._evaluate_on_prepared_validation(
                 opt_result.rating_generator,
-                train,
-                validation,
+                validation_data,
             )
 
             trial.set_user_attr("train_loss", train_loss)
@@ -285,43 +297,81 @@ class PerformanceRatingTuner:
             logger.warning(f"Trial {trial.number} failed: {exc}")
             return float("inf")
 
-    def _evaluate_on_validation(
+    def _prepare_validation_data(
         self,
-        optimized_generator: Any,
         train: pl.DataFrame,
         validation: pl.DataFrame,
-    ) -> float:
-        pred_cols = [optimized_generator.PLAYER_PRED_PERF_COL]
-        if self.sample_target in {"defense", "both"}:
-            pred_cols.append(optimized_generator.PLAYER_PRED_DEF_PERF_COL)
-        if self.sample_target == "defense":
-            pred_cols = [optimized_generator.PLAYER_PRED_DEF_PERF_COL]
-
-        existing_features = list(optimized_generator.non_predictor_features_out or [])
-        missing_pred_cols = [col for col in pred_cols if col not in existing_features]
-        if missing_pred_cols:
-            optimized_generator.non_predictor_features_out = existing_features + missing_pred_cols
-
+    ) -> _PreparedValidationData:
         train_marked = train.with_columns(pl.lit(False).alias(_VALIDATION_MARKER))
         val_marked = validation.with_columns(pl.lit(True).alias(_VALIDATION_MARKER))
         combined = pl.concat([train_marked, val_marked], how="vertical_relaxed")
-
-        transform = getattr(
-            optimized_generator,
-            "_fit_transform_with_fixed_performance_predictor",
-            optimized_generator.fit_transform,
-        )
-        df_with_features = transform(combined)
-        if not isinstance(df_with_features, pl.DataFrame):
-            df_with_features = pl.from_pandas(df_with_features)
-
-        val_rows = df_with_features.filter(pl.col(_VALIDATION_MARKER))
-        predictions, targets, weights = self._validation_arrays(
-            optimized_generator,
-            val_rows,
+        preparation_generator = copy.deepcopy(self.rating_generator)
+        prepared_input = preparation_generator._prepare_prediction_sample_batch_input(combined)
+        if prepared_input is None:
+            raise ValueError(
+                "PerformanceRatingTuner requires PlayerPerformanceRatingGenerator prepared "
+                "validation support; slow validation transforms are not supported."
+            )
+        return _PreparedValidationData(
+            combined=combined,
+            prepared_input=prepared_input,
+            preparation_generator=preparation_generator,
         )
 
+    def _evaluate_on_prepared_validation(
+        self,
+        optimized_generator: Any,
+        validation_data: _PreparedValidationData,
+    ) -> float:
+        self._apply_cached_preparation_state(
+            optimized_generator,
+            validation_data.preparation_generator,
+        )
+        predictions_by_col = optimized_generator._predict_prepared_with_fixed_performance_predictor(
+            validation_data.prepared_input
+        )
+        prediction_series = [
+            pl.Series(col, values)
+            for col, values in predictions_by_col.items()
+            if self._validation_prediction_column_needed(optimized_generator, col)
+        ]
+        combined_with_predictions = (
+            validation_data.combined.with_columns(prediction_series)
+            if prediction_series
+            else validation_data.combined
+        )
+        val_rows = combined_with_predictions.filter(pl.col(_VALIDATION_MARKER))
+        predictions, targets, weights = self._validation_arrays(optimized_generator, val_rows)
         return _validation_loss(self.validation_loss, predictions, targets, weights)
+
+    def _validation_prediction_column_needed(self, optimized_generator: Any, col: str) -> bool:
+        if col == optimized_generator.PLAYER_PRED_PERF_COL:
+            return self.sample_target in {"offense", "both"}
+        if col == optimized_generator.PLAYER_PRED_DEF_PERF_COL:
+            return self.sample_target in {"defense", "both"}
+        return False
+
+    @staticmethod
+    def _apply_cached_preparation_state(
+        optimized_generator: Any,
+        preparation_generator: Any,
+    ) -> None:
+        optimized_generator.start_rating_generator.default_start_rating = (
+            preparation_generator.start_rating_generator.default_start_rating
+        )
+        optimized_generator.start_rating_generator.league_ratings = dict(
+            preparation_generator.start_rating_generator.league_ratings
+        )
+        optimized_generator._performance_predictor.reference_rating = (
+            preparation_generator._performance_predictor.reference_rating
+        )
+        optimized_generator._rating_mean_adjustment_target = (
+            preparation_generator._rating_mean_adjustment_target
+        )
+        if hasattr(preparation_generator, "_participation_weight_max"):
+            optimized_generator._participation_weight_max = (
+                preparation_generator._participation_weight_max
+            )
 
     def _validation_arrays(
         self,
