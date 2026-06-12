@@ -177,6 +177,39 @@ class PlayerRatingGenerator(RatingGenerator):
       - player defense vs opponent TEAM offense
     """
 
+    @property
+    def start_league_quantile(self) -> float:
+        return float(getattr(self, "_start_league_quantile", 0.2))
+
+    @start_league_quantile.setter
+    def start_league_quantile(self, value: float) -> None:
+        quantile = float(value)
+        self._start_league_quantile = quantile
+        if hasattr(self, "start_rating_generator"):
+            self.start_rating_generator.league_quantile = quantile
+
+    @property
+    def start_min_count_for_percentiles(self) -> int:
+        return int(getattr(self, "_start_min_count_for_percentiles", 50))
+
+    @start_min_count_for_percentiles.setter
+    def start_min_count_for_percentiles(self, value: int) -> None:
+        min_count = int(value)
+        self._start_min_count_for_percentiles = min_count
+        if hasattr(self, "start_rating_generator"):
+            self.start_rating_generator.min_count_for_percentiles = min_count
+
+    @property
+    def start_max_days_ago_league_entities(self) -> int:
+        return int(getattr(self, "_start_max_days_ago_league_entities", 600))
+
+    @start_max_days_ago_league_entities.setter
+    def start_max_days_ago_league_entities(self, value: int) -> None:
+        max_days = int(value)
+        self._start_max_days_ago_league_entities = max_days
+        if hasattr(self, "start_rating_generator"):
+            self.start_rating_generator.max_days_ago_league_entities = max_days
+
     def __init__(
         self,
         performance_column: str,
@@ -2303,6 +2336,22 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             def_last_day=np.full(state_size, -1, dtype=np.int64),
         )
 
+    def _encoded_kernel_start_rating_kwargs(self) -> dict[str, float | bool | int]:
+        generator = self.start_rating_generator
+        hardcoded_start_rating = (
+            float(generator.harcoded_start_rating)
+            if generator.harcoded_start_rating is not None
+            else math.nan
+        )
+        return {
+            "default_start_rating": float(generator.default_start_rating),
+            "hardcoded_start_rating": hardcoded_start_rating,
+            "start_use_league_quantile": bool(generator.use_league_quantile),
+            "start_league_quantile": float(generator.league_quantile),
+            "start_min_count_for_percentiles": int(generator.min_count_for_percentiles),
+            "start_max_days_ago_league_entities": int(generator.max_days_ago_league_entities),
+        }
+
     @to_polars
     @nw.narwhalify
     def _prepare_prediction_sample_batch_input(
@@ -2398,6 +2447,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            **self._encoded_kernel_start_rating_kwargs(),
         )
 
     def _predict_prepared_with_fixed_performance_predictor(
@@ -2466,6 +2516,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            **self._encoded_kernel_start_rating_kwargs(),
         )
         return EncodedWeightedMSEEvaluation(
             loss=loss,
@@ -2519,11 +2570,23 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            **self._encoded_kernel_start_rating_kwargs(),
         )
 
     def _reset_rating_state(self) -> None:
         super()._reset_rating_state()
         self._array_player_state.reset()
+
+    @property
+    def start_use_league_quantile(self) -> bool:
+        return bool(getattr(self, "_start_use_league_quantile", False))
+
+    @start_use_league_quantile.setter
+    def start_use_league_quantile(self, value: bool) -> None:
+        enabled = bool(value)
+        self._start_use_league_quantile = enabled
+        if hasattr(self, "start_rating_generator"):
+            self.start_rating_generator.use_league_quantile = enabled
 
     def _historical_transform(self, df: pl.DataFrame) -> pl.DataFrame:
         mode = self._historical_transform_mode(df)
@@ -2731,12 +2794,14 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
 
     def _can_use_encoded_historical_kernel(self) -> bool:
         cn = self.column_names
+        has_playing_time_maps = bool(
+            cn.team_players_playing_time or cn.opponent_players_playing_time
+        )
+        has_row_level_projected_weights = bool(cn.projected_participation_weight)
         return (
             not self._rating_mean_adjustment_enabled
-            and not cn.team_players_playing_time
-            and not cn.opponent_players_playing_time
             and self.start_rating_generator.team_weight == 0
-            and not self.start_rating_generator.use_league_quantile
+            and (not has_playing_time_maps or has_row_level_projected_weights)
         )
 
     def _can_use_direct_encoded_historical_transform(self, df: pl.DataFrame) -> bool:
@@ -2936,6 +3001,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            **self._encoded_kernel_start_rating_kwargs(),
         )
 
         output_len = df.height
@@ -2943,6 +3009,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         def_out = np.empty(output_len, dtype=np.float64)
         pred_off_out = np.empty(output_len, dtype=np.float64)
         pred_def_out = np.empty(output_len, dtype=np.float64)
+        rating_diff_out = np.empty(output_len, dtype=np.float64)
         for output_index, row_index in enumerate(occurrence_row_indices):
             side_index = int(kernel_result.team_side_indices[output_index])
             player_index = int(kernel_result.player_indices[output_index])
@@ -2951,6 +3018,10 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             def_out[row_index] = float(kernel_result.pre_def_ratings[output_index])
             pred_off_out[row_index] = float(kernel_result.predicted_offense[output_index])
             pred_def_out[row_index] = float(kernel_result.predicted_defense[output_index])
+            rating_diff_out[row_index] = float(
+                kernel_result.team_ratings[output_index]
+                - kernel_result.opponent_ratings[output_index]
+            )
 
         self._sync_array_ratings_to_public()
         self._sync_start_generator_from_array_state()
@@ -2973,7 +3044,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                 def_ratings=def_out,
                 predicted_offense=pred_off_out,
                 predicted_defense=pred_def_out,
-                rating_difference=kernel_result.team_ratings - kernel_result.opponent_ratings,
+                rating_difference=rating_diff_out,
             )
             result = df.with_columns(*direct_series) if direct_series else df
             return self._remove_internal_scaled_columns(result)
@@ -3284,6 +3355,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            **self._encoded_kernel_start_rating_kwargs(),
         )
 
         output_arrays = scatter_historical_outputs(
@@ -3528,6 +3600,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            **self._encoded_kernel_start_rating_kwargs(),
         )
 
         out = {

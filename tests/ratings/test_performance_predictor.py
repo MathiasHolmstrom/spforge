@@ -4,6 +4,7 @@ import pickle
 import numpy as np
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from spforge.data_structures import ColumnNames
 from spforge.ratings import (
@@ -1680,7 +1681,13 @@ def test_performance_rating_generator__compiled_match_kernel_matches_mapping_pat
     mapping_out = mapping.fit_transform(df).sort(["mid", "tid", "pid"])
 
     assert compiled_out.columns == mapping_out.columns
-    assert compiled_out.select(mapping_out.columns).rows() == pytest.approx(mapping_out.rows())
+    assert_frame_equal(
+        compiled_out.select(mapping_out.columns),
+        mapping_out,
+        check_exact=False,
+        abs_tol=1e-12,
+        rel_tol=1e-12,
+    )
     for player_id in ["P1", "P2", "P3", "P4"]:
         assert compiled._player_off_ratings[player_id].rating_value == pytest.approx(
             mapping._player_off_ratings[player_id].rating_value
@@ -1784,6 +1791,100 @@ def test_performance_rating_generator__direct_encoded_path_matches_mapping_path(
     assert compiled_out.columns == mapping_out.columns
     assert compiled_out.select(mapping_out.columns).rows() == pytest.approx(mapping_out.rows())
     for player_id in ["P1", "P2", "P3", "P4"]:
+        assert compiled._player_off_ratings[player_id].rating_value == pytest.approx(
+            mapping._player_off_ratings[player_id].rating_value
+        )
+        assert compiled._player_def_ratings[player_id].rating_value == pytest.approx(
+            mapping._player_def_ratings[player_id].rating_value
+        )
+
+
+def test_performance_rating_generator__direct_encoded_path_uses_league_quantile_start():
+    class ForcedMappingPathPlayerPerformanceRatingGenerator(
+        _MappingPathPlayerPerformanceRatingGenerator
+    ):
+        def _historical_transform_mode(self, df: pl.DataFrame) -> str:
+            return "match_df"
+
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        update_match_id="mid",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+        defense_participation_weight="dpw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": [
+                "P1",
+                "P2",
+                "P3",
+                "P4",
+                "P1",
+                "P2",
+                "P3",
+                "P4",
+                "P1",
+                "P5",
+                "P6",
+                "P4",
+            ],
+            "tid": ["T1", "T1", "T2", "T2"] * 3,
+            "mid": ["M1"] * 4 + ["M2"] * 4 + ["M3"] * 4,
+            "dt": ["2024-05-01"] * 4 + ["2024-05-02"] * 4 + ["2024-05-03"] * 4,
+            "perf": [0.70, 0.55, 0.20, 0.35, 0.68, 0.58, 0.25, 0.38, 0.66, 0.50, 0.30, 0.40],
+            "def_perf": [0.35, 0.42, 0.60, 0.52, 0.36, 0.44, 0.57, 0.50, 0.38, 0.45, 0.55, 0.49],
+            "pw": [1.0, 0.8, 1.0, 0.9, 1.0, 0.8, 1.0, 0.9, 1.0, 0.75, 0.85, 0.9],
+            "ppw": [0.95, 0.75, 1.0, 0.85, 0.95, 0.75, 1.0, 0.85, 0.95, 0.7, 0.8, 0.85],
+            "dpw": [0.9, 0.7, 0.95, 0.8, 0.9, 0.7, 0.95, 0.8, 0.9, 0.65, 0.75, 0.8],
+            "home": [1.0, 1.0, 0.0, 0.0] * 3,
+        }
+    )
+    generator_kwargs = dict(
+        performance_column="perf",
+        defense_performance_column="def_perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={
+                "player_rating": 0.45,
+                "team_rating_diff": 0.15,
+                "rating_mean_over_reference": -0.1,
+                "home": 0.03,
+            },
+            intercept=0.25,
+            target_model="logistic",
+            requires_centered_target_mean=False,
+        ),
+        start_league_ratings={None: 0.0},
+        start_use_league_quantile=True,
+        start_league_quantile=0.25,
+        start_min_count_for_percentiles=2,
+        rating_change_multiplier_offense=0.3,
+        rating_change_multiplier_defense=0.2,
+        confidence_weight=0.25,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED],
+    )
+    compiled = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+    mapping = ForcedMappingPathPlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+
+    assert compiled._can_use_direct_encoded_historical_transform(df)
+
+    compiled_out = compiled.fit_transform(df).sort(["mid", "tid", "pid"])
+    mapping_out = mapping.fit_transform(df).sort(["mid", "tid", "pid"])
+
+    assert compiled_out.columns == mapping_out.columns
+    assert_frame_equal(
+        compiled_out.select(mapping_out.columns),
+        mapping_out,
+        check_exact=False,
+        abs_tol=1e-12,
+        rel_tol=1e-12,
+    )
+    for player_id in ["P1", "P2", "P3", "P4", "P5", "P6"]:
         assert compiled._player_off_ratings[player_id].rating_value == pytest.approx(
             mapping._player_off_ratings[player_id].rating_value
         )

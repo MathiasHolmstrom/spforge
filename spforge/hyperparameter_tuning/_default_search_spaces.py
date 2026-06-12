@@ -35,8 +35,8 @@ def get_default_lgbm_search_space() -> dict[str, ParamSpec]:
         ),
         "max_depth": ParamSpec(
             param_type="int",
-            low=3,
-            high=12,
+            low=1,
+            high=8,
         ),
         "min_child_samples": ParamSpec(
             param_type="int",

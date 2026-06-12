@@ -321,6 +321,12 @@ def run_weighted_mse_gradient_kernel(
     confidence_max_days: float,
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
+    default_start_rating: float,
+    hardcoded_start_rating: float,
+    start_use_league_quantile: bool,
+    start_league_quantile: float,
+    start_min_count_for_percentiles: int,
+    start_max_days_ago_league_entities: int,
 ) -> tuple[float, np.ndarray, float]:
     return _run_weighted_mse_gradient_kernel(
         compiled_predictor.feature_ids,
@@ -363,6 +369,12 @@ def run_weighted_mse_gradient_kernel(
         confidence_max_days,
         confidence_days_ago_multiplier,
         confidence_max_sum,
+        default_start_rating,
+        hardcoded_start_rating,
+        start_use_league_quantile,
+        start_league_quantile,
+        start_min_count_for_percentiles,
+        start_max_days_ago_league_entities,
     )
 
 
@@ -403,6 +415,12 @@ def run_weighted_mse_loss_kernel(
     confidence_max_days: float,
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
+    default_start_rating: float,
+    hardcoded_start_rating: float,
+    start_use_league_quantile: bool,
+    start_league_quantile: float,
+    start_min_count_for_percentiles: int,
+    start_max_days_ago_league_entities: int,
 ) -> float:
     return _run_weighted_mse_loss_kernel(
         compiled_predictor.feature_ids,
@@ -445,6 +463,12 @@ def run_weighted_mse_loss_kernel(
         confidence_max_days,
         confidence_days_ago_multiplier,
         confidence_max_sum,
+        default_start_rating,
+        hardcoded_start_rating,
+        start_use_league_quantile,
+        start_league_quantile,
+        start_min_count_for_percentiles,
+        start_max_days_ago_league_entities,
     )
 
 
@@ -483,6 +507,12 @@ def run_historical_rating_kernel(
     confidence_max_days: float,
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
+    default_start_rating: float,
+    hardcoded_start_rating: float,
+    start_use_league_quantile: bool,
+    start_league_quantile: float,
+    start_min_count_for_percentiles: int,
+    start_max_days_ago_league_entities: int,
 ) -> HistoricalRatingKernelResult:
     (
         out_player_indices,
@@ -534,6 +564,12 @@ def run_historical_rating_kernel(
         float(confidence_max_days),
         float(confidence_days_ago_multiplier),
         float(confidence_max_sum),
+        float(default_start_rating),
+        float(hardcoded_start_rating),
+        bool(start_use_league_quantile),
+        float(start_league_quantile),
+        int(start_min_count_for_percentiles),
+        int(start_max_days_ago_league_entities),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -753,6 +789,12 @@ def _run_weighted_mse_gradient_kernel(
     confidence_max_days: float,
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
+    default_start_rating: float,
+    hardcoded_start_rating: float,
+    start_use_league_quantile: bool,
+    start_league_quantile: float,
+    start_min_count_for_percentiles: int,
+    start_max_days_ago_league_entities: int,
 ) -> tuple[float, np.ndarray, float]:
     return _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -795,6 +837,12 @@ def _run_weighted_mse_gradient_kernel(
         confidence_max_days,
         confidence_days_ago_multiplier,
         confidence_max_sum,
+        default_start_rating,
+        hardcoded_start_rating,
+        start_use_league_quantile,
+        start_league_quantile,
+        start_min_count_for_percentiles,
+        start_max_days_ago_league_entities,
         True,
     )
 
@@ -841,6 +889,12 @@ def _run_weighted_mse_direct_kernel(
     confidence_max_days: float,
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
+    default_start_rating: float,
+    hardcoded_start_rating: float,
+    start_use_league_quantile: bool,
+    start_league_quantile: float,
+    start_min_count_for_percentiles: int,
+    start_max_days_ago_league_entities: int,
     compute_gradient: bool,
 ) -> tuple[float, np.ndarray, float]:
     n_occurrences = player_indices.shape[0]
@@ -885,6 +939,39 @@ def _run_weighted_mse_direct_kernel(
         side1 = match_index * 2
         side2 = side1 + 1
         day_number = match_day_numbers[match_index]
+
+        _initialize_side_start_ratings(
+            side1,
+            day_number,
+            side_starts,
+            side_lengths,
+            player_indices,
+            off_ratings,
+            def_ratings,
+            off_last_day,
+            default_start_rating,
+            hardcoded_start_rating,
+            start_use_league_quantile,
+            start_league_quantile,
+            start_min_count_for_percentiles,
+            start_max_days_ago_league_entities,
+        )
+        _initialize_side_start_ratings(
+            side2,
+            day_number,
+            side_starts,
+            side_lengths,
+            player_indices,
+            off_ratings,
+            def_ratings,
+            off_last_day,
+            default_start_rating,
+            hardcoded_start_rating,
+            start_use_league_quantile,
+            start_league_quantile,
+            start_min_count_for_percentiles,
+            start_max_days_ago_league_entities,
+        )
 
         side1_off_rating, side1_def_rating = _side_team_rating(
             side1,
@@ -1308,6 +1395,12 @@ def _run_weighted_mse_loss_kernel(
     confidence_max_days: float,
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
+    default_start_rating: float,
+    hardcoded_start_rating: float,
+    start_use_league_quantile: bool,
+    start_league_quantile: float,
+    start_min_count_for_percentiles: int,
+    start_max_days_ago_league_entities: int,
 ) -> float:
     loss, _, _ = _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -1350,6 +1443,12 @@ def _run_weighted_mse_loss_kernel(
         confidence_max_days,
         confidence_days_ago_multiplier,
         confidence_max_sum,
+        default_start_rating,
+        hardcoded_start_rating,
+        start_use_league_quantile,
+        start_league_quantile,
+        start_min_count_for_percentiles,
+        start_max_days_ago_league_entities,
         False,
     )
     return loss
@@ -1503,6 +1602,87 @@ def _scatter_historical_outputs(
         diff_out,
         latest_team_codes,
     )
+
+
+@njit(cache=True)
+def _league_start_rating_numba(
+    current_day: int,
+    off_ratings: np.ndarray,
+    off_last_day: np.ndarray,
+    default_start_rating: float,
+    hardcoded_start_rating: float,
+    start_use_league_quantile: bool,
+    start_league_quantile: float,
+    start_min_count_for_percentiles: int,
+    start_max_days_ago_league_entities: int,
+) -> float:
+    if math.isfinite(hardcoded_start_rating):
+        return hardcoded_start_rating
+    if not start_use_league_quantile:
+        return default_start_rating
+
+    count = 0
+    for index in range(off_last_day.shape[0]):
+        last_day = off_last_day[index]
+        if last_day >= 0 and current_day - last_day <= start_max_days_ago_league_entities:
+            count += 1
+    if count < start_min_count_for_percentiles:
+        return default_start_rating
+
+    values = np.empty(count, dtype=np.float64)
+    value_index = 0
+    for index in range(off_last_day.shape[0]):
+        last_day = off_last_day[index]
+        if last_day >= 0 and current_day - last_day <= start_max_days_ago_league_entities:
+            values[value_index] = off_ratings[index]
+            value_index += 1
+    values.sort()
+    position = start_league_quantile * (count - 1)
+    lower_index = int(math.floor(position))
+    upper_index = int(math.ceil(position))
+    if lower_index == upper_index:
+        return values[lower_index]
+    upper_weight = position - lower_index
+    return values[lower_index] * (1.0 - upper_weight) + values[upper_index] * upper_weight
+
+
+@njit(cache=True)
+def _initialize_side_start_ratings(
+    side_index: int,
+    current_day: int,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    player_indices: np.ndarray,
+    off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
+    off_last_day: np.ndarray,
+    default_start_rating: float,
+    hardcoded_start_rating: float,
+    start_use_league_quantile: bool,
+    start_league_quantile: float,
+    start_min_count_for_percentiles: int,
+    start_max_days_ago_league_entities: int,
+) -> None:
+    start = side_starts[side_index]
+    length = side_lengths[side_index]
+    for item in range(length):
+        occurrence_index = start + item
+        player_index = player_indices[occurrence_index]
+        if off_last_day[player_index] >= 0:
+            continue
+        start_rating = _league_start_rating_numba(
+            current_day,
+            off_ratings,
+            off_last_day,
+            default_start_rating,
+            hardcoded_start_rating,
+            start_use_league_quantile,
+            start_league_quantile,
+            start_min_count_for_percentiles,
+            start_max_days_ago_league_entities,
+        )
+        off_ratings[player_index] = start_rating
+        def_ratings[player_index] = start_rating
 
 
 @njit(cache=True)
@@ -1758,6 +1938,12 @@ def _run_historical_rating_kernel(
     confidence_max_days: float,
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
+    default_start_rating: float,
+    hardcoded_start_rating: float,
+    start_use_league_quantile: bool,
+    start_league_quantile: float,
+    start_min_count_for_percentiles: int,
+    start_max_days_ago_league_entities: int,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -1815,6 +2001,39 @@ def _run_historical_rating_kernel(
         side1 = match_index * 2
         side2 = side1 + 1
         day_number = match_day_numbers[match_index]
+
+        _initialize_side_start_ratings(
+            side1,
+            day_number,
+            side_starts,
+            side_lengths,
+            player_indices,
+            off_ratings,
+            def_ratings,
+            off_last_day,
+            default_start_rating,
+            hardcoded_start_rating,
+            start_use_league_quantile,
+            start_league_quantile,
+            start_min_count_for_percentiles,
+            start_max_days_ago_league_entities,
+        )
+        _initialize_side_start_ratings(
+            side2,
+            day_number,
+            side_starts,
+            side_lengths,
+            player_indices,
+            off_ratings,
+            def_ratings,
+            off_last_day,
+            default_start_rating,
+            hardcoded_start_rating,
+            start_use_league_quantile,
+            start_league_quantile,
+            start_min_count_for_percentiles,
+            start_max_days_ago_league_entities,
+        )
 
         side1_off_rating, side1_def_rating = _side_team_rating(
             side1,

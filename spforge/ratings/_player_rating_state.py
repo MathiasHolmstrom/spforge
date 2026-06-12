@@ -72,19 +72,34 @@ class ArrayPlayerRatingState:
         self.def_confidence = self._grow_float_array(self.def_confidence, old_size, self.capacity)
         self.off_games = self._grow_float_array(self.off_games, old_size, self.capacity)
         self.def_games = self._grow_float_array(self.def_games, old_size, self.capacity)
-        self.off_last_day = self._grow_int_array(self.off_last_day, old_size, self.capacity)
-        self.def_last_day = self._grow_int_array(self.def_last_day, old_size, self.capacity)
+        self.off_last_day = self._grow_int_array(
+            self.off_last_day,
+            old_size,
+            self.capacity,
+            fill_value=-1,
+        )
+        self.def_last_day = self._grow_int_array(
+            self.def_last_day,
+            old_size,
+            self.capacity,
+            fill_value=-1,
+        )
 
     @staticmethod
     def _grow_float_array(values: np.ndarray, old_size: int, new_capacity: int) -> np.ndarray:
-        new_values = np.empty(new_capacity, dtype=np.float64)
+        new_values = np.zeros(new_capacity, dtype=np.float64)
         if old_size:
             new_values[:old_size] = values[:old_size]
         return new_values
 
     @staticmethod
-    def _grow_int_array(values: np.ndarray, old_size: int, new_capacity: int) -> np.ndarray:
-        new_values = np.empty(new_capacity, dtype=np.int64)
+    def _grow_int_array(
+        values: np.ndarray,
+        old_size: int,
+        new_capacity: int,
+        fill_value: int = 0,
+    ) -> np.ndarray:
+        new_values = np.full(new_capacity, fill_value, dtype=np.int64)
         if old_size:
             new_values[:old_size] = values[:old_size]
         return new_values
