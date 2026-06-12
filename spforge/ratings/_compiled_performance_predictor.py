@@ -36,6 +36,9 @@ _TARGET_MODEL_IDS = {
     "zero_inflated_log1p": 4,
 }
 
+_RATING_UPDATE_RELATION_MODE_PROVENANCE = 0
+_RATING_UPDATE_RELATION_MODE_SCHEDULE_OVERLAP = 1
+
 
 @dataclass(slots=True)
 class CompiledPerformancePredictor:
@@ -328,6 +331,15 @@ def run_weighted_mse_gradient_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    rating_update_propagation_strength: float = 0.0,
+    rating_update_propagation_decay: float = 0.5,
+    rating_update_propagation_iterations: int = 1,
+    rating_update_relation_update_rate: float = 0.05,
+    rating_update_relation_mode_id: int = _RATING_UPDATE_RELATION_MODE_PROVENANCE,
+    rating_update_propagation_cross_weight_power: float = 0.0,
+    rating_update_schedule_direct_weight: float = 1.0,
+    rating_update_schedule_common_weight: float = 1.0,
+    rating_update_schedule_score_scale: float = 1.0,
 ) -> tuple[float, np.ndarray, float]:
     return _run_weighted_mse_gradient_kernel(
         compiled_predictor.feature_ids,
@@ -377,6 +389,15 @@ def run_weighted_mse_gradient_kernel(
         start_league_quantile,
         start_min_count_for_percentiles,
         start_max_days_ago_league_entities,
+        rating_update_propagation_strength,
+        rating_update_propagation_decay,
+        rating_update_propagation_iterations,
+        rating_update_relation_update_rate,
+        rating_update_relation_mode_id,
+        rating_update_propagation_cross_weight_power,
+        rating_update_schedule_direct_weight,
+        rating_update_schedule_common_weight,
+        rating_update_schedule_score_scale,
     )
 
 
@@ -424,6 +445,15 @@ def run_weighted_mse_loss_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    rating_update_propagation_strength: float = 0.0,
+    rating_update_propagation_decay: float = 0.5,
+    rating_update_propagation_iterations: int = 1,
+    rating_update_relation_update_rate: float = 0.05,
+    rating_update_relation_mode_id: int = _RATING_UPDATE_RELATION_MODE_PROVENANCE,
+    rating_update_propagation_cross_weight_power: float = 0.0,
+    rating_update_schedule_direct_weight: float = 1.0,
+    rating_update_schedule_common_weight: float = 1.0,
+    rating_update_schedule_score_scale: float = 1.0,
 ) -> float:
     return _run_weighted_mse_loss_kernel(
         compiled_predictor.feature_ids,
@@ -473,6 +503,15 @@ def run_weighted_mse_loss_kernel(
         start_league_quantile,
         start_min_count_for_percentiles,
         start_max_days_ago_league_entities,
+        rating_update_propagation_strength,
+        rating_update_propagation_decay,
+        rating_update_propagation_iterations,
+        rating_update_relation_update_rate,
+        rating_update_relation_mode_id,
+        rating_update_propagation_cross_weight_power,
+        rating_update_schedule_direct_weight,
+        rating_update_schedule_common_weight,
+        rating_update_schedule_score_scale,
     )
 
 
@@ -518,6 +557,15 @@ def run_historical_rating_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    rating_update_propagation_strength: float = 0.0,
+    rating_update_propagation_decay: float = 0.5,
+    rating_update_propagation_iterations: int = 1,
+    rating_update_relation_update_rate: float = 0.05,
+    rating_update_relation_mode_id: int = _RATING_UPDATE_RELATION_MODE_PROVENANCE,
+    rating_update_propagation_cross_weight_power: float = 0.0,
+    rating_update_schedule_direct_weight: float = 1.0,
+    rating_update_schedule_common_weight: float = 1.0,
+    rating_update_schedule_score_scale: float = 1.0,
 ) -> HistoricalRatingKernelResult:
     (
         out_player_indices,
@@ -576,6 +624,15 @@ def run_historical_rating_kernel(
         float(start_league_quantile),
         int(start_min_count_for_percentiles),
         int(start_max_days_ago_league_entities),
+        float(rating_update_propagation_strength),
+        float(rating_update_propagation_decay),
+        int(rating_update_propagation_iterations),
+        float(rating_update_relation_update_rate),
+        int(rating_update_relation_mode_id),
+        float(rating_update_propagation_cross_weight_power),
+        float(rating_update_schedule_direct_weight),
+        float(rating_update_schedule_common_weight),
+        float(rating_update_schedule_score_scale),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -676,6 +733,7 @@ def apply_player_rating_updates(
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
 ) -> None:
+    rating_update_graph = np.empty((0, 0), dtype=np.float64)
     _apply_player_rating_updates(
         off_ratings,
         def_ratings,
@@ -693,6 +751,16 @@ def apply_player_rating_updates(
         float(confidence_max_days),
         float(confidence_days_ago_multiplier),
         float(confidence_max_sum),
+        rating_update_graph,
+        0.0,
+        0.5,
+        1,
+        0.05,
+        _RATING_UPDATE_RELATION_MODE_PROVENANCE,
+        0.0,
+        1.0,
+        1.0,
+        1.0,
     )
 
 
@@ -802,6 +870,15 @@ def _run_weighted_mse_gradient_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    rating_update_propagation_strength: float,
+    rating_update_propagation_decay: float,
+    rating_update_propagation_iterations: int,
+    rating_update_relation_update_rate: float,
+    rating_update_relation_mode_id: int,
+    rating_update_propagation_cross_weight_power: float,
+    rating_update_schedule_direct_weight: float,
+    rating_update_schedule_common_weight: float,
+    rating_update_schedule_score_scale: float,
 ) -> tuple[float, np.ndarray, float]:
     return _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -851,6 +928,15 @@ def _run_weighted_mse_gradient_kernel(
         start_league_quantile,
         start_min_count_for_percentiles,
         start_max_days_ago_league_entities,
+        rating_update_propagation_strength,
+        rating_update_propagation_decay,
+        rating_update_propagation_iterations,
+        rating_update_relation_update_rate,
+        rating_update_relation_mode_id,
+        rating_update_propagation_cross_weight_power,
+        rating_update_schedule_direct_weight,
+        rating_update_schedule_common_weight,
+        rating_update_schedule_score_scale,
         True,
     )
 
@@ -904,6 +990,15 @@ def _run_weighted_mse_direct_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    rating_update_propagation_strength: float,
+    rating_update_propagation_decay: float,
+    rating_update_propagation_iterations: int,
+    rating_update_relation_update_rate: float,
+    rating_update_relation_mode_id: int,
+    rating_update_propagation_cross_weight_power: float,
+    rating_update_schedule_direct_weight: float,
+    rating_update_schedule_common_weight: float,
+    rating_update_schedule_score_scale: float,
     compute_gradient: bool,
 ) -> tuple[float, np.ndarray, float]:
     n_occurrences = player_indices.shape[0]
@@ -913,6 +1008,11 @@ def _run_weighted_mse_direct_kernel(
     pending_off_changes = np.empty(n_occurrences, dtype=np.float64)
     pending_def_changes = np.empty(n_occurrences, dtype=np.float64)
     pending_day_numbers = np.empty(n_occurrences, dtype=np.int64)
+    rating_update_graph = _new_rating_update_graph(
+        off_ratings.shape[0],
+        rating_update_propagation_strength,
+        rating_update_relation_mode_id,
+    )
     pending_position = 0
     last_update_index = -1
 
@@ -941,6 +1041,16 @@ def _run_weighted_mse_direct_kernel(
                 confidence_max_days,
                 confidence_days_ago_multiplier,
                 confidence_max_sum,
+                rating_update_graph,
+                rating_update_propagation_strength,
+                rating_update_propagation_decay,
+                rating_update_propagation_iterations,
+                rating_update_relation_update_rate,
+                rating_update_relation_mode_id,
+                rating_update_propagation_cross_weight_power,
+                rating_update_schedule_direct_weight,
+                rating_update_schedule_common_weight,
+                rating_update_schedule_score_scale,
             )
             pending_position = 0
             last_update_index = update_index
@@ -1177,6 +1287,16 @@ def _run_weighted_mse_direct_kernel(
             confidence_max_days,
             confidence_days_ago_multiplier,
             confidence_max_sum,
+            rating_update_graph,
+            rating_update_propagation_strength,
+            rating_update_propagation_decay,
+            rating_update_propagation_iterations,
+            rating_update_relation_update_rate,
+            rating_update_relation_mode_id,
+            rating_update_propagation_cross_weight_power,
+            rating_update_schedule_direct_weight,
+            rating_update_schedule_common_weight,
+            rating_update_schedule_score_scale,
         )
 
     if weight_sum <= 0.0:
@@ -1413,6 +1533,15 @@ def _run_weighted_mse_loss_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    rating_update_propagation_strength: float,
+    rating_update_propagation_decay: float,
+    rating_update_propagation_iterations: int,
+    rating_update_relation_update_rate: float,
+    rating_update_relation_mode_id: int,
+    rating_update_propagation_cross_weight_power: float,
+    rating_update_schedule_direct_weight: float,
+    rating_update_schedule_common_weight: float,
+    rating_update_schedule_score_scale: float,
 ) -> float:
     loss, _, _ = _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -1462,6 +1591,15 @@ def _run_weighted_mse_loss_kernel(
         start_league_quantile,
         start_min_count_for_percentiles,
         start_max_days_ago_league_entities,
+        rating_update_propagation_strength,
+        rating_update_propagation_decay,
+        rating_update_propagation_iterations,
+        rating_update_relation_update_rate,
+        rating_update_relation_mode_id,
+        rating_update_propagation_cross_weight_power,
+        rating_update_schedule_direct_weight,
+        rating_update_schedule_common_weight,
+        rating_update_schedule_score_scale,
         False,
     )
     return loss
@@ -1965,6 +2103,15 @@ def _run_historical_rating_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    rating_update_propagation_strength: float,
+    rating_update_propagation_decay: float,
+    rating_update_propagation_iterations: int,
+    rating_update_relation_update_rate: float,
+    rating_update_relation_mode_id: int,
+    rating_update_propagation_cross_weight_power: float,
+    rating_update_schedule_direct_weight: float,
+    rating_update_schedule_common_weight: float,
+    rating_update_schedule_score_scale: float,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -1991,6 +2138,11 @@ def _run_historical_rating_kernel(
     pending_off_changes = np.empty(n_occurrences, dtype=np.float64)
     pending_def_changes = np.empty(n_occurrences, dtype=np.float64)
     pending_day_numbers = np.empty(n_occurrences, dtype=np.int64)
+    rating_update_graph = _new_rating_update_graph(
+        off_ratings.shape[0],
+        rating_update_propagation_strength,
+        rating_update_relation_mode_id,
+    )
     pending_position = 0
     output_position = 0
     last_update_index = -1
@@ -2015,6 +2167,16 @@ def _run_historical_rating_kernel(
                 confidence_max_days,
                 confidence_days_ago_multiplier,
                 confidence_max_sum,
+                rating_update_graph,
+                rating_update_propagation_strength,
+                rating_update_propagation_decay,
+                rating_update_propagation_iterations,
+                rating_update_relation_update_rate,
+                rating_update_relation_mode_id,
+                rating_update_propagation_cross_weight_power,
+                rating_update_schedule_direct_weight,
+                rating_update_schedule_common_weight,
+                rating_update_schedule_score_scale,
             )
             pending_position = 0
             last_update_index = update_index
@@ -2249,6 +2411,16 @@ def _run_historical_rating_kernel(
             confidence_max_days,
             confidence_days_ago_multiplier,
             confidence_max_sum,
+            rating_update_graph,
+            rating_update_propagation_strength,
+            rating_update_propagation_decay,
+            rating_update_propagation_iterations,
+            rating_update_relation_update_rate,
+            rating_update_relation_mode_id,
+            rating_update_propagation_cross_weight_power,
+            rating_update_schedule_direct_weight,
+            rating_update_schedule_common_weight,
+            rating_update_schedule_score_scale,
         )
 
     return (
@@ -2261,6 +2433,333 @@ def _run_historical_rating_kernel(
         out_team_ratings,
         out_opponent_ratings,
     )
+
+
+@njit(cache=True)
+def _new_rating_update_graph(
+    n_players: int,
+    rating_update_propagation_strength: float,
+    rating_update_relation_mode_id: int = _RATING_UPDATE_RELATION_MODE_PROVENANCE,
+) -> np.ndarray:
+    if rating_update_propagation_strength <= 0.0:
+        return np.empty((0, 0), dtype=np.float64)
+    relation_matrix = np.zeros((n_players, n_players), dtype=np.float64)
+    if rating_update_relation_mode_id == _RATING_UPDATE_RELATION_MODE_PROVENANCE:
+        for player_index in range(n_players):
+            relation_matrix[player_index, player_index] = 1.0
+    return relation_matrix
+
+
+@njit(cache=True)
+def _diffuse_rating_update_messages(
+    rating_update_graph: np.ndarray,
+    direct_changes: np.ndarray,
+    excluded_indices: np.ndarray,
+    strength: float,
+    decay: float,
+    iterations: int,
+    rating_update_relation_mode_id: int = _RATING_UPDATE_RELATION_MODE_PROVENANCE,
+) -> np.ndarray:
+    n_players = direct_changes.shape[0]
+    source_indices = np.empty(n_players, dtype=np.int64)
+    for player_index in range(n_players):
+        source_indices[player_index] = player_index
+    return _diffuse_rating_update_messages_from_sources(
+        rating_update_graph,
+        direct_changes,
+        source_indices,
+        excluded_indices,
+        strength,
+        decay,
+        iterations,
+        rating_update_relation_mode_id,
+    )
+
+
+@njit(cache=True)
+def _diffuse_rating_update_messages_from_sources(
+    rating_update_graph: np.ndarray,
+    direct_changes: np.ndarray,
+    source_indices: np.ndarray,
+    excluded_indices: np.ndarray,
+    strength: float,
+    decay: float,
+    iterations: int,
+    rating_update_relation_mode_id: int,
+) -> np.ndarray:
+    n_players = direct_changes.shape[0]
+    propagated = np.zeros(n_players, dtype=np.float64)
+    if rating_update_graph.shape[0] == 0 or strength <= 0.0 or iterations <= 0:
+        return propagated
+
+    current = direct_changes.copy()
+    next_message = np.zeros(n_players, dtype=np.float64)
+    iteration_weight = strength
+    for iteration_index in range(iterations):
+        for target_index in range(n_players):
+            next_message[target_index] = 0.0
+            if _is_excluded_index(target_index, excluded_indices):
+                continue
+            if iteration_index == 0:
+                for source_position in range(source_indices.shape[0]):
+                    source_index = source_indices[source_position]
+                    if _is_prior_source_index(source_indices, source_position, source_index):
+                        continue
+                    source_change = current[source_index]
+                    if source_change == 0.0:
+                        continue
+                    relation_weight = _rating_update_relation_weight(
+                        rating_update_graph,
+                        target_index,
+                        source_index,
+                        rating_update_relation_mode_id,
+                    )
+                    if relation_weight <= 0.0:
+                        continue
+                    next_message[target_index] += relation_weight * source_change
+            else:
+                for source_index in range(n_players):
+                    source_change = current[source_index]
+                    if source_change == 0.0:
+                        continue
+                    relation_weight = _rating_update_relation_weight(
+                        rating_update_graph,
+                        target_index,
+                        source_index,
+                        rating_update_relation_mode_id,
+                    )
+                    if relation_weight <= 0.0:
+                        continue
+                    next_message[target_index] += relation_weight * source_change
+
+        for player_index in range(n_players):
+            propagated[player_index] += iteration_weight * next_message[player_index]
+            current[player_index] = next_message[player_index]
+        iteration_weight *= decay
+    return propagated
+
+
+@njit(cache=True)
+def _rating_update_relation_weight(
+    rating_update_graph: np.ndarray,
+    target_index: int,
+    source_index: int,
+    rating_update_relation_mode_id: int,
+) -> float:
+    if rating_update_relation_mode_id == _RATING_UPDATE_RELATION_MODE_SCHEDULE_OVERLAP:
+        degree = rating_update_graph[target_index, target_index]
+        if degree <= 0.0 or target_index == source_index:
+            return 0.0
+        return rating_update_graph[target_index, source_index] / degree
+    return rating_update_graph[target_index, source_index]
+
+
+@njit(cache=True)
+def _update_rating_relation_matrix(
+    rating_update_graph: np.ndarray,
+    player_indices: np.ndarray,
+    update_rate: float,
+    rating_update_relation_mode_id: int = _RATING_UPDATE_RELATION_MODE_PROVENANCE,
+) -> None:
+    if rating_update_graph.shape[0] == 0 or update_rate <= 0.0 or player_indices.shape[0] <= 1:
+        return
+    if rating_update_relation_mode_id == _RATING_UPDATE_RELATION_MODE_SCHEDULE_OVERLAP:
+        _update_schedule_overlap_relation_matrix(
+            rating_update_graph,
+            player_indices,
+            update_rate,
+        )
+        return
+    blend = update_rate
+    if blend > 0.5:
+        blend = 0.5
+
+    n_participants = player_indices.shape[0]
+    n_players = rating_update_graph.shape[0]
+    participant_values = np.empty(n_participants, dtype=np.float64)
+    for target_index in range(n_players):
+        participant_sum = 0.0
+        for participant_position in range(n_participants):
+            participant_index = player_indices[participant_position]
+            participant_value = rating_update_graph[target_index, participant_index]
+            participant_values[participant_position] = participant_value
+            participant_sum += participant_value
+
+        if participant_sum <= 0.0:
+            continue
+
+        row_sum = 0.0
+        for participant_position in range(n_participants):
+            participant_index = player_indices[participant_position]
+            participant_value = participant_values[participant_position]
+            peer_mean = (participant_sum - participant_value) / float(n_participants - 1)
+            updated = (1.0 - blend) * participant_value + blend * peer_mean
+            rating_update_graph[target_index, participant_index] = updated
+
+        for source_index in range(n_players):
+            row_sum += rating_update_graph[target_index, source_index]
+        if row_sum <= 0.0:
+            continue
+        for source_index in range(n_players):
+            rating_update_graph[target_index, source_index] /= row_sum
+
+    for participant_position in range(n_participants):
+        participant_index = player_indices[participant_position]
+        for source_index in range(n_players):
+            rating_update_graph[participant_index, source_index] *= 1.0 - blend
+        rating_update_graph[participant_index, participant_index] += blend
+
+
+@njit(cache=True)
+def _update_schedule_overlap_relation_matrix(
+    rating_update_graph: np.ndarray,
+    player_indices: np.ndarray,
+    update_rate: float,
+) -> None:
+    edge_weight = update_rate
+    if edge_weight <= 0.0:
+        return
+    for left_position in range(player_indices.shape[0]):
+        left_index = player_indices[left_position]
+        for right_position in range(left_position + 1, player_indices.shape[0]):
+            right_index = player_indices[right_position]
+            if left_index == right_index:
+                continue
+            rating_update_graph[left_index, right_index] += edge_weight
+            rating_update_graph[right_index, left_index] += edge_weight
+            rating_update_graph[left_index, left_index] += edge_weight
+            rating_update_graph[right_index, right_index] += edge_weight
+
+
+@njit(cache=True)
+def _schedule_overlap_relation_score(
+    rating_update_graph: np.ndarray,
+    left_index: int,
+    right_index: int,
+    direct_weight: float,
+    common_weight: float,
+    score_scale: float,
+) -> float:
+    if left_index == right_index:
+        return 1.0
+    left_degree = rating_update_graph[left_index, left_index]
+    right_degree = rating_update_graph[right_index, right_index]
+    direct = 0.0
+    common = 0.0
+    if left_degree > 0.0:
+        direct += 0.5 * rating_update_graph[left_index, right_index] / left_degree
+    if right_degree > 0.0:
+        direct += 0.5 * rating_update_graph[right_index, left_index] / right_degree
+    if left_degree > 0.0 and right_degree > 0.0:
+        for source_index in range(rating_update_graph.shape[0]):
+            if source_index == left_index or source_index == right_index:  # noqa: SIM109
+                continue
+            left_share = rating_update_graph[left_index, source_index] / left_degree
+            right_share = rating_update_graph[right_index, source_index] / right_degree
+            if left_share < right_share:
+                common += left_share
+            else:
+                common += right_share
+    raw_score = direct_weight * direct + common_weight * common
+    score = 1.0 - math.exp(-score_scale * raw_score)
+    if score < 0.0:
+        return 0.0
+    if score > 1.0:
+        return 1.0
+    return score
+
+
+@njit(cache=True)
+def _participant_relation_score(
+    rating_update_graph: np.ndarray,
+    player_indices: np.ndarray,
+    rating_update_relation_mode_id: int,
+    schedule_direct_weight: float,
+    schedule_common_weight: float,
+    schedule_score_scale: float,
+) -> float:
+    if rating_update_graph.shape[0] == 0 or player_indices.shape[0] <= 1:
+        return 0.0
+    score_sum = 0.0
+    pair_count = 0
+    for left_position in range(player_indices.shape[0]):
+        left_index = player_indices[left_position]
+        for right_position in range(left_position + 1, player_indices.shape[0]):
+            right_index = player_indices[right_position]
+            if left_index == right_index:
+                continue
+            if rating_update_relation_mode_id == _RATING_UPDATE_RELATION_MODE_SCHEDULE_OVERLAP:
+                score = _schedule_overlap_relation_score(
+                    rating_update_graph,
+                    left_index,
+                    right_index,
+                    schedule_direct_weight,
+                    schedule_common_weight,
+                    schedule_score_scale,
+                )
+            else:
+                score = 0.5 * (
+                    rating_update_graph[left_index, right_index]
+                    + rating_update_graph[right_index, left_index]
+                )
+            score_sum += score
+            pair_count += 1
+    if pair_count == 0:
+        return 0.0
+    return score_sum / float(pair_count)
+
+
+@njit(cache=True)
+def _propagation_cross_match_weight(
+    rating_update_graph: np.ndarray,
+    player_indices: np.ndarray,
+    rating_update_relation_mode_id: int,
+    cross_weight_power: float,
+    schedule_direct_weight: float,
+    schedule_common_weight: float,
+    schedule_score_scale: float,
+) -> float:
+    if cross_weight_power <= 0.0:
+        return 1.0
+    relation_score = _participant_relation_score(
+        rating_update_graph,
+        player_indices,
+        rating_update_relation_mode_id,
+        schedule_direct_weight,
+        schedule_common_weight,
+        schedule_score_scale,
+    )
+    cross_weight = 1.0 - relation_score
+    if cross_weight < 0.0:
+        cross_weight = 0.0
+    elif cross_weight > 1.0:
+        cross_weight = 1.0
+    if cross_weight_power == 1.0:
+        return cross_weight
+    return cross_weight**cross_weight_power
+
+
+@njit(cache=True)
+def _is_prior_source_index(
+    source_indices: np.ndarray,
+    position: int,
+    source_index: int,
+) -> bool:
+    for prior_position in range(position):  # noqa: SIM110 - numba-friendly loop
+        if source_indices[prior_position] == source_index:
+            return True
+    return False
+
+
+@njit(cache=True)
+def _is_excluded_index(
+    state_index: int,
+    excluded_indices: np.ndarray,
+) -> bool:
+    for excluded_position in range(excluded_indices.shape[0]):
+        if excluded_indices[excluded_position] == state_index:
+            return True
+    return False
 
 
 @njit(cache=True)
@@ -2281,7 +2780,57 @@ def _apply_player_rating_updates(
     confidence_max_days: float,
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
+    rating_update_graph: np.ndarray,
+    rating_update_propagation_strength: float,
+    rating_update_propagation_decay: float,
+    rating_update_propagation_iterations: int,
+    rating_update_relation_update_rate: float,
+    rating_update_relation_mode_id: int,
+    rating_update_propagation_cross_weight_power: float,
+    rating_update_schedule_direct_weight: float,
+    rating_update_schedule_common_weight: float,
+    rating_update_schedule_score_scale: float,
 ) -> None:
+    if rating_update_graph.shape[0] > 0 and rating_update_propagation_strength > 0.0:
+        propagation_weight = _propagation_cross_match_weight(
+            rating_update_graph,
+            player_indices,
+            rating_update_relation_mode_id,
+            rating_update_propagation_cross_weight_power,
+            rating_update_schedule_direct_weight,
+            rating_update_schedule_common_weight,
+            rating_update_schedule_score_scale,
+        )
+        direct_off_changes = np.zeros(off_ratings.shape[0], dtype=np.float64)
+        direct_def_changes = np.zeros(def_ratings.shape[0], dtype=np.float64)
+        for update_index in range(player_indices.shape[0]):
+            state_index = player_indices[update_index]
+            direct_off_changes[state_index] += off_changes[update_index]
+            direct_def_changes[state_index] += def_changes[update_index]
+        propagated_off_changes = _diffuse_rating_update_messages_from_sources(
+            rating_update_graph,
+            direct_off_changes,
+            player_indices,
+            player_indices,
+            rating_update_propagation_strength * propagation_weight,
+            rating_update_propagation_decay,
+            rating_update_propagation_iterations,
+            rating_update_relation_mode_id,
+        )
+        propagated_def_changes = _diffuse_rating_update_messages_from_sources(
+            rating_update_graph,
+            direct_def_changes,
+            player_indices,
+            player_indices,
+            rating_update_propagation_strength * propagation_weight,
+            rating_update_propagation_decay,
+            rating_update_propagation_iterations,
+            rating_update_relation_mode_id,
+        )
+        for state_index in range(off_ratings.shape[0]):
+            off_ratings[state_index] += propagated_off_changes[state_index]
+            def_ratings[state_index] += propagated_def_changes[state_index]
+
     for update_index in range(player_indices.shape[0]):
         state_index = player_indices[update_index]
         day_number = day_numbers[update_index]
@@ -2313,6 +2862,13 @@ def _apply_player_rating_updates(
         def_ratings[state_index] += def_changes[update_index]
         def_games[state_index] += 1.0
         def_last_day[state_index] = day_number
+
+    _update_rating_relation_matrix(
+        rating_update_graph,
+        player_indices,
+        rating_update_relation_update_rate,
+        rating_update_relation_mode_id,
+    )
 
 
 @njit(cache=True)

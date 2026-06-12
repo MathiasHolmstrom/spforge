@@ -93,11 +93,18 @@ _BUILT_IN_PERFORMANCE_FEATURES = {
 _HistoricalTransformMode = Literal["sample_collection", "direct_encoded", "match_df"]
 _RatingCalculationMode = Literal["sample_collection", "encoded_kernel", "array_fallback"]
 
+_RATING_UPDATE_RELATION_MODE_IDS = {
+    "provenance": 0,
+    "schedule_overlap": 1,
+}
+
 
 @dataclass(slots=True)
 class EncodedPredictionSampleInput:
     row_indices: np.ndarray
     player_indices: np.ndarray
+    player_league_indices: np.ndarray
+    league_names: tuple[Any, ...]
     player_start_ratings: np.ndarray
     spans: MatchSideSpans
     performance: np.ndarray
@@ -2189,6 +2196,15 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         performance_coefficients: Mapping[str, float] | None = None,
         sigmoid: bool = False,
         requires_centered_target_mean: bool = False,
+        rating_update_propagation_strength: float = 0.0,
+        rating_update_propagation_decay: float = 0.5,
+        rating_update_propagation_iterations: int = 1,
+        rating_update_relation_update_rate: float = 0.05,
+        rating_update_relation_mode: str = "provenance",
+        rating_update_propagation_cross_weight_power: float = 0.0,
+        rating_update_schedule_direct_weight: float = 1.0,
+        rating_update_schedule_common_weight: float = 1.0,
+        rating_update_schedule_score_scale: float = 1.0,
         **kwargs: Any,
     ):
         self._performance_rating_mean_target_explicit = rating_mean_adjustment_target is not None
@@ -2280,6 +2296,23 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self._performance_mean_ratings: list[float] = []
         self._compiled_performance_predictor: CompiledPerformancePredictor | None = None
         self._array_player_state = ArrayPlayerRatingState()
+        self.rating_update_propagation_strength = float(rating_update_propagation_strength)
+        self.rating_update_propagation_decay = float(rating_update_propagation_decay)
+        self.rating_update_propagation_iterations = int(rating_update_propagation_iterations)
+        self.rating_update_relation_update_rate = float(rating_update_relation_update_rate)
+        if rating_update_relation_mode not in _RATING_UPDATE_RELATION_MODE_IDS:
+            supported = ", ".join(sorted(_RATING_UPDATE_RELATION_MODE_IDS))
+            raise ValueError(
+                f"Unsupported rating_update_relation_mode {rating_update_relation_mode!r}; "
+                f"supported values: {supported}"
+            )
+        self.rating_update_relation_mode = rating_update_relation_mode
+        self.rating_update_propagation_cross_weight_power = float(
+            rating_update_propagation_cross_weight_power
+        )
+        self.rating_update_schedule_direct_weight = float(rating_update_schedule_direct_weight)
+        self.rating_update_schedule_common_weight = float(rating_update_schedule_common_weight)
+        self.rating_update_schedule_score_scale = float(rating_update_schedule_score_scale)
         self.start_use_league_quantile = bool(start_use_league_quantile)
         self.start_rating_generator.use_league_quantile = self.start_use_league_quantile
         self._set_explicit_default_start_reference()
@@ -2351,6 +2384,27 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             "start_league_quantile": float(generator.league_quantile),
             "start_min_count_for_percentiles": int(generator.min_count_for_percentiles),
             "start_max_days_ago_league_entities": int(generator.max_days_ago_league_entities),
+        }
+
+    def _rating_update_propagation_kwargs(self) -> dict[str, float | int]:
+        return {
+            "rating_update_propagation_strength": float(self.rating_update_propagation_strength),
+            "rating_update_propagation_decay": float(self.rating_update_propagation_decay),
+            "rating_update_propagation_iterations": int(self.rating_update_propagation_iterations),
+            "rating_update_relation_update_rate": float(self.rating_update_relation_update_rate),
+            "rating_update_relation_mode_id": int(
+                _RATING_UPDATE_RELATION_MODE_IDS[self.rating_update_relation_mode]
+            ),
+            "rating_update_propagation_cross_weight_power": float(
+                self.rating_update_propagation_cross_weight_power
+            ),
+            "rating_update_schedule_direct_weight": float(
+                self.rating_update_schedule_direct_weight
+            ),
+            "rating_update_schedule_common_weight": float(
+                self.rating_update_schedule_common_weight
+            ),
+            "rating_update_schedule_score_scale": float(self.rating_update_schedule_score_scale),
         }
 
     @to_polars
@@ -2453,6 +2507,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
             **self._encoded_kernel_start_rating_kwargs(),
+            **self._rating_update_propagation_kwargs(),
         )
 
     def _predict_prepared_with_fixed_performance_predictor(
@@ -2523,6 +2578,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
             **self._encoded_kernel_start_rating_kwargs(),
+            **self._rating_update_propagation_kwargs(),
         )
         return EncodedWeightedMSEEvaluation(
             loss=loss,
@@ -2578,6 +2634,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
             **self._encoded_kernel_start_rating_kwargs(),
+            **self._rating_update_propagation_kwargs(),
         )
 
     def _reset_rating_state(self) -> None:
@@ -3010,6 +3067,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
             **self._encoded_kernel_start_rating_kwargs(),
+            **self._rating_update_propagation_kwargs(),
         )
 
         output_len = df.height
@@ -3130,8 +3188,13 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             team_codes = work_df[team_code_col].to_numpy().astype(np.int64, copy=False)
             day_values = work_df["__day_number"].to_numpy().astype(np.int64, copy=False)
         player_indices, n_players = densify_nonnegative_indices(player_indices)
-        player_start_ratings = self._encoded_player_start_ratings(
+        player_league_indices, league_names = self._encoded_player_league_indices(
             work_df, player_indices, n_players
+        )
+        player_start_ratings = self._encoded_player_start_ratings(
+            player_league_indices,
+            league_names,
+            n_players,
         )
 
         performance_values = (
@@ -3192,6 +3255,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         return EncodedPredictionSampleInput(
             row_indices=row_indices,
             player_indices=player_indices,
+            player_league_indices=player_league_indices,
+            league_names=league_names,
             player_start_ratings=player_start_ratings,
             spans=build_match_side_spans(
                 match_codes=match_codes,
@@ -3209,28 +3274,49 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             n_players=n_players,
         )
 
-    def _encoded_player_start_ratings(
+    def _encoded_player_league_indices(
         self,
         df: pl.DataFrame,
         player_indices: np.ndarray,
         n_players: int,
+    ) -> tuple[np.ndarray, tuple[Any, ...]]:
+        player_league_indices = np.full(n_players, -1, dtype=np.int64)
+        cn = self.column_names
+        if not cn.league or cn.league not in df.columns:
+            return player_league_indices, ()
+
+        league_to_index: dict[Any, int] = {}
+        league_names: list[Any] = []
+        league_values = df[cn.league].to_list()
+        for player_index, league in zip(player_indices, league_values, strict=True):
+            if player_league_indices[player_index] >= 0:
+                continue
+            league_index = league_to_index.get(league)
+            if league_index is None:
+                league_index = len(league_names)
+                league_to_index[league] = league_index
+                league_names.append(league)
+            player_league_indices[player_index] = league_index
+        return player_league_indices, tuple(league_names)
+
+    def _encoded_player_start_ratings(
+        self,
+        player_league_indices: np.ndarray,
+        league_names: tuple[Any, ...],
+        n_players: int,
     ) -> np.ndarray:
         start_ratings = np.full(n_players, math.nan, dtype=np.float64)
-        cn = self.column_names
-        if (
-            not cn.league
-            or cn.league not in df.columns
-            or not self.start_rating_generator.league_ratings
-        ):
+        if not league_names or not self.start_rating_generator.league_ratings:
             return start_ratings
 
         league_ratings = self.start_rating_generator.league_ratings
         default_start_rating = float(self.start_rating_generator.default_start_rating)
-        league_values = df[cn.league].to_list()
-        for player_index, league in zip(player_indices, league_values, strict=True):
-            if math.isfinite(start_ratings[player_index]):
+        for player_index, league_index in enumerate(player_league_indices):
+            if league_index < 0:
                 continue
-            start_ratings[player_index] = float(league_ratings.get(league, default_start_rating))
+            start_ratings[player_index] = float(
+                league_ratings.get(league_names[int(league_index)], default_start_rating)
+            )
         return start_ratings
 
     def _historical_transform_encoded_direct_fresh(self, df: pl.DataFrame) -> pl.DataFrame:
@@ -3356,8 +3442,13 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             team_codes=team_codes,
             day_numbers=day_values,
         )
-        player_start_ratings = self._encoded_player_start_ratings(
+        player_league_indices, league_names = self._encoded_player_league_indices(
             work_df, player_indices, n_players
+        )
+        player_start_ratings = self._encoded_player_start_ratings(
+            player_league_indices,
+            league_names,
+            n_players,
         )
 
         kernel_result = run_historical_rating_kernel(
@@ -3396,6 +3487,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
             **self._encoded_kernel_start_rating_kwargs(),
+            **self._rating_update_propagation_kwargs(),
         )
 
         output_arrays = scatter_historical_outputs(
@@ -3642,6 +3734,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
             **self._encoded_kernel_start_rating_kwargs(),
+            **self._rating_update_propagation_kwargs(),
         )
 
         out = {

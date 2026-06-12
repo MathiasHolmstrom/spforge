@@ -16,7 +16,12 @@ from spforge.ratings import (
     RatingUnknownFeatures,
     TeamRatingGenerator,
 )
-from spforge.ratings._compiled_performance_predictor import CompiledPerformancePredictor
+from spforge.ratings._compiled_performance_predictor import (
+    CompiledPerformancePredictor,
+    _diffuse_rating_update_messages,
+    _new_rating_update_graph,
+    _update_rating_relation_matrix,
+)
 from spforge.ratings.player_performance_predictor import (
     LinearRatingDifferencePerformancePredictor,
     PlayerRatingNonOpponentPerformancePredictor,
@@ -1797,6 +1802,323 @@ def test_performance_rating_generator__direct_encoded_path_matches_mapping_path(
         assert compiled._player_def_ratings[player_id].rating_value == pytest.approx(
             mapping._player_def_ratings[player_id].rating_value
         )
+
+
+def test_performance_rating_generator__rating_update_propagates_through_prior_graph():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["A", "B", "A", "C", "B", "D"],
+            "tid": ["A", "B", "A", "C", "B", "D"],
+            "mid": ["M1", "M1", "M2", "M2", "M3", "M3"],
+            "dt": [
+                "2024-01-01",
+                "2024-01-01",
+                "2024-01-02",
+                "2024-01-02",
+                "2024-01-03",
+                "2024-01-03",
+            ],
+            "perf": [0.5, 0.5, 0.0, 1.0, 0.5, 0.5],
+        }
+    )
+    generator_kwargs = dict(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        start_harcoded_start_rating=0.5,
+        rating_change_multiplier_offense=0.5,
+        rating_change_multiplier_defense=0.0,
+        confidence_weight=0.0,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+    )
+
+    baseline = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+    propagated = PlayerPerformanceRatingGenerator(
+        **copy.deepcopy(generator_kwargs),
+        rating_update_propagation_strength=0.5,
+        rating_update_propagation_decay=0.0,
+        rating_update_propagation_iterations=1,
+        rating_update_relation_update_rate=0.5,
+    )
+
+    baseline_out = baseline.fit_transform(df).sort(["mid", "pid"])
+    propagated_out = propagated.fit_transform(df).sort(["mid", "pid"])
+
+    baseline_b_rating = baseline_out.filter((pl.col("mid") == "M3") & (pl.col("pid") == "B"))[
+        "player_off_rating_perf"
+    ][0]
+    propagated_b_rating = propagated_out.filter((pl.col("mid") == "M3") & (pl.col("pid") == "B"))[
+        "player_off_rating_perf"
+    ][0]
+    propagated_d_rating = propagated_out.filter((pl.col("mid") == "M3") & (pl.col("pid") == "D"))[
+        "player_off_rating_perf"
+    ][0]
+
+    assert propagated_b_rating < baseline_b_rating
+    assert propagated_b_rating < 0.5
+    assert propagated_d_rating == pytest.approx(0.5)
+
+
+def test_performance_rating_generator__relation_update_connects_opponents_of_opponents():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["A", "B", "B", "C", "C", "D", "A", "E"],
+            "tid": ["A", "B", "B", "C", "C", "D", "A", "E"],
+            "mid": ["M1", "M1", "M2", "M2", "M3", "M3", "M4", "M4"],
+            "dt": [
+                "2024-01-01",
+                "2024-01-01",
+                "2024-01-02",
+                "2024-01-02",
+                "2024-01-03",
+                "2024-01-03",
+                "2024-01-04",
+                "2024-01-04",
+            ],
+            "perf": [0.5, 0.5, 0.5, 0.5, 0.0, 1.0, 0.5, 0.5],
+        }
+    )
+    generator_kwargs = dict(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        start_harcoded_start_rating=0.5,
+        rating_change_multiplier_offense=0.5,
+        rating_change_multiplier_defense=0.0,
+        confidence_weight=0.0,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+    )
+
+    baseline = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+    propagated = PlayerPerformanceRatingGenerator(
+        **copy.deepcopy(generator_kwargs),
+        rating_update_propagation_strength=0.5,
+        rating_update_propagation_decay=0.0,
+        rating_update_propagation_iterations=1,
+        rating_update_relation_update_rate=0.5,
+    )
+
+    baseline_out = baseline.fit_transform(df).sort(["mid", "pid"])
+    propagated_out = propagated.fit_transform(df).sort(["mid", "pid"])
+
+    baseline_a_rating = baseline_out.filter((pl.col("mid") == "M4") & (pl.col("pid") == "A"))[
+        "player_off_rating_perf"
+    ][0]
+    propagated_a_rating = propagated_out.filter((pl.col("mid") == "M4") & (pl.col("pid") == "A"))[
+        "player_off_rating_perf"
+    ][0]
+
+    assert propagated_a_rating < baseline_a_rating
+
+
+def test_performance_rating_generator__schedule_overlap_propagates_external_shock():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["A", "B", "A", "C", "B", "D"],
+            "tid": ["A", "B", "A", "C", "B", "D"],
+            "mid": ["M1", "M1", "M2", "M2", "M3", "M3"],
+            "dt": [
+                "2024-01-01",
+                "2024-01-01",
+                "2024-01-02",
+                "2024-01-02",
+                "2024-01-03",
+                "2024-01-03",
+            ],
+            "perf": [0.5, 0.5, 0.0, 1.0, 0.5, 0.5],
+        }
+    )
+    generator_kwargs = dict(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        start_harcoded_start_rating=0.5,
+        rating_change_multiplier_offense=0.5,
+        rating_change_multiplier_defense=0.0,
+        confidence_weight=0.0,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+    )
+
+    baseline = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+    propagated = PlayerPerformanceRatingGenerator(
+        **copy.deepcopy(generator_kwargs),
+        rating_update_relation_mode="schedule_overlap",
+        rating_update_propagation_strength=0.5,
+        rating_update_propagation_decay=0.0,
+        rating_update_propagation_iterations=1,
+        rating_update_relation_update_rate=1.0,
+        rating_update_propagation_cross_weight_power=1.0,
+    )
+
+    baseline_out = baseline.fit_transform(df).sort(["mid", "pid"])
+    propagated_out = propagated.fit_transform(df).sort(["mid", "pid"])
+
+    baseline_b_rating = baseline_out.filter((pl.col("mid") == "M3") & (pl.col("pid") == "B"))[
+        "player_off_rating_perf"
+    ][0]
+    propagated_b_rating = propagated_out.filter((pl.col("mid") == "M3") & (pl.col("pid") == "B"))[
+        "player_off_rating_perf"
+    ][0]
+
+    assert propagated_b_rating < baseline_b_rating
+
+
+def test_performance_rating_generator__schedule_overlap_gate_suppresses_local_rematch():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["A", "C", "A", "B", "A", "B", "C", "D"],
+            "tid": ["A", "C", "A", "B", "A", "B", "C", "D"],
+            "mid": ["M1", "M1", "M2", "M2", "M3", "M3", "M4", "M4"],
+            "dt": [
+                "2024-01-01",
+                "2024-01-01",
+                "2024-01-02",
+                "2024-01-02",
+                "2024-01-03",
+                "2024-01-03",
+                "2024-01-04",
+                "2024-01-04",
+            ],
+            "perf": [0.5, 0.5, 0.5, 0.5, 0.0, 1.0, 0.5, 0.5],
+        }
+    )
+    generator_kwargs = dict(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        start_harcoded_start_rating=0.5,
+        rating_change_multiplier_offense=0.5,
+        rating_change_multiplier_defense=0.0,
+        confidence_weight=0.0,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+        rating_update_relation_mode="schedule_overlap",
+        rating_update_propagation_strength=0.5,
+        rating_update_propagation_decay=0.0,
+        rating_update_propagation_iterations=1,
+        rating_update_relation_update_rate=1.0,
+        rating_update_schedule_direct_weight=1.0,
+        rating_update_schedule_common_weight=1.0,
+        rating_update_schedule_score_scale=4.0,
+    )
+
+    ungated = PlayerPerformanceRatingGenerator(
+        **copy.deepcopy(generator_kwargs),
+        rating_update_propagation_cross_weight_power=0.0,
+    )
+    gated = PlayerPerformanceRatingGenerator(
+        **copy.deepcopy(generator_kwargs),
+        rating_update_propagation_cross_weight_power=1.0,
+    )
+
+    ungated_out = ungated.fit_transform(df).sort(["mid", "pid"])
+    gated_out = gated.fit_transform(df).sort(["mid", "pid"])
+
+    ungated_c_rating = ungated_out.filter((pl.col("mid") == "M4") & (pl.col("pid") == "C"))[
+        "player_off_rating_perf"
+    ][0]
+    gated_c_rating = gated_out.filter((pl.col("mid") == "M4") & (pl.col("pid") == "C"))[
+        "player_off_rating_perf"
+    ][0]
+
+    assert gated_c_rating > ungated_c_rating
+
+
+def test_rating_update_relation_matrix__tracks_schedule_provenance():
+    relation_matrix = _new_rating_update_graph(5, 1.0)
+
+    _update_rating_relation_matrix(
+        relation_matrix,
+        np.asarray([0, 1], dtype=np.int64),
+        0.5,
+    )
+    _update_rating_relation_matrix(
+        relation_matrix,
+        np.asarray([1, 2], dtype=np.int64),
+        0.5,
+    )
+
+    assert np.allclose(relation_matrix.sum(axis=1), 1.0)
+    assert relation_matrix[0, 0] > relation_matrix[0, 1]
+    assert relation_matrix[0, 0] > relation_matrix[0, 2]
+    assert relation_matrix[0, 1] > 0.0
+    assert relation_matrix[0, 2] > 0.0
+    assert relation_matrix[0, 4] == pytest.approx(0.0)
+
+    direct_changes = np.zeros(5, dtype=np.float64)
+    direct_changes[2] = -0.4
+    propagated = _diffuse_rating_update_messages(
+        relation_matrix,
+        direct_changes,
+        np.asarray([2, 3], dtype=np.int64),
+        0.5,
+        0.0,
+        1,
+    )
+
+    assert propagated[0] < 0.0
+    assert propagated[1] < 0.0
+    assert propagated[2] == pytest.approx(0.0)
+    assert propagated[4] == pytest.approx(0.0)
 
 
 def test_performance_rating_generator__direct_encoded_path_uses_league_quantile_start():

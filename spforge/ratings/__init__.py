@@ -32,3 +32,7 @@ from .predicted_performance_optimizer import (
     PredictedPerformanceOptimizationResult as PredictedPerformanceOptimizationResult,
     PredictedPerformanceOptimizer as PredictedPerformanceOptimizer,
 )
+from .rating_relation_graph import (
+    chronological_pair_cross_weights as chronological_pair_cross_weights,
+    chronological_pair_relation_scores as chronological_pair_relation_scores,
+)
