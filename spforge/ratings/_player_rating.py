@@ -98,6 +98,7 @@ _RatingCalculationMode = Literal["sample_collection", "encoded_kernel", "array_f
 class EncodedPredictionSampleInput:
     row_indices: np.ndarray
     player_indices: np.ndarray
+    player_start_ratings: np.ndarray
     spans: MatchSideSpans
     performance: np.ndarray
     performance_valid: np.ndarray
@@ -2362,7 +2363,10 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         pl_df, _ = self._to_polars_eager(df)
         df = nw.from_native(pl_df)
         self.column_names = column_names if column_names else self.column_names
-        if self.column_names.league:
+        if self.column_names.league and (
+            self.start_rating_generator.use_league_quantile
+            or self.start_rating_generator.team_weight > 0.0
+        ):
             return None
         self._maybe_enable_participation_weight_scaling(df)
         self._set_participation_weight_max(df)
@@ -2419,6 +2423,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_day_numbers=prepared_input.spans.match_day_numbers,
             match_update_indices=prepared_input.spans.match_update_indices,
             player_indices=prepared_input.player_indices,
+            player_start_ratings=prepared_input.player_start_ratings,
             performance=prepared_input.performance,
             performance_valid=prepared_input.performance_valid,
             participation_weight=prepared_input.participation_weight,
@@ -2488,6 +2493,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_day_numbers=prepared_input.spans.match_day_numbers,
             match_update_indices=prepared_input.spans.match_update_indices,
             player_indices=prepared_input.player_indices,
+            player_start_ratings=prepared_input.player_start_ratings,
             performance=prepared_input.performance,
             performance_valid=prepared_input.performance_valid,
             participation_weight=prepared_input.participation_weight,
@@ -2542,6 +2548,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_day_numbers=prepared_input.spans.match_day_numbers,
             match_update_indices=prepared_input.spans.match_update_indices,
             player_indices=prepared_input.player_indices,
+            player_start_ratings=prepared_input.player_start_ratings,
             performance=prepared_input.performance,
             performance_valid=prepared_input.performance_valid,
             participation_weight=prepared_input.participation_weight,
@@ -2975,6 +2982,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_day_numbers=np.asarray(match_day_numbers, dtype=np.int64),
             match_update_indices=np.asarray(match_update_values, dtype=np.int64),
             player_indices=player_indices,
+            player_start_ratings=state.off_rating,
             performance=performance_values,
             performance_valid=performance_valid_values,
             participation_weight=participation_values,
@@ -3122,6 +3130,9 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             team_codes = work_df[team_code_col].to_numpy().astype(np.int64, copy=False)
             day_values = work_df["__day_number"].to_numpy().astype(np.int64, copy=False)
         player_indices, n_players = densify_nonnegative_indices(player_indices)
+        player_start_ratings = self._encoded_player_start_ratings(
+            work_df, player_indices, n_players
+        )
 
         performance_values = (
             work_df[self.performance_column].to_numpy().astype(np.float64, copy=False)
@@ -3181,6 +3192,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         return EncodedPredictionSampleInput(
             row_indices=row_indices,
             player_indices=player_indices,
+            player_start_ratings=player_start_ratings,
             spans=build_match_side_spans(
                 match_codes=match_codes,
                 team_codes=team_codes,
@@ -3196,6 +3208,30 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             extra_values=extra_values,
             n_players=n_players,
         )
+
+    def _encoded_player_start_ratings(
+        self,
+        df: pl.DataFrame,
+        player_indices: np.ndarray,
+        n_players: int,
+    ) -> np.ndarray:
+        start_ratings = np.full(n_players, math.nan, dtype=np.float64)
+        cn = self.column_names
+        if (
+            not cn.league
+            or cn.league not in df.columns
+            or not self.start_rating_generator.league_ratings
+        ):
+            return start_ratings
+
+        league_ratings = self.start_rating_generator.league_ratings
+        default_start_rating = float(self.start_rating_generator.default_start_rating)
+        league_values = df[cn.league].to_list()
+        for player_index, league in zip(player_indices, league_values, strict=True):
+            if math.isfinite(start_ratings[player_index]):
+                continue
+            start_ratings[player_index] = float(league_ratings.get(league, default_start_rating))
+        return start_ratings
 
     def _historical_transform_encoded_direct_fresh(self, df: pl.DataFrame) -> pl.DataFrame:
         cn = self.column_names
@@ -3320,6 +3356,9 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             team_codes=team_codes,
             day_numbers=day_values,
         )
+        player_start_ratings = self._encoded_player_start_ratings(
+            work_df, player_indices, n_players
+        )
 
         kernel_result = run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
@@ -3329,6 +3368,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_day_numbers=spans.match_day_numbers,
             match_update_indices=spans.match_update_indices,
             player_indices=player_indices,
+            player_start_ratings=player_start_ratings,
             performance=performance_values,
             performance_valid=performance_valid_values,
             participation_weight=participation_values,
@@ -3572,6 +3612,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_day_numbers=np.asarray(match_day_numbers, dtype=np.int64),
             match_update_indices=np.asarray(match_update_values, dtype=np.int64),
             player_indices=np.asarray(player_indices, dtype=np.int64),
+            player_start_ratings=state.off_rating,
             performance=np.asarray(performance_values, dtype=np.float64),
             performance_valid=np.asarray(performance_valid_values, dtype=np.bool_),
             participation_weight=np.asarray(participation_values, dtype=np.float64),

@@ -1891,3 +1891,77 @@ def test_performance_rating_generator__direct_encoded_path_uses_league_quantile_
         assert compiled._player_def_ratings[player_id].rating_value == pytest.approx(
             mapping._player_def_ratings[player_id].rating_value
         )
+
+
+def test_performance_rating_generator__direct_encoded_path_uses_league_start_ratings():
+    class ForcedMappingPathPlayerPerformanceRatingGenerator(
+        _MappingPathPlayerPerformanceRatingGenerator
+    ):
+        def _historical_transform_mode(self, df: pl.DataFrame) -> str:
+            return "match_df"
+
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        update_match_id="mid",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+        defense_participation_weight="dpw",
+        league="league",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["A1", "A2", "B1", "B2"] * 3,
+            "tid": ["TA", "TA", "TB", "TB"] * 3,
+            "mid": ["M1"] * 4 + ["M2"] * 4 + ["M3"] * 4,
+            "dt": ["2024-05-01"] * 4 + ["2024-05-02"] * 4 + ["2024-05-03"] * 4,
+            "league": ["strong", "strong", "weak", "weak"] * 3,
+            "perf": [0.75, 0.70, 0.25, 0.30, 0.72, 0.68, 0.28, 0.32, 0.70, 0.67, 0.31, 0.35],
+            "def_perf": [0.25, 0.30, 0.75, 0.70, 0.28, 0.32, 0.72, 0.68, 0.31, 0.35, 0.70, 0.67],
+            "pw": [1.0] * 12,
+            "ppw": [1.0] * 12,
+            "dpw": [1.0] * 12,
+        }
+    )
+    generator_kwargs = dict(
+        performance_column="perf",
+        defense_performance_column="def_perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={
+                "player_rating": 0.8,
+                "team_rating_diff": 0.15,
+            },
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+            requires_centered_target_mean=False,
+        ),
+        start_league_ratings={"strong": 0.8, "weak": 0.2},
+        start_use_league_quantile=False,
+        rating_change_multiplier_offense=0.3,
+        rating_change_multiplier_defense=0.2,
+        confidence_weight=0.25,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED],
+    )
+    compiled = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+    mapping = ForcedMappingPathPlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+
+    prepared_input = compiled._prepare_prediction_sample_batch_input(df)
+    assert prepared_input is not None
+    assert sorted(np.unique(prepared_input.player_start_ratings).tolist()) == [0.2, 0.8]
+
+    compiled_out = compiled.fit_transform(df).sort(["mid", "tid", "pid"])
+    mapping_out = mapping.fit_transform(df).sort(["mid", "tid", "pid"])
+
+    assert_frame_equal(
+        compiled_out.select(mapping_out.columns),
+        mapping_out,
+        check_exact=False,
+        abs_tol=1e-12,
+        rel_tol=1e-12,
+    )

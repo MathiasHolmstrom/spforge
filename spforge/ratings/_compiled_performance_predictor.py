@@ -295,6 +295,7 @@ def run_weighted_mse_gradient_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -343,6 +344,7 @@ def run_weighted_mse_gradient_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        player_start_ratings,
         performance,
         performance_valid,
         participation_weight,
@@ -389,6 +391,7 @@ def run_weighted_mse_loss_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -437,6 +440,7 @@ def run_weighted_mse_loss_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        player_start_ratings,
         performance,
         performance_valid,
         participation_weight,
@@ -481,6 +485,7 @@ def run_historical_rating_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -538,6 +543,7 @@ def run_historical_rating_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        player_start_ratings,
         performance,
         performance_valid,
         participation_weight,
@@ -763,6 +769,7 @@ def _run_weighted_mse_gradient_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -811,6 +818,7 @@ def _run_weighted_mse_gradient_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        player_start_ratings,
         performance,
         performance_valid,
         participation_weight,
@@ -863,6 +871,7 @@ def _run_weighted_mse_direct_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -946,6 +955,7 @@ def _run_weighted_mse_direct_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            player_start_ratings,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -962,6 +972,7 @@ def _run_weighted_mse_direct_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            player_start_ratings,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -1369,6 +1380,7 @@ def _run_weighted_mse_loss_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1417,6 +1429,7 @@ def _run_weighted_mse_loss_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        player_start_ratings,
         performance,
         performance_valid,
         participation_weight,
@@ -1653,6 +1666,7 @@ def _initialize_side_start_ratings(
     side_starts: np.ndarray,
     side_lengths: np.ndarray,
     player_indices: np.ndarray,
+    player_start_ratings: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_last_day: np.ndarray,
@@ -1670,17 +1684,23 @@ def _initialize_side_start_ratings(
         player_index = player_indices[occurrence_index]
         if off_last_day[player_index] >= 0:
             continue
-        start_rating = _league_start_rating_numba(
-            current_day,
-            off_ratings,
-            off_last_day,
-            default_start_rating,
-            hardcoded_start_rating,
-            start_use_league_quantile,
-            start_league_quantile,
-            start_min_count_for_percentiles,
-            start_max_days_ago_league_entities,
-        )
+        player_start_rating = player_start_ratings[player_index]
+        if math.isfinite(hardcoded_start_rating):
+            start_rating = hardcoded_start_rating
+        elif math.isfinite(player_start_rating):
+            start_rating = player_start_rating
+        else:
+            start_rating = _league_start_rating_numba(
+                current_day,
+                off_ratings,
+                off_last_day,
+                default_start_rating,
+                hardcoded_start_rating,
+                start_use_league_quantile,
+                start_league_quantile,
+                start_min_count_for_percentiles,
+                start_max_days_ago_league_entities,
+            )
         off_ratings[player_index] = start_rating
         def_ratings[player_index] = start_rating
 
@@ -1912,6 +1932,7 @@ def _run_historical_rating_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -2008,6 +2029,7 @@ def _run_historical_rating_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            player_start_ratings,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -2024,6 +2046,7 @@ def _run_historical_rating_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            player_start_ratings,
             off_ratings,
             def_ratings,
             off_last_day,

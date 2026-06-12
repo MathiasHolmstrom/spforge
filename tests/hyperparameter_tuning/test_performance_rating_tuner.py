@@ -105,6 +105,57 @@ def test_performance_rating_tuner__finds_finite_validation_loss(player_perf_gene
     assert "player_rating" in result.best_coefficients
 
 
+def test_performance_rating_tuner__supports_explicit_league_start_ratings():
+    column_names = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+        league="league",
+    )
+    df = _build_synthetic_frame().with_columns(
+        pl.when(pl.col("tid") == "T1")
+        .then(pl.lit("strong"))
+        .otherwise(pl.lit("weak"))
+        .alias("league")
+    )
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=column_names,
+        performance_predictor=PerformancePredictor(
+            coefficients={
+                "player_rating": 0.2,
+                "team_rating": 0.1,
+                "opponent_team_rating": -0.1,
+            },
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+        ),
+        start_league_ratings={"strong": 0.7, "weak": 0.3},
+        start_use_league_quantile=False,
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+    train, validation = _split(df)
+
+    tuner = PerformanceRatingTuner(
+        generator,
+        validation_loss="weighted_mse",
+        n_trials=2,
+        sampler=optuna.samplers.TPESampler(seed=11),
+        show_progress_bar=False,
+        optimizer_kwargs={"max_iterations": 2, "tolerance": 0.0},
+    )
+    result = tuner.optimize(train, validation)
+
+    assert np.isfinite(result.best_validation_loss)
+    assert result.best_rating_generator.start_league_ratings == {"strong": 0.7, "weak": 0.3}
+
+
 def test_performance_rating_tuner__respects_fit_features(player_perf_generator):
     df = _build_synthetic_frame()
     train, validation = _split(df)
