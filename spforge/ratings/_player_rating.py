@@ -2232,6 +2232,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         rating_update_schedule_direct_weight: float = 1.0,
         rating_update_schedule_common_weight: float = 1.0,
         rating_update_schedule_score_scale: float = 1.0,
+        rating_update_relation_decay_days: float = 0.0,
         **kwargs: Any,
     ):
         self._performance_rating_mean_target_explicit = rating_mean_adjustment_target is not None
@@ -2340,6 +2341,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self.rating_update_schedule_direct_weight = float(rating_update_schedule_direct_weight)
         self.rating_update_schedule_common_weight = float(rating_update_schedule_common_weight)
         self.rating_update_schedule_score_scale = float(rating_update_schedule_score_scale)
+        self.rating_update_relation_decay_days = float(rating_update_relation_decay_days)
         self.start_use_league_quantile = bool(start_use_league_quantile)
         self.start_rating_generator.use_league_quantile = self.start_use_league_quantile
         self._set_explicit_default_start_reference()
@@ -2432,6 +2434,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                 self.rating_update_schedule_common_weight
             ),
             "rating_update_schedule_score_scale": float(self.rating_update_schedule_score_scale),
+            "rating_update_relation_decay_days": float(self.rating_update_relation_decay_days),
         }
 
     @to_polars

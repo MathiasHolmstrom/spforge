@@ -2057,6 +2057,74 @@ def test_performance_rating_generator__schedule_overlap_propagates_external_shoc
     assert propagated_b_rating < baseline_b_rating
 
 
+def test_performance_rating_generator__schedule_overlap_decay_reduces_stale_shock():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["A", "B", "A", "C", "B", "D"],
+            "tid": ["A", "B", "A", "C", "B", "D"],
+            "mid": ["M1", "M1", "M2", "M2", "M3", "M3"],
+            "dt": [
+                "2024-01-01",
+                "2024-01-01",
+                "2026-01-01",
+                "2026-01-01",
+                "2026-01-02",
+                "2026-01-02",
+            ],
+            "perf": [0.5, 0.5, 0.0, 1.0, 0.5, 0.5],
+        }
+    )
+    generator_kwargs = dict(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        start_harcoded_start_rating=0.5,
+        rating_change_multiplier_offense=0.5,
+        rating_change_multiplier_defense=0.0,
+        confidence_weight=0.0,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+        rating_update_relation_mode="schedule_overlap",
+        rating_update_propagation_strength=0.5,
+        rating_update_propagation_decay=0.0,
+        rating_update_propagation_iterations=1,
+        rating_update_relation_update_rate=1.0,
+        rating_update_propagation_cross_weight_power=1.0,
+    )
+
+    no_decay = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
+    decayed = PlayerPerformanceRatingGenerator(
+        **copy.deepcopy(generator_kwargs),
+        rating_update_relation_decay_days=30.0,
+    )
+
+    no_decay_out = no_decay.fit_transform(df).sort(["mid", "pid"])
+    decayed_out = decayed.fit_transform(df).sort(["mid", "pid"])
+
+    no_decay_b_rating = no_decay_out.filter((pl.col("mid") == "M3") & (pl.col("pid") == "B"))[
+        "player_off_rating_perf"
+    ][0]
+    decayed_b_rating = decayed_out.filter((pl.col("mid") == "M3") & (pl.col("pid") == "B"))[
+        "player_off_rating_perf"
+    ][0]
+
+    assert decayed_b_rating > no_decay_b_rating
+
+
 def test_performance_rating_generator__schedule_overlap_gate_suppresses_local_rematch():
     cn = ColumnNames(
         player_id="pid",

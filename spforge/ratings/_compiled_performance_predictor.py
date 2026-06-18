@@ -340,6 +340,7 @@ def run_weighted_mse_gradient_kernel(
     rating_update_schedule_direct_weight: float = 1.0,
     rating_update_schedule_common_weight: float = 1.0,
     rating_update_schedule_score_scale: float = 1.0,
+    rating_update_relation_decay_days: float = 0.0,
 ) -> tuple[float, np.ndarray, float]:
     return _run_weighted_mse_gradient_kernel(
         compiled_predictor.feature_ids,
@@ -398,6 +399,7 @@ def run_weighted_mse_gradient_kernel(
         rating_update_schedule_direct_weight,
         rating_update_schedule_common_weight,
         rating_update_schedule_score_scale,
+        rating_update_relation_decay_days,
     )
 
 
@@ -454,6 +456,7 @@ def run_weighted_mse_loss_kernel(
     rating_update_schedule_direct_weight: float = 1.0,
     rating_update_schedule_common_weight: float = 1.0,
     rating_update_schedule_score_scale: float = 1.0,
+    rating_update_relation_decay_days: float = 0.0,
 ) -> float:
     return _run_weighted_mse_loss_kernel(
         compiled_predictor.feature_ids,
@@ -512,6 +515,7 @@ def run_weighted_mse_loss_kernel(
         rating_update_schedule_direct_weight,
         rating_update_schedule_common_weight,
         rating_update_schedule_score_scale,
+        rating_update_relation_decay_days,
     )
 
 
@@ -566,6 +570,7 @@ def run_historical_rating_kernel(
     rating_update_schedule_direct_weight: float = 1.0,
     rating_update_schedule_common_weight: float = 1.0,
     rating_update_schedule_score_scale: float = 1.0,
+    rating_update_relation_decay_days: float = 0.0,
 ) -> HistoricalRatingKernelResult:
     (
         out_player_indices,
@@ -633,6 +638,7 @@ def run_historical_rating_kernel(
         float(rating_update_schedule_direct_weight),
         float(rating_update_schedule_common_weight),
         float(rating_update_schedule_score_scale),
+        float(rating_update_relation_decay_days),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -761,6 +767,7 @@ def apply_player_rating_updates(
         1.0,
         1.0,
         1.0,
+        0.0,
     )
 
 
@@ -879,6 +886,7 @@ def _run_weighted_mse_gradient_kernel(
     rating_update_schedule_direct_weight: float,
     rating_update_schedule_common_weight: float,
     rating_update_schedule_score_scale: float,
+    rating_update_relation_decay_days: float,
 ) -> tuple[float, np.ndarray, float]:
     return _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -937,6 +945,7 @@ def _run_weighted_mse_gradient_kernel(
         rating_update_schedule_direct_weight,
         rating_update_schedule_common_weight,
         rating_update_schedule_score_scale,
+        rating_update_relation_decay_days,
         True,
     )
 
@@ -999,6 +1008,7 @@ def _run_weighted_mse_direct_kernel(
     rating_update_schedule_direct_weight: float,
     rating_update_schedule_common_weight: float,
     rating_update_schedule_score_scale: float,
+    rating_update_relation_decay_days: float,
     compute_gradient: bool,
 ) -> tuple[float, np.ndarray, float]:
     n_occurrences = player_indices.shape[0]
@@ -1051,6 +1061,7 @@ def _run_weighted_mse_direct_kernel(
                 rating_update_schedule_direct_weight,
                 rating_update_schedule_common_weight,
                 rating_update_schedule_score_scale,
+                rating_update_relation_decay_days,
             )
             pending_position = 0
             last_update_index = update_index
@@ -1317,6 +1328,7 @@ def _run_weighted_mse_direct_kernel(
             rating_update_schedule_direct_weight,
             rating_update_schedule_common_weight,
             rating_update_schedule_score_scale,
+            rating_update_relation_decay_days,
         )
 
     if weight_sum <= 0.0:
@@ -1561,6 +1573,7 @@ def _run_weighted_mse_loss_kernel(
     rating_update_schedule_direct_weight: float,
     rating_update_schedule_common_weight: float,
     rating_update_schedule_score_scale: float,
+    rating_update_relation_decay_days: float,
 ) -> float:
     loss, _, _ = _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -1619,6 +1632,7 @@ def _run_weighted_mse_loss_kernel(
         rating_update_schedule_direct_weight,
         rating_update_schedule_common_weight,
         rating_update_schedule_score_scale,
+        rating_update_relation_decay_days,
         False,
     )
     return loss
@@ -2148,6 +2162,7 @@ def _run_historical_rating_kernel(
     rating_update_schedule_direct_weight: float,
     rating_update_schedule_common_weight: float,
     rating_update_schedule_score_scale: float,
+    rating_update_relation_decay_days: float,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -2213,6 +2228,7 @@ def _run_historical_rating_kernel(
                 rating_update_schedule_direct_weight,
                 rating_update_schedule_common_weight,
                 rating_update_schedule_score_scale,
+                rating_update_relation_decay_days,
             )
             pending_position = 0
             last_update_index = update_index
@@ -2477,6 +2493,7 @@ def _run_historical_rating_kernel(
             rating_update_schedule_direct_weight,
             rating_update_schedule_common_weight,
             rating_update_schedule_score_scale,
+            rating_update_relation_decay_days,
         )
 
     return (
@@ -2936,6 +2953,33 @@ def _is_excluded_index(
 
 
 @njit(cache=True)
+def _decay_schedule_overlap_relation_matrix(
+    rating_update_graph: np.ndarray,
+    player_indices: np.ndarray,
+    day_numbers: np.ndarray,
+    off_last_day: np.ndarray,
+    decay_days: float,
+) -> None:
+    if rating_update_graph.shape[0] == 0 or decay_days <= 0.0 or player_indices.shape[0] == 0:
+        return
+    for position in range(player_indices.shape[0]):
+        player_index = player_indices[position]
+        if _is_prior_source_index(player_indices, position, player_index):
+            continue
+        last_day = off_last_day[player_index]
+        if last_day < 0:
+            continue
+        days_since = day_numbers[position] - last_day
+        if days_since <= 0:
+            continue
+        decay = math.exp(-float(days_since) / decay_days)
+        for source_index in range(rating_update_graph.shape[0]):
+            rating_update_graph[player_index, source_index] *= decay
+            if source_index != player_index:
+                rating_update_graph[source_index, player_index] *= decay
+
+
+@njit(cache=True)
 def _apply_player_rating_updates(
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
@@ -2963,7 +3007,17 @@ def _apply_player_rating_updates(
     rating_update_schedule_direct_weight: float,
     rating_update_schedule_common_weight: float,
     rating_update_schedule_score_scale: float,
+    rating_update_relation_decay_days: float,
 ) -> None:
+    if rating_update_relation_mode_id == _RATING_UPDATE_RELATION_MODE_SCHEDULE_OVERLAP:
+        _decay_schedule_overlap_relation_matrix(
+            rating_update_graph,
+            player_indices,
+            day_numbers,
+            off_last_day,
+            rating_update_relation_decay_days,
+        )
+
     if rating_update_graph.shape[0] > 0 and rating_update_propagation_strength > 0.0:
         propagation_weight = _propagation_cross_match_weight(
             rating_update_graph,
