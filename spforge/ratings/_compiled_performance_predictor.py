@@ -1150,8 +1150,28 @@ def _run_weighted_mse_direct_kernel(
         )
 
         if use_off_def_split:
-            side1_def_perf = math.nan if math.isnan(side2_off_perf) else 1.0 - side2_off_perf
-            side2_def_perf = math.nan if math.isnan(side1_off_perf) else 1.0 - side1_off_perf
+            side1_complete_def = _side_has_complete_valid_values(
+                side1,
+                side_starts,
+                side_lengths,
+                defense_performance_valid,
+            )
+            side2_complete_def = _side_has_complete_valid_values(
+                side2,
+                side_starts,
+                side_lengths,
+                defense_performance_valid,
+            )
+            side1_def_perf = (
+                side1_def_mean
+                if side1_complete_def and not math.isnan(side1_def_mean)
+                else 1.0 - side2_off_perf
+            )
+            side2_def_perf = (
+                side2_def_mean
+                if side2_complete_def and not math.isnan(side2_def_mean)
+                else 1.0 - side1_off_perf
+            )
         else:
             side1_def_perf = side1_off_perf
             side2_def_perf = side2_off_perf
@@ -1459,7 +1479,6 @@ def _accumulate_side_weighted_mse(
                     def_perf = team_defense_performance + (
                         defense_performance[occurrence_index] - team_mean_defense_performance
                     )
-                    def_perf = max(0.0, min(1.0, def_perf))
             else:
                 pred_def = pred_off
                 def_perf = performance[occurrence_index]
@@ -1902,6 +1921,24 @@ def _side_weighted_performance(
 
 
 @njit(cache=True)
+def _side_has_complete_valid_values(
+    side_index: int,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    valid: np.ndarray,
+) -> bool:
+    start = side_starts[side_index]
+    length = side_lengths[side_index]
+    if length <= 0:
+        return False
+    for item in range(length):
+        occurrence_index = start + item
+        if not valid[occurrence_index]:
+            return False
+    return True
+
+
+@njit(cache=True)
 def _queue_side_updates(
     side_index: int,
     output_position: int,
@@ -2019,7 +2056,6 @@ def _queue_side_updates(
                     def_perf = team_defense_performance + (
                         defense_performance[occurrence_index] - team_mean_defense_performance
                     )
-                    def_perf = max(0.0, min(1.0, def_perf))
             else:
                 pred_def = pred_off
                 def_perf = performance[occurrence_index]
@@ -2276,8 +2312,28 @@ def _run_historical_rating_kernel(
         )
 
         if use_off_def_split:
-            side1_def_perf = math.nan if math.isnan(side2_off_perf) else 1.0 - side2_off_perf
-            side2_def_perf = math.nan if math.isnan(side1_off_perf) else 1.0 - side1_off_perf
+            side1_complete_def = _side_has_complete_valid_values(
+                side1,
+                side_starts,
+                side_lengths,
+                defense_performance_valid,
+            )
+            side2_complete_def = _side_has_complete_valid_values(
+                side2,
+                side_starts,
+                side_lengths,
+                defense_performance_valid,
+            )
+            side1_def_perf = (
+                side1_def_mean
+                if side1_complete_def and not math.isnan(side1_def_mean)
+                else 1.0 - side2_off_perf
+            )
+            side2_def_perf = (
+                side2_def_mean
+                if side2_complete_def and not math.isnan(side2_def_mean)
+                else 1.0 - side1_off_perf
+            )
         else:
             side1_def_perf = side1_off_perf
             side2_def_perf = side2_off_perf
@@ -2536,7 +2592,124 @@ def _diffuse_rating_update_messages_from_sources(
             propagated[player_index] += iteration_weight * next_message[player_index]
             current[player_index] = next_message[player_index]
         iteration_weight *= decay
+        if iteration_weight == 0.0:
+            break
     return propagated
+
+
+@njit(cache=True)
+def _source_change_sum(
+    player_indices: np.ndarray,
+    changes: np.ndarray,
+    source_index: int,
+) -> float:
+    value = 0.0
+    for position in range(player_indices.shape[0]):
+        if player_indices[position] == source_index:
+            value += changes[position]
+    return value
+
+
+@njit(cache=True)
+def _apply_sparse_diffused_rating_update_messages(
+    rating_update_graph: np.ndarray,
+    off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
+    player_indices: np.ndarray,
+    off_changes: np.ndarray,
+    def_changes: np.ndarray,
+    strength: float,
+    decay: float,
+    iterations: int,
+    rating_update_relation_mode_id: int,
+) -> None:
+    n_players = off_ratings.shape[0]
+    if rating_update_graph.shape[0] == 0 or strength <= 0.0 or iterations <= 0:
+        return
+
+    current_off = np.empty(0, dtype=np.float64)
+    current_def = np.empty(0, dtype=np.float64)
+    next_off = np.empty(0, dtype=np.float64)
+    next_def = np.empty(0, dtype=np.float64)
+    if iterations > 1:
+        current_off = np.zeros(n_players, dtype=np.float64)
+        current_def = np.zeros(n_players, dtype=np.float64)
+        next_off = np.zeros(n_players, dtype=np.float64)
+        next_def = np.zeros(n_players, dtype=np.float64)
+
+    iteration_weight = strength
+    for target_index in range(n_players):
+        msg_off = 0.0
+        msg_def = 0.0
+        if not _is_excluded_index(target_index, player_indices):
+            for source_position in range(player_indices.shape[0]):
+                source_index = player_indices[source_position]
+                if _is_prior_source_index(player_indices, source_position, source_index):
+                    continue
+                relation_weight = _rating_update_relation_weight(
+                    rating_update_graph,
+                    target_index,
+                    source_index,
+                    rating_update_relation_mode_id,
+                )
+                if relation_weight <= 0.0:
+                    continue
+                source_off_change = _source_change_sum(
+                    player_indices,
+                    off_changes,
+                    source_index,
+                )
+                source_def_change = _source_change_sum(
+                    player_indices,
+                    def_changes,
+                    source_index,
+                )
+                if source_off_change != 0.0:
+                    msg_off += relation_weight * source_off_change
+                if source_def_change != 0.0:
+                    msg_def += relation_weight * source_def_change
+        off_ratings[target_index] += iteration_weight * msg_off
+        def_ratings[target_index] += iteration_weight * msg_def
+        if iterations > 1:
+            current_off[target_index] = msg_off
+            current_def[target_index] = msg_def
+
+    iteration_weight *= decay
+    for _ in range(1, iterations):
+        if iteration_weight == 0.0:
+            break
+        for target_index in range(n_players):
+            msg_off = 0.0
+            msg_def = 0.0
+            if not _is_excluded_index(target_index, player_indices):
+                for source_index in range(n_players):
+                    source_off_change = current_off[source_index]
+                    source_def_change = current_def[source_index]
+                    if source_off_change == 0.0 and source_def_change == 0.0:
+                        continue
+                    relation_weight = _rating_update_relation_weight(
+                        rating_update_graph,
+                        target_index,
+                        source_index,
+                        rating_update_relation_mode_id,
+                    )
+                    if relation_weight <= 0.0:
+                        continue
+                    if source_off_change != 0.0:
+                        msg_off += relation_weight * source_off_change
+                    if source_def_change != 0.0:
+                        msg_def += relation_weight * source_def_change
+            off_ratings[target_index] += iteration_weight * msg_off
+            def_ratings[target_index] += iteration_weight * msg_def
+            next_off[target_index] = msg_off
+            next_def[target_index] = msg_def
+
+        for player_index in range(n_players):
+            current_off[player_index] = next_off[player_index]
+            current_def[player_index] = next_def[player_index]
+            next_off[player_index] = 0.0
+            next_def[player_index] = 0.0
+        iteration_weight *= decay
 
 
 @njit(cache=True)
@@ -2801,35 +2974,18 @@ def _apply_player_rating_updates(
             rating_update_schedule_common_weight,
             rating_update_schedule_score_scale,
         )
-        direct_off_changes = np.zeros(off_ratings.shape[0], dtype=np.float64)
-        direct_def_changes = np.zeros(def_ratings.shape[0], dtype=np.float64)
-        for update_index in range(player_indices.shape[0]):
-            state_index = player_indices[update_index]
-            direct_off_changes[state_index] += off_changes[update_index]
-            direct_def_changes[state_index] += def_changes[update_index]
-        propagated_off_changes = _diffuse_rating_update_messages_from_sources(
+        _apply_sparse_diffused_rating_update_messages(
             rating_update_graph,
-            direct_off_changes,
+            off_ratings,
+            def_ratings,
             player_indices,
-            player_indices,
+            off_changes,
+            def_changes,
             rating_update_propagation_strength * propagation_weight,
             rating_update_propagation_decay,
             rating_update_propagation_iterations,
             rating_update_relation_mode_id,
         )
-        propagated_def_changes = _diffuse_rating_update_messages_from_sources(
-            rating_update_graph,
-            direct_def_changes,
-            player_indices,
-            player_indices,
-            rating_update_propagation_strength * propagation_weight,
-            rating_update_propagation_decay,
-            rating_update_propagation_iterations,
-            rating_update_relation_mode_id,
-        )
-        for state_index in range(off_ratings.shape[0]):
-            off_ratings[state_index] += propagated_off_changes[state_index]
-            def_ratings[state_index] += propagated_def_changes[state_index]
 
     for update_index in range(player_indices.shape[0]):
         state_index = player_indices[update_index]
@@ -2978,7 +3134,6 @@ def _predict_match_player_changes(
                     def_perf = team_defense_performance + (
                         defense_performance[index] - team_mean_defense_performance
                     )
-                    def_perf = max(0.0, min(1.0, def_perf))
             else:
                 pred_def = pred_off
                 def_perf = performance[index]

@@ -846,6 +846,19 @@ class PlayerRatingGenerator(RatingGenerator):
                 wsum += w
         return psum / wsum if wsum > 0 else None
 
+    def _team_has_complete_individual_defense(
+        self,
+        collection: PreMatchPlayersCollection,
+    ) -> bool:
+        players = collection.pre_match_player_ratings
+        if not players:
+            return False
+        for player in players:
+            val = player.match_performance.defense_performance_value
+            if val is None or not math.isfinite(val):
+                return False
+        return True
+
     def _calculate_ratings(self, match_df: pl.DataFrame) -> pl.DataFrame:
         cn = self.column_names
 
@@ -893,21 +906,35 @@ class PlayerRatingGenerator(RatingGenerator):
             team1_off_perf = self._team_off_perf_from_collection(c1)
             team2_off_perf = self._team_off_perf_from_collection(c2)
 
+            team1_mean_def = self._team_individual_def_mean(c1) if self.use_off_def_split else None
+            team2_mean_def = self._team_individual_def_mean(c2) if self.use_off_def_split else None
+            team1_complete_def = (
+                self._team_has_complete_individual_defense(c1) if self.use_off_def_split else False
+            )
+            team2_complete_def = (
+                self._team_has_complete_individual_defense(c2) if self.use_off_def_split else False
+            )
+
             team1_def_perf: float | None = None
             team2_def_perf: float | None = None
 
             if self.use_off_def_split:
-                team1_def_perf = 1.0 - team2_off_perf if team2_off_perf is not None else None
-                team2_def_perf = 1.0 - team1_off_perf if team1_off_perf is not None else None
+                team1_def_perf = (
+                    team1_mean_def
+                    if team1_complete_def and team1_mean_def is not None
+                    else (1.0 - team2_off_perf if team2_off_perf is not None else None)
+                )
+                team2_def_perf = (
+                    team2_mean_def
+                    if team2_complete_def and team2_mean_def is not None
+                    else (1.0 - team1_off_perf if team1_off_perf is not None else None)
+                )
             else:
                 team1_def_perf = team1_off_perf
                 team2_def_perf = team2_off_perf
 
             team1_off_rating, team1_def_rating = self._team_off_def_rating_from_collection(c1)
             team2_off_rating, team2_def_rating = self._team_off_def_rating_from_collection(c2)
-
-            team1_mean_def = self._team_individual_def_mean(c1) if self.use_off_def_split else None
-            team2_mean_def = self._team_individual_def_mean(c2) if self.use_off_def_split else None
 
             team1_off_team = _PreMatchTeamView(
                 id=team1,
@@ -989,7 +1016,7 @@ class PlayerRatingGenerator(RatingGenerator):
                             and team1_mean_def is not None
                         ):
                             deviation = individual_def - team1_mean_def
-                            def_perf = max(0.0, min(1.0, float(team1_def_perf) + deviation))
+                            def_perf = float(team1_def_perf) + deviation
                         else:
                             def_perf = float(team1_def_perf)
 
@@ -1075,7 +1102,7 @@ class PlayerRatingGenerator(RatingGenerator):
                             and team2_mean_def is not None
                         ):
                             deviation = individual_def - team2_mean_def
-                            def_perf = max(0.0, min(1.0, float(team2_def_perf) + deviation))
+                            def_perf = float(team2_def_perf) + deviation
                         else:
                             def_perf = float(team2_def_perf)
 
@@ -2764,19 +2791,28 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
 
             team1_off_perf = t1["team_off_perf"]
             team2_off_perf = t2["team_off_perf"]
+            team1_mean_def = t1["team_mean_def"] if self.use_off_def_split else None
+            team2_mean_def = t2["team_mean_def"] if self.use_off_def_split else None
+            team1_complete_def = bool(t1["team_def_all_valid"]) if self.use_off_def_split else False
+            team2_complete_def = bool(t2["team_def_all_valid"]) if self.use_off_def_split else False
 
             if self.use_off_def_split:
-                team1_def_perf = 1.0 - team2_off_perf if team2_off_perf is not None else None
-                team2_def_perf = 1.0 - team1_off_perf if team1_off_perf is not None else None
+                team1_def_perf = (
+                    team1_mean_def
+                    if team1_complete_def and team1_mean_def is not None
+                    else (1.0 - team2_off_perf if team2_off_perf is not None else None)
+                )
+                team2_def_perf = (
+                    team2_mean_def
+                    if team2_complete_def and team2_mean_def is not None
+                    else (1.0 - team1_off_perf if team1_off_perf is not None else None)
+                )
             else:
                 team1_def_perf = team1_off_perf
                 team2_def_perf = team2_off_perf
 
             team1_off_rating, team1_def_rating = self._array_team_rating(t1["indices"], t1["ppw"])
             team2_off_rating, team2_def_rating = self._array_team_rating(t2["indices"], t2["ppw"])
-
-            team1_mean_def = t1["team_mean_def"] if self.use_off_def_split else None
-            team2_mean_def = t2["team_mean_def"] if self.use_off_def_split else None
 
             t1_result = self._array_predict_team_updates(
                 team=t1,
@@ -3938,6 +3974,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             "opponent_playing_time": opponent_playing_time,
             "team_off_perf": team_perf_sum / team_weight_sum if team_weight_sum else None,
             "team_mean_def": team_def_sum / team_def_weight_sum if team_def_weight_sum else None,
+            "team_def_all_valid": bool(def_perf_valid.all()) if n_players else False,
         }
 
     def _array_start_rating(

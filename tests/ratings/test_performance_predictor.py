@@ -1702,6 +1702,55 @@ def test_performance_rating_generator__compiled_match_kernel_matches_mapping_pat
         )
 
 
+def test_performance_rating_generator__off_def_split_uses_continuous_defense_target():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["A", "B", "A", "B"],
+            "tid": ["A", "B", "A", "B"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-01-01", "2024-01-01", "2024-01-02", "2024-01-02"],
+            "goals_for": [0.0, 3.0, 1.0, 1.0],
+            "goals_against": [3.0, 0.0, 1.0, 1.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="goals_for",
+        defense_performance_column="goals_against",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            target_model="linear",
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=True,
+        start_harcoded_start_rating=1.0,
+        rating_change_multiplier_offense=0.0,
+        rating_change_multiplier_defense=0.5,
+        confidence_weight=0.0,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.PLAYER_DEF_RATING],
+    )
+
+    out = gen.fit_transform(df).sort(["mid", "tid"])
+
+    a_pre_m2_def = out.filter((pl.col("mid") == "M2") & (pl.col("tid") == "A"))[
+        "player_def_rating_goals_for"
+    ][0]
+    b_pre_m2_def = out.filter((pl.col("mid") == "M2") & (pl.col("tid") == "B"))[
+        "player_def_rating_goals_for"
+    ][0]
+    assert a_pre_m2_def > 1.0
+    assert b_pre_m2_def < 1.0
+    assert a_pre_m2_def > b_pre_m2_def
+
+
 @pytest.mark.parametrize("row_order", ["sorted", "unsorted"])
 def test_performance_rating_generator__direct_encoded_path_matches_mapping_path(row_order):
     cn = ColumnNames(
@@ -2119,6 +2168,41 @@ def test_rating_update_relation_matrix__tracks_schedule_provenance():
     assert propagated[1] < 0.0
     assert propagated[2] == pytest.approx(0.0)
     assert propagated[4] == pytest.approx(0.0)
+
+
+def test_rating_update_diffusion__zero_decay_ignores_extra_iterations():
+    relation_matrix = _new_rating_update_graph(5, 1.0)
+    _update_rating_relation_matrix(
+        relation_matrix,
+        np.asarray([0, 1], dtype=np.int64),
+        0.5,
+    )
+    _update_rating_relation_matrix(
+        relation_matrix,
+        np.asarray([1, 2], dtype=np.int64),
+        0.5,
+    )
+
+    direct_changes = np.zeros(5, dtype=np.float64)
+    direct_changes[2] = -0.4
+    one_iteration = _diffuse_rating_update_messages(
+        relation_matrix,
+        direct_changes,
+        np.asarray([2, 3], dtype=np.int64),
+        0.5,
+        0.0,
+        1,
+    )
+    extra_iterations = _diffuse_rating_update_messages(
+        relation_matrix,
+        direct_changes,
+        np.asarray([2, 3], dtype=np.int64),
+        0.5,
+        0.0,
+        3,
+    )
+
+    assert np.allclose(extra_iterations, one_iteration)
 
 
 def test_performance_rating_generator__direct_encoded_path_uses_league_quantile_start():
