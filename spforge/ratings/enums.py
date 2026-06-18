@@ -7,6 +7,8 @@ class RatingKnownFeatures(StrEnum):
     PLAYER_RATING = "player_rating"
     PLAYER_OFF_RATING = "player_off_rating"
     PLAYER_DEF_RATING = "player_def_rating"
+    TEAM_OFF_RATING = "team_off_rating"
+    TEAM_DEF_RATING = "team_def_rating"
     PLAYER_RATING_DIFFERENCE_FROM_TEAM_PROJECTED = "player_rating_difference_from_team_projected"
     TEAM_OFF_RATING_PROJECTED = "team_off_rating_projected"
     TEAM_DEF_RATING_PROJECTED = "team_def_rating_projected"
@@ -35,6 +37,9 @@ class RatingUnknownFeatures(StrEnum):
     PLAYER_PREDICTED_PERFORMANCE = "player_predicted_performance"
     PLAYER_PREDICTED_OFF_PERFORMANCE = "player_predicted_off_performance"
     PLAYER_PREDICTED_DEF_PERFORMANCE = "player_predicted_def_performance"
+    TEAM_PREDICTED_PERFORMANCE = "team_predicted_performance"
+    TEAM_PREDICTED_OFF_PERFORMANCE = "team_predicted_off_performance"
+    TEAM_PREDICTED_DEF_PERFORMANCE = "team_predicted_def_performance"
 
 
 class PredictedRatingMethod(Enum):

@@ -14,6 +14,7 @@ from spforge.ratings import (
     PredictedPerformanceOptimizer,
     RatingKnownFeatures,
     RatingUnknownFeatures,
+    TeamPerformanceRatingGenerator,
     TeamRatingGenerator,
 )
 from spforge.ratings._compiled_performance_predictor import (
@@ -58,6 +59,96 @@ def test_performance_predictor__uses_sigmoid_by_default():
     prediction = predictor.predict({"rating_difference": 0.0})
 
     assert prediction == pytest.approx(0.5)
+
+
+def test_team_performance_rating_generator__matches_player_generator_with_team_entity():
+    df = pl.DataFrame(
+        {
+            "match_id": ["m1", "m1", "m2", "m2", "m3", "m3"],
+            "date": [
+                "2024-01-01",
+                "2024-01-01",
+                "2024-01-08",
+                "2024-01-08",
+                "2024-01-15",
+                "2024-01-15",
+            ],
+            "team_id": ["A", "B", "A", "C", "B", "C"],
+            "perf": [0.70, 0.35, 0.52, 0.48, 0.44, 0.57],
+            "def_perf": [0.65, 0.30, 0.48, 0.52, 0.43, 0.56],
+        }
+    )
+    player_df = df.with_columns(pl.col("team_id").alias("player_id"))
+    team_cn = ColumnNames(match_id="match_id", team_id="team_id", start_date="date")
+    player_cn = ColumnNames(
+        match_id="match_id",
+        team_id="team_id",
+        player_id="player_id",
+        start_date="date",
+    )
+    common_kwargs = {
+        "performance_column": "perf",
+        "defense_performance_column": "def_perf",
+        "performance_predictor": "difference",
+        "performance_coefficients": {"team_rating": 1.0},
+        "intercept": 0.0,
+        "target_model": "linear",
+        "reference_rating": np.nan,
+        "requires_centered_target_mean": False,
+        "fit_intercept": False,
+        "use_off_def_split": True,
+        "rating_change_multiplier_offense": 0.05,
+        "rating_change_multiplier_defense": 0.05,
+        "confidence_weight": 0.0,
+        "start_harcoded_start_rating": 0.5,
+        "rating_mean_adjustment_enabled": False,
+    }
+    team_generator = TeamPerformanceRatingGenerator(
+        **common_kwargs,
+        column_names=team_cn,
+        features_out=[
+            RatingKnownFeatures.TEAM_OFF_RATING,
+            RatingKnownFeatures.TEAM_DEF_RATING,
+            RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED,
+        ],
+        non_predictor_features_out=[
+            RatingUnknownFeatures.TEAM_PREDICTED_OFF_PERFORMANCE,
+            RatingUnknownFeatures.TEAM_PREDICTED_DEF_PERFORMANCE,
+        ],
+    )
+    player_generator = PlayerPerformanceRatingGenerator(
+        **common_kwargs,
+        column_names=player_cn,
+        features_out=[
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingKnownFeatures.PLAYER_DEF_RATING,
+            RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED,
+        ],
+        non_predictor_features_out=[
+            RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE,
+            RatingUnknownFeatures.PLAYER_PREDICTED_DEF_PERFORMANCE,
+        ],
+    )
+
+    team_out = team_generator.fit_transform(df)
+    player_out = player_generator.fit_transform(player_df)
+
+    expected = player_out.select(
+        "match_id",
+        "team_id",
+        pl.col("player_off_rating_perf").alias("team_off_rating_perf"),
+        pl.col("player_def_rating_perf").alias("team_def_rating_perf"),
+        "team_rating_difference_projected_perf",
+        pl.col("player_predicted_off_performance_perf").alias(
+            "team_predicted_off_performance_perf"
+        ),
+        pl.col("player_predicted_def_performance_perf").alias(
+            "team_predicted_def_performance_perf"
+        ),
+    )
+    actual = team_out.select(expected.columns)
+    assert_frame_equal(actual, expected)
+    assert set(team_generator.team_ratings) == {"A", "B", "C"}
 
 
 def test_performance_predictor__can_return_unbounded_linear_prediction():

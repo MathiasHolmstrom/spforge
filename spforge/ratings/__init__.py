@@ -2,7 +2,10 @@ from ._player_rating import (
     PlayerPerformanceRatingGenerator as PlayerPerformanceRatingGenerator,
     PlayerRatingGenerator as PlayerRatingGenerator,
 )
-from ._team_rating import TeamRatingGenerator as TeamRatingGenerator
+from ._team_rating import (
+    TeamPerformanceRatingGenerator as TeamPerformanceRatingGenerator,
+    TeamRatingGenerator as TeamRatingGenerator,
+)
 from .calibration import (
     calibrate_reference_rating as calibrate_reference_rating,
     sigmoid as sigmoid,

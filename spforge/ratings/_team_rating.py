@@ -14,6 +14,7 @@ from spforge.data_structures import ColumnNames, GameColumnNames, TeamRatingsRes
 from spforge.feature_generator._utils import _to_polars_eager, to_polars
 from spforge.performance_transformers._performance_manager import ColumnWeight, PerformanceManager
 from spforge.ratings._base import RatingGenerator, RatingState
+from spforge.ratings._player_rating import PlayerPerformanceRatingGenerator
 from spforge.ratings.enums import RatingKnownFeatures, RatingUnknownFeatures
 from spforge.ratings.team_performance_predictor import (
     TeamPerformancePredictor,
@@ -25,6 +26,185 @@ from spforge.ratings.team_start_rating_generator import TeamStartRatingGenerator
 
 TEAM_PRED_OFF_COL = "__TEAM_PREDICTED_OFF_PERFORMANCE"
 TEAM_PRED_DEF_COL = "__TEAM_PREDICTED_DEF_PERFORMANCE"
+TEAM_PERFORMANCE_ENTITY_ID_COL = "__team_performance_entity_id"
+
+
+def _team_column_names_to_entity_column_names(
+    column_names: ColumnNames | None,
+) -> ColumnNames | None:
+    if column_names is None:
+        return None
+    return ColumnNames(
+        team_id=column_names.team_id,
+        match_id=column_names.match_id,
+        start_date=column_names.start_date,
+        player_id=TEAM_PERFORMANCE_ENTITY_ID_COL,
+        league=column_names.league,
+        position=column_names.position,
+        participation_weight=column_names.participation_weight,
+        projected_participation_weight=column_names.projected_participation_weight,
+        defense_participation_weight=column_names.defense_participation_weight,
+        projected_defense_participation_weight=(
+            column_names.projected_defense_participation_weight
+        ),
+        update_match_id=column_names.update_match_id,
+        parent_team_id=column_names.parent_team_id,
+        team_players_playing_time=column_names.team_players_playing_time,
+        opponent_players_playing_time=column_names.opponent_players_playing_time,
+        other_values=column_names.other_values,
+    )
+
+
+class TeamPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
+    _KNOWN_FEATURE_ALIASES = {
+        str(RatingKnownFeatures.TEAM_OFF_RATING): RatingKnownFeatures.PLAYER_OFF_RATING,
+        str(RatingKnownFeatures.TEAM_DEF_RATING): RatingKnownFeatures.PLAYER_DEF_RATING,
+    }
+    _UNKNOWN_FEATURE_ALIASES = {
+        str(RatingUnknownFeatures.TEAM_PREDICTED_PERFORMANCE): (
+            RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE
+        ),
+        str(RatingUnknownFeatures.TEAM_PREDICTED_OFF_PERFORMANCE): (
+            RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE
+        ),
+        str(RatingUnknownFeatures.TEAM_PREDICTED_DEF_PERFORMANCE): (
+            RatingUnknownFeatures.PLAYER_PREDICTED_DEF_PERFORMANCE
+        ),
+    }
+    _OUTPUT_ALIASES = {
+        str(RatingKnownFeatures.PLAYER_OFF_RATING): str(RatingKnownFeatures.TEAM_OFF_RATING),
+        str(RatingKnownFeatures.PLAYER_DEF_RATING): str(RatingKnownFeatures.TEAM_DEF_RATING),
+        str(RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE): str(
+            RatingUnknownFeatures.TEAM_PREDICTED_PERFORMANCE
+        ),
+        str(RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE): str(
+            RatingUnknownFeatures.TEAM_PREDICTED_OFF_PERFORMANCE
+        ),
+        str(RatingUnknownFeatures.PLAYER_PREDICTED_DEF_PERFORMANCE): str(
+            RatingUnknownFeatures.TEAM_PREDICTED_DEF_PERFORMANCE
+        ),
+    }
+
+    def __init__(
+        self,
+        performance_column: str,
+        column_names: ColumnNames | GameColumnNames | None = None,
+        features_out: list[RatingKnownFeatures] | None = None,
+        non_predictor_features_out: list[RatingKnownFeatures | RatingUnknownFeatures] | None = None,
+        **kwargs,
+    ):
+        if isinstance(column_names, GameColumnNames):
+            self._game_column_names: GameColumnNames | None = column_names
+            entity_column_names = ColumnNames(
+                match_id=column_names.match_id,
+                start_date=column_names.start_date,
+                team_id="team_id",
+                player_id=TEAM_PERFORMANCE_ENTITY_ID_COL,
+                league=column_names.league,
+                update_match_id=column_names.update_match_id,
+            )
+        else:
+            self._game_column_names = None
+            entity_column_names = _team_column_names_to_entity_column_names(column_names)
+
+        self._team_requested_features = list(features_out or [])
+        self._team_requested_non_predictor_features = list(non_predictor_features_out or [])
+        mapped_features = [
+            self._KNOWN_FEATURE_ALIASES.get(str(feature), feature)
+            for feature in self._team_requested_features
+        ]
+        mapped_non_predictor_features = [
+            self._UNKNOWN_FEATURE_ALIASES.get(str(feature), feature)
+            for feature in self._team_requested_non_predictor_features
+        ]
+        super().__init__(
+            performance_column=performance_column,
+            column_names=entity_column_names,
+            features_out=mapped_features,
+            non_predictor_features_out=mapped_non_predictor_features,
+            **kwargs,
+        )
+        self._team_output_renames = {
+            self._suffix(source): self._suffix(target)
+            for source, target in self._OUTPUT_ALIASES.items()
+        }
+
+    @to_polars
+    @nw.narwhalify
+    def fit_transform(
+        self, df: IntoFrameT, column_names: ColumnNames | None = None
+    ) -> DataFrame | IntoFrameT:
+        pl_df, was_lazy = self._to_polars_eager(df)
+        if self._game_column_names is not None:
+            pl_df = self._convert_game_to_game_team(pl_df, self._game_column_names)
+            column_names = None
+        elif column_names is not None:
+            column_names = _team_column_names_to_entity_column_names(column_names)
+        pl_df = self._with_team_entity_id(pl_df)
+        result = super().fit_transform(pl_df, column_names)
+        return self._restore_team_output(result, was_lazy=was_lazy)
+
+    @to_polars
+    @nw.narwhalify
+    def transform(self, df: IntoFrameT) -> IntoFrameT:
+        pl_df, was_lazy = self._to_polars_eager(df)
+        if self._game_column_names is not None:
+            pl_df = self._convert_game_to_game_team(pl_df, self._game_column_names)
+        pl_df = self._with_team_entity_id(pl_df)
+        result = super().transform(pl_df)
+        return self._restore_team_output(result, was_lazy=was_lazy)
+
+    @to_polars
+    @nw.narwhalify
+    def future_transform(self, df: IntoFrameT) -> IntoFrameT:
+        pl_df, was_lazy = self._to_polars_eager(df)
+        if self._game_column_names is not None:
+            pl_df = self._convert_game_to_game_team(pl_df, self._game_column_names)
+        pl_df = self._with_team_entity_id(pl_df)
+        result = super().future_transform(pl_df)
+        return self._restore_team_output(result, was_lazy=was_lazy)
+
+    def _with_team_entity_id(self, df: pl.DataFrame) -> pl.DataFrame:
+        return df.with_columns(
+            pl.col(self.column_names.team_id).alias(TEAM_PERFORMANCE_ENTITY_ID_COL)
+        )
+
+    def _restore_team_output(self, result, *, was_lazy: bool):
+        native = (
+            result if isinstance(result, (pl.DataFrame, pl.LazyFrame)) else nw.to_native(result)
+        )
+        rename_map = {
+            source: target
+            for source, target in self._team_output_renames.items()
+            if source in native.columns and target not in native.columns
+        }
+        if rename_map:
+            native = native.rename(rename_map)
+        if TEAM_PERFORMANCE_ENTITY_ID_COL in native.columns:
+            native = native.drop(TEAM_PERFORMANCE_ENTITY_ID_COL)
+        if was_lazy and isinstance(native, pl.DataFrame):
+            return native.lazy()
+        return native
+
+    def _convert_game_to_game_team(
+        self, df: pl.DataFrame, game_column_names: GameColumnNames
+    ) -> pl.DataFrame:
+        return TeamRatingGenerator._convert_game_to_game_team(self, df, game_column_names)
+
+    @property
+    def team_ratings(self) -> dict[str, TeamRatingsResult]:
+        result: dict[str, TeamRatingsResult] = {}
+        for team_id, rating in self.player_ratings.items():
+            result[team_id] = TeamRatingsResult(
+                id=team_id,
+                offense_rating=rating.offense_rating,
+                defense_rating=rating.defense_rating,
+                offense_games_played=rating.offense_games_played,
+                defense_games_played=rating.defense_games_played,
+                offense_confidence_sum=rating.offense_confidence_sum,
+                defense_confidence_sum=rating.defense_confidence_sum,
+            )
+        return result
 
 
 class TeamRatingGenerator(RatingGenerator):
