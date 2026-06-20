@@ -5,7 +5,7 @@ import narwhals.stable.v2 as nw
 import numpy as np
 from narwhals.typing import IntoFrameT
 from scipy.optimize import minimize
-from scipy.special import gammaln, logsumexp
+from scipy.special import gammaln
 from scipy.stats import nbinom, poisson
 from sklearn.base import BaseEstimator
 from sklearn.preprocessing import StandardScaler
@@ -48,6 +48,7 @@ class NegativeBinomialEstimator(BaseEstimator):
         r_rolling_mean_window: int = 40,
         predicted_r_weight: float = 1.0,
         column_names: ColumnNames | None = None,
+        max_value_is_upper_tail: bool = False,
     ):
         self.point_estimate_pred_column = point_estimate_pred_column
         self.max_value = max_value
@@ -58,6 +59,7 @@ class NegativeBinomialEstimator(BaseEstimator):
         self.r_rolling_mean_window = r_rolling_mean_window
         self.predicted_r_weight = predicted_r_weight
         self.column_names = column_names
+        self.max_value_is_upper_tail = max_value_is_upper_tail
 
         if self.r_specific_granularity and not self.column_names:
             raise ValueError("r_specific_granularity is set but column names is not provided.")
@@ -459,9 +461,9 @@ class NegativeBinomialEstimator(BaseEstimator):
         )
         EPS = 1e-12
         POISSON_EPS = 0.01
+        exact_max = self.max_value if self.max_value_is_upper_tail else self.max_value + 1
+        point_range = np.arange(self.min_value, exact_max, dtype=np.int64)
         for row in pred_grp.iter_rows(named=True):
-            point_range = np.arange(self.min_value, self.max_value + 1, dtype=np.int64)
-
             r = float(row["__predicted_r"])
             mu = float(row[self.point_estimate_pred_column])
 
@@ -473,26 +475,24 @@ class NegativeBinomialEstimator(BaseEstimator):
             use_poisson = (mu * mu / r) < (POISSON_EPS * max(mu, EPS))
 
             if use_poisson:
-                logp = poisson.logpmf(point_range, mu)
+                probs = poisson.pmf(point_range, mu)
+                if self.max_value_is_upper_tail:
+                    probs = np.append(probs, poisson.sf(self.max_value - 1, mu))
             else:
                 p = r / (r + mu)
                 p = min(max(p, EPS), 1.0 - EPS)
-                logp = nbinom.logpmf(point_range, r, p)
+                probs = nbinom.pmf(point_range, r, p)
+                if self.max_value_is_upper_tail:
+                    probs = np.append(probs, nbinom.sf(self.max_value - 1, r, p))
 
-            if not np.isfinite(logp).any():
-                prob = np.zeros_like(point_range, dtype=float)
+            probs = np.asarray(probs, dtype=float)
+            probs[~np.isfinite(probs)] = 0.0
+            s = probs.sum()
+            if s <= 0 or not np.isfinite(s):
+                prob = np.zeros(self.max_value - self.min_value + 1, dtype=float)
                 prob[0] = 1.0
             else:
-                z = logsumexp(logp[np.isfinite(logp)])
-                prob = np.exp(logp - z)
-                prob[~np.isfinite(prob)] = 0.0
-
-                s = prob.sum()
-                if s <= 0 or not np.isfinite(s):
-                    prob = np.zeros_like(point_range, dtype=float)
-                    prob[0] = 1.0
-                else:
-                    prob /= s
+                prob = probs / s
 
             all_outcome_probs.append(prob)
 
