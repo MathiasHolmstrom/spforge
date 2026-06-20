@@ -146,6 +146,38 @@ def test_predict_granularity_aggregation(sample_data, col_names):
     np.testing.assert_array_almost_equal(probs[2], probs[3])
 
 
+def test_predict_granularity_preserves_r_specific_context(col_names):
+    """
+    Test Scenario: match-level pre-aggregation keeps r-specific context needed
+    for rolling dispersion estimates.
+    """
+    df = pl.DataFrame(
+        {
+            "match_id": list(range(1, 13)),
+            "team_id": [10] * 12,
+            "player_id": [100] * 12,
+            "start_date": [f"2023-01-{day:02d}" for day in range(1, 13)],
+            "update_match_id": list(range(1, 13)),
+            "tournament": ["cup"] * 12,
+            "pred_mean": [8.0, 9.0, 7.5, 10.0, 11.0, 9.5, 8.5, 10.5, 9.0, 7.0, 8.0, 9.5],
+            "actual": [7, 10, 6, 12, 13, 9, 8, 11, 10, 6, 7, 10],
+        }
+    )
+    estimator = NegativeBinomialEstimator(
+        point_estimate_pred_column="pred_mean",
+        max_value=10,
+        predict_granularity=["match_id"],
+        r_specific_granularity=["tournament"],
+        column_names=col_names,
+    )
+
+    estimator.fit(df.drop("actual"), df["actual"])
+    probs = estimator.predict_proba(df.drop("actual"))
+
+    assert probs.shape == (len(df), 11)
+    assert np.allclose(probs.sum(axis=1), 1.0)
+
+
 def test_unfitted_estimator_error(sample_data):
     """
     Test Scenario: Calling predict_proba before fit should raise a ValueError.

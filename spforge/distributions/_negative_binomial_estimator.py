@@ -167,9 +167,22 @@ class NegativeBinomialEstimator(BaseEstimator):
     def _train_internal(self, df: IntoFrameT) -> None:
         positive_predicted_rows = df.filter(nw.col(self.point_estimate_pred_column) > 0)
         if self.predict_granularity:
-            positive_predicted_rows = positive_predicted_rows.group_by(
-                self.predict_granularity
-            ).agg(
+            group_columns = list(self.predict_granularity)
+            if self.r_specific_granularity:
+                context_columns = [
+                    *self.r_specific_granularity,
+                    self.column_names.team_id,
+                    self.column_names.update_match_id,
+                    self.column_names.player_id,
+                ]
+                for column in context_columns:
+                    if (
+                        column
+                        and column in positive_predicted_rows.columns
+                        and column not in group_columns
+                    ):
+                        group_columns.append(column)
+            positive_predicted_rows = positive_predicted_rows.group_by(group_columns).agg(
                 [
                     nw.col([self.point_estimate_pred_column, self.target]).mean(),
                     nw.col(self.column_names.start_date).median(),
