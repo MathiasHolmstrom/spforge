@@ -14,6 +14,7 @@ from spforge.hyperparameter_tuning import (
 from spforge.ratings import (
     PerformancePredictor,
     PlayerPerformanceRatingGenerator,
+    TeamPerformanceRatingGenerator,
 )
 
 
@@ -103,6 +104,53 @@ def test_performance_rating_tuner__finds_finite_validation_loss(player_perf_gene
     assert result.best_rating_generator is not None
     assert result.best_coefficients
     assert "player_rating" in result.best_coefficients
+
+
+def test_performance_rating_tuner__supports_team_performance_rating_generator():
+    rows = []
+    for game_idx in range(20):
+        mid = f"M{game_idx}"
+        dt = f"2024-02-{game_idx + 1:02d}"
+        rows.extend(
+            [
+                {"mid": mid, "tid": "A", "dt": dt, "perf": 1.4},
+                {"mid": mid, "tid": "B", "dt": dt, "perf": 0.8},
+            ]
+        )
+    df = pl.DataFrame(rows)
+    train, validation = _split(df)
+    generator = TeamPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=ColumnNames(team_id="tid", match_id="mid", start_date="dt"),
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 1.0, "opponent_team_rating": 0.0},
+            intercept=0.0,
+            target_model="linear",
+            requires_centered_target_mean=False,
+            min_prediction=0.0,
+        ),
+        use_off_def_split=False,
+        start_harcoded_start_rating=1.0,
+        rating_change_multiplier_offense=0.01,
+        confidence_weight=0.0,
+        rating_mean_adjustment_enabled=False,
+    )
+    tuner = PerformanceRatingTuner(
+        generator,
+        validation_loss="weighted_mse",
+        fit_features=["opponent_team_rating"],
+        fit_intercept=True,
+        n_trials=2,
+        sampler=optuna.samplers.TPESampler(seed=1),
+        show_progress_bar=False,
+        optimizer_kwargs={"max_iterations": 3, "tolerance": 0.0},
+    )
+
+    result = tuner.optimize(train, validation)
+
+    assert np.isfinite(result.best_validation_loss)
+    assert result.best_coefficients["player_rating"] == pytest.approx(1.0)
+    assert "opponent_team_rating" in result.best_coefficients
 
 
 def test_performance_rating_tuner__supports_explicit_league_start_ratings():

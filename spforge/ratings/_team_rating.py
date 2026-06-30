@@ -135,12 +135,7 @@ class TeamPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         self, df: IntoFrameT, column_names: ColumnNames | None = None
     ) -> DataFrame | IntoFrameT:
         pl_df, was_lazy = self._to_polars_eager(df)
-        if self._game_column_names is not None:
-            pl_df = self._convert_game_to_game_team(pl_df, self._game_column_names)
-            column_names = None
-        elif column_names is not None:
-            column_names = _team_column_names_to_entity_column_names(column_names)
-        pl_df = self._with_team_entity_id(pl_df)
+        pl_df, column_names = self._prepare_team_entity_frame(pl_df, column_names)
         result = super().fit_transform(pl_df, column_names)
         return self._restore_team_output(result, was_lazy=was_lazy)
 
@@ -148,9 +143,7 @@ class TeamPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
     @nw.narwhalify
     def transform(self, df: IntoFrameT) -> IntoFrameT:
         pl_df, was_lazy = self._to_polars_eager(df)
-        if self._game_column_names is not None:
-            pl_df = self._convert_game_to_game_team(pl_df, self._game_column_names)
-        pl_df = self._with_team_entity_id(pl_df)
+        pl_df, _ = self._prepare_team_entity_frame(pl_df)
         result = super().transform(pl_df)
         return self._restore_team_output(result, was_lazy=was_lazy)
 
@@ -158,11 +151,33 @@ class TeamPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
     @nw.narwhalify
     def future_transform(self, df: IntoFrameT) -> IntoFrameT:
         pl_df, was_lazy = self._to_polars_eager(df)
-        if self._game_column_names is not None:
-            pl_df = self._convert_game_to_game_team(pl_df, self._game_column_names)
-        pl_df = self._with_team_entity_id(pl_df)
+        pl_df, _ = self._prepare_team_entity_frame(pl_df)
         result = super().future_transform(pl_df)
         return self._restore_team_output(result, was_lazy=was_lazy)
+
+    @to_polars
+    @nw.narwhalify
+    def _prepare_prediction_sample_batch_input(
+        self,
+        df: IntoFrameT,
+        column_names: ColumnNames | None = None,
+    ):
+        pl_df, _ = self._to_polars_eager(df)
+        pl_df, column_names = self._prepare_team_entity_frame(pl_df, column_names)
+        return super()._prepare_prediction_sample_batch_input(pl_df, column_names)
+
+    def _prepare_team_entity_frame(
+        self,
+        df: pl.DataFrame,
+        column_names: ColumnNames | None = None,
+    ) -> tuple[pl.DataFrame, ColumnNames | None]:
+        if self._game_column_names is not None:
+            return self._with_team_entity_id(
+                self._convert_game_to_game_team(df, self._game_column_names)
+            ), None
+        if column_names is not None:
+            column_names = _team_column_names_to_entity_column_names(column_names)
+        return self._with_team_entity_id(df), column_names
 
     def _with_team_entity_id(self, df: pl.DataFrame) -> pl.DataFrame:
         return df.with_columns(

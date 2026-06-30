@@ -1,14 +1,11 @@
-from unittest.mock import MagicMock
-
 import narwhals as nw
 import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
-from sklearn.linear_model import LinearRegression
+from scipy.stats import nbinom, poisson
 
 from spforge import ColumnNames
-from spforge.autopipeline import AutoPipeline
 from spforge.distributions import (
     NegativeBinomialEstimator,
     NormalDistributionPredictor,
@@ -17,13 +14,13 @@ from spforge.distributions import (
 
 # Mocking internal dependencies for the sake of the test environment
 class MockRolling:
-    def __init__(self, **kwargs):
+    def __init__(self, **_kwargs):
         self.features_out = ["rolling_feature"]
 
-    def fit_transform(self, df, **kwargs):
+    def fit_transform(self, df, **_kwargs):
         return df.with_columns(pl.lit(1.0).alias("rolling_feature"))
 
-    def transform(self, df, **kwargs):
+    def transform(self, df, **_kwargs):
         return df.with_columns(pl.lit(1.0).alias("rolling_feature"))
 
 
@@ -86,6 +83,34 @@ def test_fit_and_predict_shape(sample_data):
 
     assert probs.shape == (len(sample_data), max_val - min_val + 1)
     assert np.allclose(probs.sum(axis=1), 1.0)  # Probabilities must sum to 1
+
+
+def test_negative_binomial_can_treat_max_value_as_upper_tail(sample_data):
+    """
+    Test Scenario: max_value can represent a capped class such as 8+ rather than
+    exact value 8.
+    """
+    max_val = 5
+    estimator = NegativeBinomialEstimator(
+        point_estimate_pred_column="pred_mean",
+        max_value=max_val,
+        max_value_is_upper_tail=True,
+    )
+
+    X = sample_data.drop("actual")
+    estimator.fit(X, sample_data["actual"])
+    probs = estimator.predict_proba(X)
+
+    r = estimator._mean_r
+    mu = float(X["pred_mean"][0])
+    if (mu * mu / r) < (0.01 * max(mu, 1e-12)):
+        expected_tail = poisson.sf(max_val - 1, mu)
+    else:
+        p = r / (r + mu)
+        expected_tail = nbinom.sf(max_val - 1, r, p)
+    assert probs.shape == (len(sample_data), max_val + 1)
+    assert np.allclose(probs.sum(axis=1), 1.0)
+    assert probs[0, -1] == pytest.approx(expected_tail)
 
 
 def test_predict_mode_consistency(sample_data):
@@ -233,8 +258,6 @@ def test_normal_distribution_predictor_predict_proba_not_fitted():
 
 def test_negative_binomial_context_features__with_r_specific_granularity():
     """NegativeBinomialEstimator.context_features returns r_specific_granularity columns."""
-    from spforge.data_structures import ColumnNames
-
     column_names = ColumnNames(
         match_id="game_id",
         start_date="game_date",
@@ -261,8 +284,6 @@ def test_negative_binomial_context_features__with_r_specific_granularity():
 
 def test_negative_binomial_context_features__without_r_specific():
     """NegativeBinomialEstimator.context_features with only column_names (no r_specific)."""
-    from spforge.data_structures import ColumnNames
-
     column_names = ColumnNames(
         match_id="game_id",
         start_date="game_date",
