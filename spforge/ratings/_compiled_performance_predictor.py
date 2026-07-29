@@ -1103,6 +1103,7 @@ def _run_weighted_mse_direct_kernel(
             off_ratings,
             def_ratings,
             off_last_day,
+            def_last_day,
             default_start_rating,
             hardcoded_start_rating,
             start_use_league_quantile,
@@ -1120,6 +1121,7 @@ def _run_weighted_mse_direct_kernel(
             off_ratings,
             def_ratings,
             off_last_day,
+            def_last_day,
             default_start_rating,
             hardcoded_start_rating,
             start_use_league_quantile,
@@ -1883,6 +1885,7 @@ def _initialize_side_start_ratings(
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_last_day: np.ndarray,
+    def_last_day: np.ndarray,
     default_start_rating: float,
     hardcoded_start_rating: float,
     start_use_league_quantile: bool,
@@ -1895,7 +1898,9 @@ def _initialize_side_start_ratings(
     for item in range(length):
         occurrence_index = start + item
         player_index = player_indices[occurrence_index]
-        if off_last_day[player_index] >= 0:
+        initialize_offense = off_last_day[player_index] < 0
+        initialize_defense = def_last_day[player_index] < 0
+        if not initialize_offense and not initialize_defense:
             continue
         player_start_rating = player_start_ratings[player_index]
         if math.isfinite(hardcoded_start_rating):
@@ -1914,8 +1919,10 @@ def _initialize_side_start_ratings(
                 start_min_count_for_percentiles,
                 start_max_days_ago_league_entities,
             )
-        off_ratings[player_index] = start_rating
-        def_ratings[player_index] = start_rating
+        if initialize_offense:
+            off_ratings[player_index] = start_rating
+        if initialize_defense:
+            def_ratings[player_index] = start_rating
 
 
 @njit(cache=True)
@@ -2306,6 +2313,7 @@ def _run_historical_rating_kernel(
             off_ratings,
             def_ratings,
             off_last_day,
+            def_last_day,
             default_start_rating,
             hardcoded_start_rating,
             start_use_league_quantile,
@@ -2323,6 +2331,7 @@ def _run_historical_rating_kernel(
             off_ratings,
             def_ratings,
             off_last_day,
+            def_last_day,
             default_start_rating,
             hardcoded_start_rating,
             start_use_league_quantile,

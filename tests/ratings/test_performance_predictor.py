@@ -2,6 +2,7 @@ import copy
 import pickle
 
 import numpy as np
+import pandas as pd
 import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
@@ -1840,6 +1841,63 @@ def test_performance_rating_generator__off_def_split_uses_continuous_defense_tar
     assert a_pre_m2_def > 1.0
     assert b_pre_m2_def < 1.0
     assert a_pre_m2_def > b_pre_m2_def
+
+
+@pytest.mark.parametrize("frame_type", ["pandas", "polars"])
+def test_performance_rating_generator__retains_defense_only_state_between_matches(
+    frame_type,
+):
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        update_match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+        defense_participation_weight="dpw",
+    )
+    data = {
+        "pid": ["qa", "da", "qb", "db"] * 2,
+        "tid": ["A", "A", "B", "B"] * 2,
+        "mid": ["M1"] * 4 + ["M2"] * 4,
+        "dt": ["2024-01-01"] * 4 + ["2024-01-08"] * 4,
+        "perf": [1.0, None, 0.0, None] * 2,
+        "def_perf": [1.0, 1.0, 0.0, 0.0] * 2,
+        "pw": [1.0, 0.0, 1.0, 0.0] * 2,
+        "ppw": [0.0, 1.0, 0.0, 1.0] * 2,
+        "dpw": [0.0, 1.0, 0.0, 1.0] * 2,
+    }
+    df = pd.DataFrame(data) if frame_type == "pandas" else pl.DataFrame(data)
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        defense_performance_column="def_perf",
+        column_names=cn,
+        performance_predictor="difference",
+        performance_coefficients={
+            "player_rating": 1.0,
+            "opponent_team_rating": -1.0,
+        },
+        intercept=0.5,
+        target_model="linear",
+        requires_centered_target_mean=False,
+        fit_intercept=False,
+        use_off_def_split=True,
+        start_harcoded_start_rating=0.5,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
+        confidence_weight=0.0,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.PLAYER_DEF_RATING],
+    )
+
+    transformed = generator.fit_transform(df)
+    result = pl.from_pandas(transformed) if frame_type == "pandas" else transformed
+    second_match_defense = result.filter((pl.col("mid") == "M2") & (pl.col("pid") == "da"))[
+        "player_def_rating_perf"
+    ][0]
+
+    assert second_match_defense > 0.5
 
 
 @pytest.mark.parametrize("row_order", ["sorted", "unsorted"])
