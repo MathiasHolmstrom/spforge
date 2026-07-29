@@ -2,12 +2,17 @@
 Unit tests for team_ratings and player_ratings properties.
 """
 
+import pandas as pd
 import polars as pl
 import pytest
 
 from spforge import ColumnNames
 from spforge.data_structures import PlayerRatingsResult, TeamRatingsResult
-from spforge.ratings import PlayerRatingGenerator, TeamRatingGenerator
+from spforge.ratings import (
+    PlayerPerformanceRatingGenerator,
+    PlayerRatingGenerator,
+    TeamRatingGenerator,
+)
 
 
 @pytest.fixture
@@ -183,3 +188,94 @@ class TestPlayerRatingsProperty:
         )
 
         assert gen.player_ratings == {}
+
+
+@pytest.mark.parametrize("library", ["pandas", "polars"])
+@pytest.mark.parametrize("mode", ["player", "performance_encoded", "performance_array"])
+def test_player_confidence__uses_informative_participation_weight(library, mode):
+    column_names = ColumnNames(
+        player_id="player_id",
+        team_id="team_id",
+        match_id="match_id",
+        start_date="start_date",
+        update_match_id="match_id",
+        participation_weight="attempt_share",
+    )
+    data = {
+        "player_id": ["P1", "P2"] * 3,
+        "team_id": ["T1", "T2"] * 3,
+        "match_id": ["M1", "M1", "M2", "M2", "M3", "M3"],
+        "start_date": [
+            "2024-01-01",
+            "2024-01-01",
+            "2024-01-11",
+            "2024-01-11",
+            "2024-01-21",
+            "2024-01-21",
+        ],
+        "perf": [0.6, 0.4, None, 0.4, 0.6, 0.4],
+        "attempt_share": [0.25, 1.0, 0.0, 1.0, 0.75, 1.0],
+    }
+    df = pd.DataFrame(data) if library == "pandas" else pl.DataFrame(data)
+    common_kwargs = {
+        "performance_column": "perf",
+        "column_names": column_names,
+        "use_off_def_split": False,
+        "confidence_days_ago_multiplier": 0.01,
+        "confidence_max_days": 90,
+    }
+    if mode == "player":
+        generator = PlayerRatingGenerator(**common_kwargs)
+    else:
+        generator = PlayerPerformanceRatingGenerator(
+            **common_kwargs,
+            rating_mean_adjustment_enabled=mode == "performance_array",
+            rating_mean_adjustment_check_frequency=1000,
+        )
+
+    generator.fit_transform(df)
+
+    rating = generator.player_ratings["P1"]
+    assert rating.offense_confidence_sum == pytest.approx(0.8)
+    assert rating.defense_confidence_sum == pytest.approx(0.8)
+    assert rating.offense_games_played == pytest.approx(3.0)
+    assert rating.defense_games_played == pytest.approx(3.0)
+
+
+@pytest.mark.parametrize("library", ["pandas", "polars"])
+@pytest.mark.parametrize(
+    "generator_class", [PlayerRatingGenerator, PlayerPerformanceRatingGenerator]
+)
+def test_player_confidence__tracks_offense_and_defense_exposure_separately(
+    library, generator_class
+):
+    column_names = ColumnNames(
+        player_id="player_id",
+        team_id="team_id",
+        match_id="match_id",
+        start_date="start_date",
+        update_match_id="match_id",
+        participation_weight="attempt_share",
+        defense_participation_weight="defense_exposure",
+    )
+    data = {
+        "player_id": ["P1", "P2", "P3", "P4"],
+        "team_id": ["T1", "T1", "T2", "T2"],
+        "match_id": ["M1"] * 4,
+        "start_date": ["2024-01-01"] * 4,
+        "perf": [0.6, 0.4, 0.6, 0.4],
+        "attempt_share": [0.25, 0.5, 0.75, 1.0],
+        "defense_exposure": [1.0, 0.75, 0.5, 0.25],
+    }
+    df = pd.DataFrame(data) if library == "pandas" else pl.DataFrame(data)
+    generator = generator_class(
+        performance_column="perf",
+        column_names=column_names,
+        use_off_def_split=True,
+    )
+
+    generator.fit_transform(df)
+
+    rating = generator.player_ratings["P1"]
+    assert rating.offense_confidence_sum == pytest.approx(0.25)
+    assert rating.defense_confidence_sum == pytest.approx(1.0)

@@ -862,7 +862,9 @@ class PlayerRatingGenerator(RatingGenerator):
     def _calculate_ratings(self, match_df: pl.DataFrame) -> pl.DataFrame:
         cn = self.column_names
 
-        pending_team_updates: list[tuple[str, str, float, float, float, int, str | None]] = []
+        pending_team_updates: list[
+            tuple[str, str, float, float, float, float, float, int, str | None]
+        ] = []
 
         last_update_id = None
 
@@ -958,7 +960,20 @@ class PlayerRatingGenerator(RatingGenerator):
             )
 
             player_updates: list[
-                tuple[str, str, float, float, float, float, float, float, int, str | None]
+                tuple[
+                    str,
+                    str,
+                    float,
+                    float,
+                    float,
+                    float,
+                    float,
+                    float,
+                    float,
+                    float,
+                    int,
+                    str | None,
+                ]
             ] = []
 
             for pre_player in c1.pre_match_player_ratings:
@@ -987,6 +1002,15 @@ class PlayerRatingGenerator(RatingGenerator):
 
                 perf_value = pre_player.match_performance.performance_value
                 perf_is_valid = perf_value is not None and math.isfinite(float(perf_value))
+                participation_weight = pre_player.match_performance.participation_weight
+                off_confidence_weight = (
+                    float(participation_weight)
+                    if perf_is_valid
+                    and participation_weight is not None
+                    and math.isfinite(participation_weight)
+                    and participation_weight > 0.0
+                    else 0.0
+                )
 
                 if not perf_is_valid:
                     off_change = 0.0
@@ -994,11 +1018,10 @@ class PlayerRatingGenerator(RatingGenerator):
                     off_perf = float(perf_value)
                     mult_off = self._applied_multiplier_off(off_state)
                     off_change = (
-                        (off_perf - float(pred_off))
-                        * mult_off
-                        * float(pre_player.match_performance.participation_weight)
+                        (off_perf - float(pred_off)) * mult_off * float(participation_weight)
                     )
 
+                def_confidence_weight = 0.0
                 if team1_def_perf is None or (not self.use_off_def_split and not perf_is_valid):
                     def_change = 0.0
                 else:
@@ -1009,6 +1032,8 @@ class PlayerRatingGenerator(RatingGenerator):
                     if not def_weight_is_valid:
                         def_change = 0.0
                     else:
+                        if float(def_weight) > 0.0:
+                            def_confidence_weight = float(def_weight)
                         individual_def = pre_player.match_performance.defense_performance_value
                         if (
                             individual_def is not None
@@ -1042,6 +1067,8 @@ class PlayerRatingGenerator(RatingGenerator):
                         float(pred_def),
                         float(off_change),
                         float(def_change),
+                        off_confidence_weight,
+                        def_confidence_weight,
                         day_number,  # noqa: B023
                         pre_player.league,
                     )
@@ -1073,6 +1100,15 @@ class PlayerRatingGenerator(RatingGenerator):
 
                 perf_value = pre_player.match_performance.performance_value
                 perf_is_valid = perf_value is not None and math.isfinite(float(perf_value))
+                participation_weight = pre_player.match_performance.participation_weight
+                off_confidence_weight = (
+                    float(participation_weight)
+                    if perf_is_valid
+                    and participation_weight is not None
+                    and math.isfinite(participation_weight)
+                    and participation_weight > 0.0
+                    else 0.0
+                )
 
                 if not perf_is_valid:
                     off_change = 0.0
@@ -1080,11 +1116,10 @@ class PlayerRatingGenerator(RatingGenerator):
                     off_perf = float(perf_value)
                     mult_off = self._applied_multiplier_off(off_state)
                     off_change = (
-                        (off_perf - float(pred_off))
-                        * mult_off
-                        * float(pre_player.match_performance.participation_weight)
+                        (off_perf - float(pred_off)) * mult_off * float(participation_weight)
                     )
 
+                def_confidence_weight = 0.0
                 if team2_def_perf is None or (not self.use_off_def_split and not perf_is_valid):
                     def_change = 0.0
                 else:
@@ -1095,6 +1130,8 @@ class PlayerRatingGenerator(RatingGenerator):
                     if not def_weight_is_valid:
                         def_change = 0.0
                     else:
+                        if float(def_weight) > 0.0:
+                            def_confidence_weight = float(def_weight)
                         individual_def = pre_player.match_performance.defense_performance_value
                         if (
                             individual_def is not None
@@ -1128,6 +1165,8 @@ class PlayerRatingGenerator(RatingGenerator):
                         float(pred_def),
                         float(off_change),
                         float(def_change),
+                        off_confidence_weight,
+                        def_confidence_weight,
                         day_number,  # noqa: B023
                         pre_player.league,
                     )
@@ -1143,6 +1182,8 @@ class PlayerRatingGenerator(RatingGenerator):
                 pred_def,
                 _off_change,
                 _def_change,
+                _off_confidence_weight,
+                _def_confidence_weight,
                 _dn,
                 _league,
             ) in player_updates:
@@ -1169,11 +1210,23 @@ class PlayerRatingGenerator(RatingGenerator):
                 _pred_def,
                 off_change,
                 def_change,
+                off_confidence_weight,
+                def_confidence_weight,
                 dn,
                 league,
             ) in player_updates:
                 pending_team_updates.append(
-                    (pid, team_id, off_pre, off_change, def_change, dn, league)
+                    (
+                        pid,
+                        team_id,
+                        off_pre,
+                        off_change,
+                        def_change,
+                        off_confidence_weight,
+                        def_confidence_weight,
+                        dn,
+                        league,
+                    )
                 )
 
             if last_update_id is None:
@@ -1185,40 +1238,57 @@ class PlayerRatingGenerator(RatingGenerator):
         return pl.DataFrame(out, strict=False)
 
     def _apply_player_updates(
-        self, updates: list[tuple[str, str, float, float, float, int, str | None]]
+        self,
+        updates: list[tuple[str, str, float, float, float, float, float, int, str | None]],
     ) -> None:
         max_days = self.confidence_max_days
         days_multiplier = self.confidence_days_ago_multiplier
         confidence_max_sum = self.confidence_max_sum
         start_rating_generator = self.start_rating_generator
 
-        for player_id, team_id, pre_rating, off_change, def_change, day_number, league in updates:
+        for (
+            player_id,
+            team_id,
+            pre_rating,
+            off_change,
+            def_change,
+            off_confidence_weight,
+            def_confidence_weight,
+            day_number,
+            league,
+        ) in updates:
             off_state = self._player_off_ratings[player_id]
-            if off_state.last_match_day_number is None:
-                off_days_ago = 0.0
-            else:
-                off_days_ago = float(day_number - off_state.last_match_day_number)
-            off_confidence = (
-                -min(off_days_ago, max_days) * days_multiplier + off_state.confidence_sum + 1.0
-            )
-            off_state.confidence_sum = max(0.0, min(float(off_confidence), confidence_max_sum))
+            if off_confidence_weight > 0.0:
+                if off_state.last_match_day_number is None:
+                    off_days_ago = 0.0
+                else:
+                    off_days_ago = float(day_number - off_state.last_match_day_number)
+                off_confidence = (
+                    -min(off_days_ago, max_days) * days_multiplier
+                    + off_state.confidence_sum
+                    + off_confidence_weight
+                )
+                off_state.confidence_sum = max(0.0, min(float(off_confidence), confidence_max_sum))
+                off_state.last_match_day_number = int(day_number)
             off_state.rating_value += float(off_change)
             off_state.games_played += 1.0
-            off_state.last_match_day_number = int(day_number)
             off_state.most_recent_team_id = team_id
 
             def_state = self._player_def_ratings[player_id]
-            if def_state.last_match_day_number is None:
-                def_days_ago = 0.0
-            else:
-                def_days_ago = float(day_number - def_state.last_match_day_number)
-            def_confidence = (
-                -min(def_days_ago, max_days) * days_multiplier + def_state.confidence_sum + 1.0
-            )
-            def_state.confidence_sum = max(0.0, min(float(def_confidence), confidence_max_sum))
+            if def_confidence_weight > 0.0:
+                if def_state.last_match_day_number is None:
+                    def_days_ago = 0.0
+                else:
+                    def_days_ago = float(day_number - def_state.last_match_day_number)
+                def_confidence = (
+                    -min(def_days_ago, max_days) * days_multiplier
+                    + def_state.confidence_sum
+                    + def_confidence_weight
+                )
+                def_state.confidence_sum = max(0.0, min(float(def_confidence), confidence_max_sum))
+                def_state.last_match_day_number = int(day_number)
             def_state.rating_value += float(def_change)
             def_state.games_played += 1.0
-            def_state.last_match_day_number = int(day_number)
             def_state.most_recent_team_id = team_id
 
             start_rating_generator.update_player_rating(
@@ -2742,6 +2812,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         pending_pre_off: list[float] = []
         pending_off_changes: list[float] = []
         pending_def_changes: list[float] = []
+        pending_off_confidence_weights: list[float] = []
+        pending_def_confidence_weights: list[float] = []
         pending_days: list[int] = []
         pending_leagues: list[str | None] = []
         last_update_id = None
@@ -2773,6 +2845,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                     pending_pre_off,
                     pending_off_changes,
                     pending_def_changes,
+                    pending_off_confidence_weights,
+                    pending_def_confidence_weights,
                     pending_days,
                     pending_leagues,
                 )
@@ -2781,6 +2855,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                 pending_pre_off.clear()
                 pending_off_changes.clear()
                 pending_def_changes.clear()
+                pending_off_confidence_weights.clear()
+                pending_def_confidence_weights.clear()
                 pending_days.clear()
                 pending_leagues.clear()
                 last_update_id = update_id
@@ -2863,6 +2939,12 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                     pending_pre_off.append(off_pre)
                     pending_off_changes.append(float(result.offense_changes[index]))
                     pending_def_changes.append(float(result.defense_changes[index]))
+                    pending_off_confidence_weights.append(
+                        float(result.offense_confidence_weights[index])
+                    )
+                    pending_def_confidence_weights.append(
+                        float(result.defense_confidence_weights[index])
+                    )
                     pending_days.append(day_number)
                     pending_leagues.append(team["leagues"][index])
 
@@ -2875,6 +2957,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             pending_pre_off,
             pending_off_changes,
             pending_def_changes,
+            pending_off_confidence_weights,
+            pending_def_confidence_weights,
             pending_days,
             pending_leagues,
         )
@@ -4156,6 +4240,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         pre_off_ratings: list[float],
         off_changes: list[float],
         def_changes: list[float],
+        off_confidence_weights: list[float],
+        def_confidence_weights: list[float],
         day_numbers: list[int],
         leagues: list[str | None],
     ) -> None:
@@ -4175,6 +4261,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             pre_off_ratings=np.asarray(pre_off_ratings, dtype=np.float64),
             off_changes=np.asarray(off_changes, dtype=np.float64),
             def_changes=np.asarray(def_changes, dtype=np.float64),
+            off_confidence_weights=np.asarray(off_confidence_weights, dtype=np.float64),
+            def_confidence_weights=np.asarray(def_confidence_weights, dtype=np.float64),
             day_numbers=np.asarray(day_numbers, dtype=np.int64),
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),

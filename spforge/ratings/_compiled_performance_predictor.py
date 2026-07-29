@@ -148,6 +148,8 @@ class MatchPredictionResult:
     predicted_defense: np.ndarray
     offense_changes: np.ndarray
     defense_changes: np.ndarray
+    offense_confidence_weights: np.ndarray
+    defense_confidence_weights: np.ndarray
 
 
 @dataclass(slots=True)
@@ -717,6 +719,19 @@ def predict_match_player_changes(
         predicted_defense=pred_def,
         offense_changes=off_changes,
         defense_changes=def_changes,
+        offense_confidence_weights=np.where(
+            performance_valid & np.isfinite(participation_weight) & (participation_weight > 0.0),
+            participation_weight,
+            0.0,
+        ),
+        defense_confidence_weights=np.where(
+            np.isfinite(defense_weight)
+            & (defense_weight > 0.0)
+            & np.isfinite(team_defense_performance)
+            & (use_off_def_split | performance_valid),
+            defense_weight,
+            0.0,
+        ),
     )
 
 
@@ -734,6 +749,8 @@ def apply_player_rating_updates(
     pre_off_ratings: np.ndarray,
     off_changes: np.ndarray,
     def_changes: np.ndarray,
+    off_confidence_weights: np.ndarray,
+    def_confidence_weights: np.ndarray,
     day_numbers: np.ndarray,
     confidence_max_days: float,
     confidence_days_ago_multiplier: float,
@@ -753,6 +770,8 @@ def apply_player_rating_updates(
         pre_off_ratings,
         off_changes,
         def_changes,
+        off_confidence_weights,
+        def_confidence_weights,
         day_numbers,
         float(confidence_max_days),
         float(confidence_days_ago_multiplier),
@@ -1017,6 +1036,8 @@ def _run_weighted_mse_direct_kernel(
     pending_pre_off = np.empty(n_occurrences, dtype=np.float64)
     pending_off_changes = np.empty(n_occurrences, dtype=np.float64)
     pending_def_changes = np.empty(n_occurrences, dtype=np.float64)
+    pending_off_confidence_weights = np.empty(n_occurrences, dtype=np.float64)
+    pending_def_confidence_weights = np.empty(n_occurrences, dtype=np.float64)
     pending_day_numbers = np.empty(n_occurrences, dtype=np.int64)
     rating_update_graph = _new_rating_update_graph(
         off_ratings.shape[0],
@@ -1047,6 +1068,8 @@ def _run_weighted_mse_direct_kernel(
                 pending_pre_off[:pending_position],
                 pending_off_changes[:pending_position],
                 pending_def_changes[:pending_position],
+                pending_off_confidence_weights[:pending_position],
+                pending_def_confidence_weights[:pending_position],
                 pending_day_numbers[:pending_position],
                 confidence_max_days,
                 confidence_days_ago_multiplier,
@@ -1234,6 +1257,8 @@ def _run_weighted_mse_direct_kernel(
             pending_pre_off,
             pending_off_changes,
             pending_def_changes,
+            pending_off_confidence_weights,
+            pending_def_confidence_weights,
             pending_day_numbers,
             day_number,
             gradient,
@@ -1289,6 +1314,8 @@ def _run_weighted_mse_direct_kernel(
             pending_pre_off,
             pending_off_changes,
             pending_def_changes,
+            pending_off_confidence_weights,
+            pending_def_confidence_weights,
             pending_day_numbers,
             day_number,
             gradient,
@@ -1314,6 +1341,8 @@ def _run_weighted_mse_direct_kernel(
             pending_pre_off[:pending_position],
             pending_off_changes[:pending_position],
             pending_def_changes[:pending_position],
+            pending_off_confidence_weights[:pending_position],
+            pending_def_confidence_weights[:pending_position],
             pending_day_numbers[:pending_position],
             confidence_max_days,
             confidence_days_ago_multiplier,
@@ -1382,6 +1411,8 @@ def _accumulate_side_weighted_mse(
     pending_pre_off: np.ndarray,
     pending_off_changes: np.ndarray,
     pending_def_changes: np.ndarray,
+    pending_off_confidence_weights: np.ndarray,
+    pending_def_confidence_weights: np.ndarray,
     pending_day_numbers: np.ndarray,
     day_number: int,
     gradient: np.ndarray,
@@ -1465,6 +1496,7 @@ def _accumulate_side_weighted_mse(
                     gradient[feature_index] += weighted_gradient * feature_values[feature_index]
 
         off_change = 0.0
+        off_confidence_weight = 0.0
         if performance_valid[occurrence_index]:
             mult_off = _applied_multiplier_numba(
                 off_confidence[player_index],
@@ -1478,8 +1510,14 @@ def _accumulate_side_weighted_mse(
                 * mult_off
                 * participation_weight[occurrence_index]
             )
+            if (
+                math.isfinite(participation_weight[occurrence_index])
+                and participation_weight[occurrence_index] > 0.0
+            ):
+                off_confidence_weight = participation_weight[occurrence_index]
 
         def_change = 0.0
+        def_confidence_weight = 0.0
         if not math.isnan(team_defense_performance) and (
             use_off_def_split or performance_valid[occurrence_index]
         ):
@@ -1504,11 +1542,15 @@ def _accumulate_side_weighted_mse(
                     confidence_weight,
                 )
                 def_change = (def_perf - pred_def) * mult_def * defense_weight[occurrence_index]
+                if defense_weight[occurrence_index] > 0.0:
+                    def_confidence_weight = defense_weight[occurrence_index]
 
         pending_player_indices[pending_position] = player_index
         pending_pre_off[pending_position] = off_pre
         pending_off_changes[pending_position] = off_change
         pending_def_changes[pending_position] = def_change
+        pending_off_confidence_weights[pending_position] = off_confidence_weight
+        pending_def_confidence_weights[pending_position] = def_confidence_weight
         pending_day_numbers[pending_position] = day_number
         pending_position += 1
 
@@ -1996,6 +2038,8 @@ def _queue_side_updates(
     pending_pre_off: np.ndarray,
     pending_off_changes: np.ndarray,
     pending_def_changes: np.ndarray,
+    pending_off_confidence_weights: np.ndarray,
+    pending_def_confidence_weights: np.ndarray,
     pending_day_numbers: np.ndarray,
     day_number: int,
     out_player_indices: np.ndarray,
@@ -2044,6 +2088,7 @@ def _queue_side_updates(
         )
 
         off_change = 0.0
+        off_confidence_weight = 0.0
         if performance_valid[occurrence_index]:
             mult_off = _applied_multiplier_numba(
                 off_confidence[player_index],
@@ -2057,8 +2102,14 @@ def _queue_side_updates(
                 * mult_off
                 * participation_weight[occurrence_index]
             )
+            if (
+                math.isfinite(participation_weight[occurrence_index])
+                and participation_weight[occurrence_index] > 0.0
+            ):
+                off_confidence_weight = participation_weight[occurrence_index]
 
         def_change = 0.0
+        def_confidence_weight = 0.0
         if not math.isnan(team_defense_performance) and (
             use_off_def_split or performance_valid[occurrence_index]
         ):
@@ -2083,6 +2134,8 @@ def _queue_side_updates(
                     confidence_weight,
                 )
                 def_change = (def_perf - pred_def) * mult_def * defense_weight[occurrence_index]
+                if defense_weight[occurrence_index] > 0.0:
+                    def_confidence_weight = defense_weight[occurrence_index]
 
         out_player_indices[output_position] = player_index
         out_team_side_indices[output_position] = side_index
@@ -2098,6 +2151,8 @@ def _queue_side_updates(
         pending_pre_off[pending_position] = off_pre
         pending_off_changes[pending_position] = off_change
         pending_def_changes[pending_position] = def_change
+        pending_off_confidence_weights[pending_position] = off_confidence_weight
+        pending_def_confidence_weights[pending_position] = def_confidence_weight
         pending_day_numbers[pending_position] = day_number
         pending_position += 1
 
@@ -2188,6 +2243,8 @@ def _run_historical_rating_kernel(
     pending_pre_off = np.empty(n_occurrences, dtype=np.float64)
     pending_off_changes = np.empty(n_occurrences, dtype=np.float64)
     pending_def_changes = np.empty(n_occurrences, dtype=np.float64)
+    pending_off_confidence_weights = np.empty(n_occurrences, dtype=np.float64)
+    pending_def_confidence_weights = np.empty(n_occurrences, dtype=np.float64)
     pending_day_numbers = np.empty(n_occurrences, dtype=np.int64)
     rating_update_graph = _new_rating_update_graph(
         off_ratings.shape[0],
@@ -2214,6 +2271,8 @@ def _run_historical_rating_kernel(
                 pending_pre_off[:pending_position],
                 pending_off_changes[:pending_position],
                 pending_def_changes[:pending_position],
+                pending_off_confidence_weights[:pending_position],
+                pending_def_confidence_weights[:pending_position],
                 pending_day_numbers[:pending_position],
                 confidence_max_days,
                 confidence_days_ago_multiplier,
@@ -2397,6 +2456,8 @@ def _run_historical_rating_kernel(
             pending_pre_off,
             pending_off_changes,
             pending_def_changes,
+            pending_off_confidence_weights,
+            pending_def_confidence_weights,
             pending_day_numbers,
             day_number,
             out_player_indices,
@@ -2451,6 +2512,8 @@ def _run_historical_rating_kernel(
             pending_pre_off,
             pending_off_changes,
             pending_def_changes,
+            pending_off_confidence_weights,
+            pending_def_confidence_weights,
             pending_day_numbers,
             day_number,
             out_player_indices,
@@ -2479,6 +2542,8 @@ def _run_historical_rating_kernel(
             pending_pre_off[:pending_position],
             pending_off_changes[:pending_position],
             pending_def_changes[:pending_position],
+            pending_off_confidence_weights[:pending_position],
+            pending_def_confidence_weights[:pending_position],
             pending_day_numbers[:pending_position],
             confidence_max_days,
             confidence_days_ago_multiplier,
@@ -2993,6 +3058,8 @@ def _apply_player_rating_updates(
     pre_off_ratings: np.ndarray,
     off_changes: np.ndarray,
     def_changes: np.ndarray,
+    off_confidence_weights: np.ndarray,
+    def_confidence_weights: np.ndarray,
     day_numbers: np.ndarray,
     confidence_max_days: float,
     confidence_days_ago_multiplier: float,
@@ -3045,33 +3112,37 @@ def _apply_player_rating_updates(
         state_index = player_indices[update_index]
         day_number = day_numbers[update_index]
 
-        if off_last_day[state_index] < 0:
-            off_days_ago = 0.0
-        else:
-            off_days_ago = float(day_number - off_last_day[state_index])
-        off_conf = (
-            -min(off_days_ago, confidence_max_days) * confidence_days_ago_multiplier
-            + off_confidence[state_index]
-            + 1.0
-        )
-        off_confidence[state_index] = max(0.0, min(off_conf, confidence_max_sum))
+        off_confidence_weight = off_confidence_weights[update_index]
+        if off_confidence_weight > 0.0:
+            if off_last_day[state_index] < 0:
+                off_days_ago = 0.0
+            else:
+                off_days_ago = float(day_number - off_last_day[state_index])
+            off_conf = (
+                -min(off_days_ago, confidence_max_days) * confidence_days_ago_multiplier
+                + off_confidence[state_index]
+                + off_confidence_weight
+            )
+            off_confidence[state_index] = max(0.0, min(off_conf, confidence_max_sum))
+            off_last_day[state_index] = day_number
         off_ratings[state_index] += off_changes[update_index]
         off_games[state_index] += 1.0
-        off_last_day[state_index] = day_number
 
-        if def_last_day[state_index] < 0:
-            def_days_ago = 0.0
-        else:
-            def_days_ago = float(day_number - def_last_day[state_index])
-        def_conf = (
-            -min(def_days_ago, confidence_max_days) * confidence_days_ago_multiplier
-            + def_confidence[state_index]
-            + 1.0
-        )
-        def_confidence[state_index] = max(0.0, min(def_conf, confidence_max_sum))
+        def_confidence_weight = def_confidence_weights[update_index]
+        if def_confidence_weight > 0.0:
+            if def_last_day[state_index] < 0:
+                def_days_ago = 0.0
+            else:
+                def_days_ago = float(day_number - def_last_day[state_index])
+            def_conf = (
+                -min(def_days_ago, confidence_max_days) * confidence_days_ago_multiplier
+                + def_confidence[state_index]
+                + def_confidence_weight
+            )
+            def_confidence[state_index] = max(0.0, min(def_conf, confidence_max_sum))
+            def_last_day[state_index] = day_number
         def_ratings[state_index] += def_changes[update_index]
         def_games[state_index] += 1.0
-        def_last_day[state_index] = day_number
 
     _update_rating_relation_matrix(
         rating_update_graph,
