@@ -1571,6 +1571,7 @@ class PlayerRatingGenerator(RatingGenerator):
             if feature in df.columns and feature not in player_stat_cols:
                 player_stat_cols.append(feature)
 
+        player_stat_cols = list(dict.fromkeys(player_stat_cols))
         df = df.with_columns(pl.struct(player_stat_cols).alias(PLAYER_STATS))
 
         group_cols = [cn.match_id, cn.team_id, cn.start_date]
