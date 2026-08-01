@@ -4839,7 +4839,11 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         *,
         anchor_performance_column: str,
         anchor_update_weight_column: str,
-        anchor_probability_tolerance: float,
+        anchor_probability_tolerance: float | None = None,
+        anchor_tolerance: float | None = None,
+        anchor_projection: Literal[
+            "probability_difference", "linear_team_pair"
+        ] = "probability_difference",
         post_match_performance_column: str,
         post_match_participation_weight_column: str,
         post_match_performance_predictor: (
@@ -4856,15 +4860,38 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             raise ValueError("anchor_performance_column is required")
         if not anchor_update_weight_column:
             raise ValueError("anchor_update_weight_column is required")
-        if not 0.0 <= anchor_probability_tolerance < 1.0:
-            raise ValueError("anchor_probability_tolerance must be in [0, 1)")
+        if (anchor_probability_tolerance is None) == (anchor_tolerance is None):
+            raise ValueError(
+                "Provide exactly one of anchor_probability_tolerance or anchor_tolerance"
+            )
+        if anchor_projection == "probability_difference":
+            if anchor_probability_tolerance is None:
+                raise ValueError(
+                    "probability_difference anchors require anchor_probability_tolerance"
+                )
+            if not 0.0 <= anchor_probability_tolerance < 1.0:
+                raise ValueError("anchor_probability_tolerance must be in [0, 1)")
+            resolved_anchor_tolerance = float(anchor_probability_tolerance)
+            anchor_projection_mode = 0
+        elif anchor_projection == "linear_team_pair":
+            if anchor_tolerance is None:
+                raise ValueError("linear_team_pair anchors require anchor_tolerance")
+            if anchor_tolerance < 0.0:
+                raise ValueError("anchor_tolerance must be non-negative")
+            resolved_anchor_tolerance = float(anchor_tolerance)
+            anchor_projection_mode = 1
+        else:
+            raise ValueError(f"Unsupported anchor_projection: {anchor_projection!r}")
         if not post_match_performance_column:
             raise ValueError("post_match_performance_column is required")
         if not post_match_participation_weight_column:
             raise ValueError("post_match_participation_weight_column is required")
         self.anchor_performance_column = anchor_performance_column
         self.anchor_update_weight_column = anchor_update_weight_column
-        self.anchor_probability_tolerance = float(anchor_probability_tolerance)
+        self.anchor_probability_tolerance = anchor_probability_tolerance
+        self.anchor_tolerance = resolved_anchor_tolerance
+        self.anchor_projection = anchor_projection
+        self._anchor_projection_mode = anchor_projection_mode
         self._anchor_updates_enabled = True
         self.post_match_performance_column = post_match_performance_column
         self.post_match_participation_weight_column = post_match_participation_weight_column
@@ -4978,7 +5005,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             anchor_performance=anchor_performance,
             anchor_performance_valid=np.isfinite(anchor_performance),
             anchor_update_weight=anchor_weight,
-            anchor_probability_tolerance=self.anchor_probability_tolerance,
+            anchor_tolerance=self.anchor_tolerance,
+            anchor_projection_mode=self._anchor_projection_mode,
             anchor_updates_enabled=self._anchor_updates_enabled,
             post_match_performance=post_performance,
             post_match_performance_valid=np.isfinite(post_performance),

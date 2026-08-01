@@ -1,5 +1,3 @@
-from datetime import datetime
-
 import numpy as np
 import pandas as pd
 import polars as pl
@@ -340,6 +338,54 @@ def test_ordinal_classifier_predict_proba():
     probabilities = clf.predict_proba(X_pred)
     assert probabilities.shape == (2, 3)  # 2 samples, 3 classes
     assert np.allclose(probabilities.sum(axis=1), 1.0, atol=1e-6)
+
+
+def test_ordinal_classifier_probabilities_cannot_cross_between_thresholds():
+    """Cumulative threshold probabilities must define a valid class PMF."""
+    X_train = pd.DataFrame({"feature1": np.linspace(-2.0, 2.0, 30)})
+    y_train = pd.Series(
+        [
+            0,
+            3,
+            2,
+            1,
+            1,
+            3,
+            0,
+            2,
+            0,
+            0,
+            2,
+            3,
+            2,
+            3,
+            2,
+            3,
+            2,
+            0,
+            3,
+            1,
+            2,
+            1,
+            0,
+            3,
+            3,
+            2,
+            1,
+            3,
+            2,
+            1,
+        ]
+    )
+    classifier = OrdinalClassifier(estimator=LogisticRegression(max_iter=1000))
+    classifier.fit(X_train, y_train)
+
+    probabilities = classifier.predict_proba(
+        pd.DataFrame({"feature1": np.linspace(-10.0, 10.0, 401)})
+    )
+
+    assert probabilities.min() >= 0.0
+    assert np.allclose(probabilities.sum(axis=1), 1.0, atol=1.0e-12)
 
 
 def test_ordinal_classifier_predict():
