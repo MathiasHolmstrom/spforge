@@ -2148,12 +2148,16 @@ class PlayerRatingGenerator(RatingGenerator):
 
             t1_off_team = _PreMatchTeamView(id=team1, players=t1_pre, rating_value=t1_off_rating)
             t2_off_team = _PreMatchTeamView(id=team2, players=t2_pre, rating_value=t2_off_rating)
-            t1_def_team = _PreMatchTeamView(
-                id=team1, players=t1_def_pre, rating_value=t1_def_rating
-            )
-            t2_def_team = _PreMatchTeamView(
-                id=team2, players=t2_def_pre, rating_value=t2_def_rating
-            )
+            if self.use_off_def_split:
+                t1_def_team = _PreMatchTeamView(
+                    id=team1, players=t1_def_pre, rating_value=t1_def_rating
+                )
+                t2_def_team = _PreMatchTeamView(
+                    id=team2, players=t2_def_pre, rating_value=t2_def_rating
+                )
+            else:
+                t1_def_team = t1_off_team
+                t2_def_team = t2_off_team
 
             for pre in t1_pre:
                 pid = pre.id
