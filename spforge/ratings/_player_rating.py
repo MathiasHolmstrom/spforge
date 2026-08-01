@@ -1,6 +1,7 @@
 # player_rating_generator.py
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
@@ -4819,17 +4820,21 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
 class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
     """Update one player state from pre-match and post-match observations.
 
-    The primary ``performance_column`` is predicted before it is observed.  Its
-    logistic residual then anchors the contributor state, after which the
-    post-match player performance applies the ordinary confidence-weighted
-    update.  Historical hot-loop execution is entirely array based and Numba
-    compiled.  ``future_transform`` only emits the unobserved primary
-    prediction and never mutates fitted state.
+    The primary ``performance_column`` fits the unanchored pre-match predictor.
+    After that prediction is emitted, ``anchor_performance_column`` projects the
+    same contributor state to the nearest absolute-probability tolerance
+    boundary.  The post-match player performance then applies the ordinary
+    confidence-weighted update to that anchored state.  Historical hot-loop
+    execution is entirely array based and Numba compiled.  ``future_transform``
+    only emits the unobserved primary prediction and never mutates fitted state.
     """
 
     def __init__(
         self,
         *,
+        anchor_performance_column: str,
+        anchor_update_weight_column: str,
+        anchor_probability_tolerance: float,
         post_match_performance_column: str,
         post_match_participation_weight_column: str,
         post_match_performance_predictor: (
@@ -4840,18 +4845,24 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         post_match_reference_rating: float = 0.5,
         post_match_target_model: str = "linear",
         post_match_sigmoid: bool = False,
-        post_match_rating_change_multiplier: float = 0.05,
         **kwargs: Any,
     ):
+        if not anchor_performance_column:
+            raise ValueError("anchor_performance_column is required")
+        if not anchor_update_weight_column:
+            raise ValueError("anchor_update_weight_column is required")
+        if not 0.0 <= anchor_probability_tolerance < 1.0:
+            raise ValueError("anchor_probability_tolerance must be in [0, 1)")
         if not post_match_performance_column:
             raise ValueError("post_match_performance_column is required")
         if not post_match_participation_weight_column:
             raise ValueError("post_match_participation_weight_column is required")
-        if post_match_rating_change_multiplier < 0.0:
-            raise ValueError("post_match_rating_change_multiplier must be non-negative")
+        self.anchor_performance_column = anchor_performance_column
+        self.anchor_update_weight_column = anchor_update_weight_column
+        self.anchor_probability_tolerance = float(anchor_probability_tolerance)
+        self._anchor_updates_enabled = True
         self.post_match_performance_column = post_match_performance_column
         self.post_match_participation_weight_column = post_match_participation_weight_column
-        self.post_match_rating_change_multiplier = float(post_match_rating_change_multiplier)
         self._post_match_performance_predictor = create_performance_predictor(
             post_match_performance_predictor,
             performance_coefficients=post_match_performance_coefficients,
@@ -4866,6 +4877,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         self._initializing_staged_predictor = True
         super().__init__(**kwargs)
         staged_features = [
+            self.anchor_performance_column,
+            self.anchor_update_weight_column,
             self.post_match_performance_column,
             self.post_match_participation_weight_column,
             *[
@@ -4879,6 +4892,16 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
                 self._performance_features.append(feature)
         self._initializing_staged_predictor = False
         self._refresh_compiled_performance_predictor()
+
+    @property
+    def validation_performance_column(self) -> str:
+        return self.anchor_performance_column
+
+    def coefficient_fit_generator(self) -> StagedPlayerPerformanceRatingGenerator:
+        """Return an unanchored first-pass clone for predictor coefficient fitting."""
+        generator = copy.deepcopy(self)
+        generator._anchor_updates_enabled = False
+        return generator
 
     def _refresh_compiled_performance_predictor(self) -> None:
         super()._refresh_compiled_performance_predictor()
@@ -4902,6 +4925,10 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
 
     def _extract_performance_context_values(self, source: Mapping[str, Any] | None) -> np.ndarray:
         values = dict(source or {})
+        if values.get(self.anchor_performance_column) is None:
+            values[self.anchor_performance_column] = math.nan
+        if values.get(self.anchor_update_weight_column) is None:
+            values[self.anchor_update_weight_column] = 0.0
         if values.get(self.post_match_performance_column) is None:
             values[self.post_match_performance_column] = math.nan
         if values.get(self.post_match_participation_weight_column) is None:
@@ -4914,7 +4941,10 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             if value is None:
                 raise ValueError(f"performance feature {feature!r} contains null values")
             numeric = 1.0 if value is True else 0.0 if value is False else float(value)
-            if not math.isfinite(numeric) and feature != self.post_match_performance_column:
+            if not math.isfinite(numeric) and feature not in {
+                self.anchor_performance_column,
+                self.post_match_performance_column,
+            }:
                 raise ValueError(f"performance feature {feature!r} must be finite")
             result[index] = numeric
         return result
@@ -4930,16 +4960,24 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         post_weight_index = self._performance_features.index(
             self.post_match_participation_weight_column
         )
+        anchor_performance_index = self._performance_features.index(self.anchor_performance_column)
+        anchor_weight_index = self._performance_features.index(self.anchor_update_weight_column)
+        anchor_performance = extra_values[:, anchor_performance_index]
+        anchor_weight = extra_values[:, anchor_weight_index]
         post_performance = extra_values[:, post_performance_index]
         post_weight = extra_values[:, post_weight_index]
         kwargs.pop("compiled_predictor", None)
         return run_staged_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             post_match_predictor=self._compiled_post_match_performance_predictor,
+            anchor_performance=anchor_performance,
+            anchor_performance_valid=np.isfinite(anchor_performance),
+            anchor_update_weight=anchor_weight,
+            anchor_probability_tolerance=self.anchor_probability_tolerance,
+            anchor_updates_enabled=self._anchor_updates_enabled,
             post_match_performance=post_performance,
             post_match_performance_valid=np.isfinite(post_performance),
             post_match_participation_weight=post_weight,
-            anchor_update_rate=float(self.rating_change_multiplier_offense),
-            post_match_rating_change_multiplier=self.post_match_rating_change_multiplier,
+            post_match_rating_change_multiplier=float(self.rating_change_multiplier_offense),
             **kwargs,
         )

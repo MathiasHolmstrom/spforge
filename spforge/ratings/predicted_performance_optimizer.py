@@ -154,7 +154,16 @@ class PredictedPerformanceOptimizer:
             raise ValueError("backtracking_factor must be between 0 and 1")
 
     def optimize(self, df: IntoFrameT) -> PredictedPerformanceOptimizationResult:
-        working_generator = self._ensure_sample_collector(copy.deepcopy(self.rating_generator))
+        coefficient_fit_generator = getattr(
+            self.rating_generator,
+            "coefficient_fit_generator",
+            None,
+        )
+        working_generator = self._ensure_sample_collector(
+            coefficient_fit_generator()
+            if callable(coefficient_fit_generator)
+            else copy.deepcopy(self.rating_generator)
+        )
         predictor = self._ensure_performance_predictor(working_generator)
         should_prefit = self._should_prefit_predictor(predictor)
         if should_prefit:

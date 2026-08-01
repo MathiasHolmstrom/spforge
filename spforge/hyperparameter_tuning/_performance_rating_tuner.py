@@ -379,6 +379,11 @@ class PerformanceRatingTuner:
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         arrays: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
         if self.sample_target in {"offense", "both"}:
+            validation_target_col = getattr(
+                optimized_generator,
+                "validation_performance_column",
+                optimized_generator.performance_column,
+            )
             prediction_weight_col = self._resolve_prediction_weight_col(
                 optimized_generator,
                 sample_target="offense",
@@ -392,7 +397,7 @@ class PerformanceRatingTuner:
                     optimized_generator=optimized_generator,
                     val_rows=val_rows,
                     prediction_col=optimized_generator.PLAYER_PRED_PERF_COL,
-                    target_col=optimized_generator.performance_column,
+                    target_col=validation_target_col,
                     prediction_weight_col=prediction_weight_col,
                     target_weight_col=target_weight_col,
                     weight_multiplier=self.sample_target_weights["offense"],

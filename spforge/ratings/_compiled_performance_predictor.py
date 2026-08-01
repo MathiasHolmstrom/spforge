@@ -168,10 +168,14 @@ def run_staged_historical_rating_kernel(
     *,
     compiled_predictor: CompiledPerformancePredictor,
     post_match_predictor: CompiledPerformancePredictor,
+    anchor_performance: np.ndarray,
+    anchor_performance_valid: np.ndarray,
+    anchor_update_weight: np.ndarray,
+    anchor_probability_tolerance: float,
+    anchor_updates_enabled: bool,
     post_match_performance: np.ndarray,
     post_match_performance_valid: np.ndarray,
     post_match_participation_weight: np.ndarray,
-    anchor_update_rate: float,
     post_match_rating_change_multiplier: float,
     **kwargs: object,
 ) -> HistoricalRatingKernelResult:
@@ -184,8 +188,8 @@ def run_staged_historical_rating_kernel(
     """
     if compiled_predictor.target_model_id != _TARGET_MODEL_IDS["logistic"]:
         raise ValueError("Staged pre-match anchors currently require a logistic target model")
-    if not 0.0 <= anchor_update_rate <= 1.0:
-        raise ValueError("anchor_update_rate must be between 0 and 1")
+    if not 0.0 <= anchor_probability_tolerance < 1.0:
+        raise ValueError("anchor_probability_tolerance must be in [0, 1)")
     required = {
         "side_starts",
         "side_lengths",
@@ -254,6 +258,9 @@ def run_staged_historical_rating_kernel(
         np.asarray(kwargs["performance_valid"], dtype=np.bool_),
         np.asarray(kwargs["participation_weight"], dtype=np.float64),
         np.asarray(kwargs["projected_participation_weight"], dtype=np.float64),
+        np.asarray(anchor_performance, dtype=np.float64),
+        np.asarray(anchor_performance_valid, dtype=np.bool_),
+        np.asarray(anchor_update_weight, dtype=np.float64),
         np.asarray(post_match_performance, dtype=np.float64),
         np.asarray(post_match_performance_valid, dtype=np.bool_),
         np.asarray(post_match_participation_weight, dtype=np.float64),
@@ -267,7 +274,8 @@ def run_staged_historical_rating_kernel(
         np.asarray(kwargs["off_last_day"], dtype=np.int64),
         np.asarray(kwargs["def_last_day"], dtype=np.int64),
         bool(kwargs["use_projected_participation_weight"]),
-        float(anchor_update_rate),
+        float(anchor_probability_tolerance),
+        bool(anchor_updates_enabled),
         float(post_match_rating_change_multiplier),
         float(kwargs["min_rating_change_multiplier_ratio"]),
         float(kwargs["confidence_value_denom"]),
@@ -2390,6 +2398,19 @@ def _apply_staged_side_anchor(
             def_ratings[player_index] += player_change
 
 
+@njit(cache=True)
+def _staged_tolerance_target(
+    prediction: float,
+    target: float,
+    tolerance: float,
+) -> float:
+    if prediction < target - tolerance:
+        return target - tolerance
+    if prediction > target + tolerance:
+        return target + tolerance
+    return prediction
+
+
 @njit(cache=True, nogil=True)
 def _run_staged_historical_rating_kernel(
     feature_ids: np.ndarray,
@@ -2418,6 +2439,9 @@ def _run_staged_historical_rating_kernel(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     projected_participation_weight: np.ndarray,
+    anchor_performance: np.ndarray,
+    anchor_performance_valid: np.ndarray,
+    anchor_update_weight: np.ndarray,
     post_match_performance: np.ndarray,
     post_match_performance_valid: np.ndarray,
     post_match_participation_weight: np.ndarray,
@@ -2431,7 +2455,8 @@ def _run_staged_historical_rating_kernel(
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
     use_projected_participation_weight: bool,
-    anchor_update_rate: float,
+    anchor_probability_tolerance: float,
+    anchor_updates_enabled: bool,
     post_rating_change_multiplier: float,
     min_rating_change_multiplier_ratio: float,
     confidence_value_denom: float,
@@ -2609,22 +2634,51 @@ def _run_staged_historical_rating_kernel(
                 output_position += 1
 
         target1 = _staged_side_target(
-            side1, side_starts, side_lengths, performance, performance_valid
+            side1,
+            side_starts,
+            side_lengths,
+            anchor_performance,
+            anchor_performance_valid,
         )
         target2 = _staged_side_target(
-            side2, side_starts, side_lengths, performance, performance_valid
+            side2,
+            side_starts,
+            side_lengths,
+            anchor_performance,
+            anchor_performance_valid,
         )
         if (
-            math.isfinite(target1)
+            anchor_updates_enabled
+            and math.isfinite(target1)
             and math.isfinite(target2)
             and math.isfinite(side1_prediction)
             and math.isfinite(side2_prediction)
             and abs(beta) > 1.0e-12
         ):
-            bounded_target1 = min(max(target1, 1.0e-12), 1.0 - 1.0e-12)
-            bounded_target2 = min(max(target2, 1.0e-12), 1.0 - 1.0e-12)
             bounded_pred1 = min(max(side1_prediction, 1.0e-12), 1.0 - 1.0e-12)
             bounded_pred2 = min(max(side2_prediction, 1.0e-12), 1.0 - 1.0e-12)
+            bounded_target1 = min(
+                max(
+                    _staged_tolerance_target(
+                        bounded_pred1,
+                        target1,
+                        anchor_probability_tolerance,
+                    ),
+                    1.0e-12,
+                ),
+                1.0 - 1.0e-12,
+            )
+            bounded_target2 = min(
+                max(
+                    _staged_tolerance_target(
+                        bounded_pred2,
+                        target2,
+                        anchor_probability_tolerance,
+                    ),
+                    1.0e-12,
+                ),
+                1.0 - 1.0e-12,
+            )
             residual1 = (
                 math.log(bounded_target1 / (1.0 - bounded_target1))
                 - math.log(bounded_pred1 / (1.0 - bounded_pred1))
@@ -2633,14 +2687,14 @@ def _run_staged_historical_rating_kernel(
                 math.log(bounded_target2 / (1.0 - bounded_target2))
                 - math.log(bounded_pred2 / (1.0 - bounded_pred2))
             ) / beta
-            difference_change = 0.5 * anchor_update_rate * (residual1 - residual2)
+            difference_change = 0.5 * (residual1 - residual2)
             _apply_staged_side_anchor(
                 side1,
                 0.5 * difference_change,
                 side_starts,
                 side_lengths,
                 player_indices,
-                participation_weight,
+                anchor_update_weight,
                 off_ratings,
                 def_ratings,
             )
@@ -2650,7 +2704,7 @@ def _run_staged_historical_rating_kernel(
                 side_starts,
                 side_lengths,
                 player_indices,
-                participation_weight,
+                anchor_update_weight,
                 off_ratings,
                 def_ratings,
             )
