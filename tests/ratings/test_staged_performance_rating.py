@@ -1,0 +1,138 @@
+import math
+
+import pandas as pd
+import polars as pl
+import pytest
+
+from spforge import ColumnNames
+from spforge.ratings import (
+    RatingUnknownFeatures,
+    StagedPlayerPerformanceRatingGenerator,
+)
+
+
+@pytest.mark.parametrize("frame_type", ["pandas", "polars"])
+def test_market_anchor_then_post_match_performance_updates_one_state(frame_type: str) -> None:
+    rows = []
+    for game_id, day, home_market in ((1, "2025-01-01", 0.8), (2, "2025-01-02", 0.8)):
+        rows.extend(
+            [
+                {
+                    "game_id": game_id,
+                    "date": day,
+                    "team_id": "home",
+                    "player_id": "h",
+                    "market": home_market,
+                    "projected": 1.0,
+                    "update": 1.0,
+                    "actual": 1.0,
+                    "post_performance": 0.5,
+                    "is_home": 1.0,
+                },
+                {
+                    "game_id": game_id,
+                    "date": day,
+                    "team_id": "away",
+                    "player_id": "a",
+                    "market": 1.0 - home_market,
+                    "projected": 1.0,
+                    "update": 1.0,
+                    "actual": 1.0,
+                    "post_performance": 0.5,
+                    "is_home": 0.0,
+                },
+            ]
+        )
+    frame = pl.DataFrame(rows)
+    if frame_type == "pandas":
+        frame = frame.to_pandas()
+
+    generator = StagedPlayerPerformanceRatingGenerator(
+        performance_column="market",
+        performance_predictor="difference",
+        performance_coefficients={"team_rating_diff": 2.0, "is_home": 0.0},
+        target_model="logistic",
+        sigmoid=True,
+        use_off_def_split=False,
+        rating_change_multiplier_offense=1.0,
+        confidence_weight=0.0,
+        start_harcoded_start_rating=0.5,
+        post_match_performance_column="post_performance",
+        post_match_participation_weight_column="actual",
+        post_match_performance_predictor="ignore_opponent",
+        post_match_performance_coefficients={"player_rating": 1.0},
+        post_match_rating_change_multiplier=0.0,
+        column_names=ColumnNames(
+            match_id="game_id",
+            team_id="team_id",
+            player_id="player_id",
+            start_date="date",
+            participation_weight="update",
+            projected_participation_weight="projected",
+        ),
+        output_suffix="market",
+        non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+    )
+
+    transformed = generator.fit_transform(frame)
+    if isinstance(transformed, pd.DataFrame):
+        transformed = pl.from_pandas(transformed)
+    home = transformed.filter(pl.col("team_id") == "home").sort("game_id")
+    predictions = home["player_predicted_performance_market"].to_list()
+
+    assert predictions[0] == pytest.approx(0.5)
+    assert predictions[1] == pytest.approx(0.8, abs=1.0e-10)
+    assert math.isfinite(generator.player_ratings["h"].offense_rating)
+
+
+def test_staged_future_transform_does_not_consume_unobserved_market() -> None:
+    historical = pl.DataFrame(
+        {
+            "game_id": [1, 1],
+            "date": ["2025-01-01", "2025-01-01"],
+            "team_id": ["home", "away"],
+            "player_id": ["h", "a"],
+            "market": [0.75, 0.25],
+            "projected": [1.0, 1.0],
+            "update": [1.0, 1.0],
+            "actual": [1.0, 1.0],
+            "post_performance": [0.5, 0.5],
+        }
+    )
+    generator = StagedPlayerPerformanceRatingGenerator(
+        performance_column="market",
+        performance_coefficients={"team_rating_diff": 1.0},
+        target_model="logistic",
+        sigmoid=True,
+        use_off_def_split=False,
+        rating_change_multiplier_offense=1.0,
+        confidence_weight=0.0,
+        start_harcoded_start_rating=0.5,
+        post_match_performance_column="post_performance",
+        post_match_participation_weight_column="actual",
+        post_match_performance_coefficients={"player_rating": 1.0},
+        post_match_rating_change_multiplier=0.0,
+        column_names=ColumnNames(
+            match_id="game_id",
+            team_id="team_id",
+            player_id="player_id",
+            start_date="date",
+            participation_weight="update",
+            projected_participation_weight="projected",
+        ),
+        output_suffix="market",
+        non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+    )
+    generator.fit_transform(historical)
+    before = {key: value.offense_rating for key, value in generator.player_ratings.items()}
+    future = historical.with_columns(
+        pl.lit(2).alias("game_id"),
+        pl.lit("2025-01-02").alias("date"),
+        pl.lit(None).cast(pl.Float64).alias("market"),
+        pl.lit(None).cast(pl.Float64).alias("post_performance"),
+    )
+
+    generator.future_transform(future)
+
+    after = {key: value.offense_rating for key, value in generator.player_ratings.items()}
+    assert after == before

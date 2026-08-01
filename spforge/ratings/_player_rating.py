@@ -41,6 +41,7 @@ from spforge.ratings._compiled_performance_predictor import (
     is_sorted_by_day_match_team,
     predict_match_player_changes,
     run_historical_rating_kernel,
+    run_staged_historical_rating_kernel,
     run_weighted_mse_gradient_kernel,
     run_weighted_mse_loss_kernel,
     scatter_historical_outputs,
@@ -184,6 +185,21 @@ class PlayerRatingGenerator(RatingGenerator):
       - player offense vs opponent TEAM defense
       - player defense vs opponent TEAM offense
     """
+
+    @property
+    def start_harcoded_start_rating(self) -> float | None:
+        """Tunable compatibility spelling for the effective new-player start."""
+        if hasattr(self, "start_rating_generator"):
+            return self.start_rating_generator.harcoded_start_rating
+        return getattr(self, "start_hardcoded_start_rating", None)
+
+    @start_harcoded_start_rating.setter
+    def start_harcoded_start_rating(self, value: float | None) -> None:
+        self.start_hardcoded_start_rating = None if value is None else float(value)
+        if hasattr(self, "start_rating_generator"):
+            self.start_rating_generator.harcoded_start_rating = self.start_hardcoded_start_rating
+            if self.start_hardcoded_start_rating is not None:
+                self.start_rating_generator.default_start_rating = self.start_hardcoded_start_rating
 
     @property
     def start_league_quantile(self) -> float:
@@ -2569,7 +2585,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     ) -> HistoricalRatingKernelResult:
         self._ensure_compiled_performance_predictor()
         state = self._new_encoded_rating_state(prepared_input.n_players)
-        return run_historical_rating_kernel(
+        return self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             side_starts=prepared_input.spans.side_starts,
             side_lengths=prepared_input.spans.side_lengths,
@@ -2609,6 +2625,9 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             **self._encoded_kernel_start_rating_kwargs(),
             **self._rating_update_propagation_kwargs(),
         )
+
+    def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
+        return run_historical_rating_kernel(**kwargs)
 
     def _predict_prepared_with_fixed_performance_predictor(
         self,
@@ -3154,7 +3173,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                     occurrence_position += 1
             match_index += 1
 
-        kernel_result = run_historical_rating_kernel(
+        kernel_result = self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             side_starts=np.asarray(side_starts, dtype=np.int64),
             side_lengths=np.asarray(side_lengths, dtype=np.int64),
@@ -3574,7 +3593,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             n_players,
         )
 
-        kernel_result = run_historical_rating_kernel(
+        kernel_result = self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             side_starts=spans.side_starts,
             side_lengths=spans.side_lengths,
@@ -3819,7 +3838,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                     defense_performance_valid_values.append(def_perf_valid)
                     extra_rows.append(self._extract_performance_context_values(team_player))
 
-        kernel_result: HistoricalRatingKernelResult = run_historical_rating_kernel(
+        kernel_result: HistoricalRatingKernelResult = self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             side_starts=np.asarray(side_starts, dtype=np.int64),
             side_lengths=np.asarray(side_lengths, dtype=np.int64),
@@ -4795,3 +4814,132 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self._performance_predictor.reference_rating = float(default_start)
         if not self._performance_rating_mean_target_explicit:
             self._rating_mean_adjustment_target = float(default_start)
+
+
+class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
+    """Update one player state from pre-match and post-match observations.
+
+    The primary ``performance_column`` is predicted before it is observed.  Its
+    logistic residual then anchors the contributor state, after which the
+    post-match player performance applies the ordinary confidence-weighted
+    update.  Historical hot-loop execution is entirely array based and Numba
+    compiled.  ``future_transform`` only emits the unobserved primary
+    prediction and never mutates fitted state.
+    """
+
+    def __init__(
+        self,
+        *,
+        post_match_performance_column: str,
+        post_match_participation_weight_column: str,
+        post_match_performance_predictor: (
+            PerformancePredictor | Literal["difference", "mean", "ignore_opponent"] | None
+        ) = None,
+        post_match_performance_coefficients: Mapping[str, float] | None = None,
+        post_match_intercept: float = 0.0,
+        post_match_reference_rating: float = 0.5,
+        post_match_target_model: str = "linear",
+        post_match_sigmoid: bool = False,
+        post_match_rating_change_multiplier: float = 0.05,
+        **kwargs: Any,
+    ):
+        if not post_match_performance_column:
+            raise ValueError("post_match_performance_column is required")
+        if not post_match_participation_weight_column:
+            raise ValueError("post_match_participation_weight_column is required")
+        if post_match_rating_change_multiplier < 0.0:
+            raise ValueError("post_match_rating_change_multiplier must be non-negative")
+        self.post_match_performance_column = post_match_performance_column
+        self.post_match_participation_weight_column = post_match_participation_weight_column
+        self.post_match_rating_change_multiplier = float(post_match_rating_change_multiplier)
+        self._post_match_performance_predictor = create_performance_predictor(
+            post_match_performance_predictor,
+            performance_coefficients=post_match_performance_coefficients,
+            intercept=post_match_intercept,
+            reference_rating=post_match_reference_rating,
+            target_model=post_match_target_model,
+            sigmoid=post_match_sigmoid,
+            requires_centered_target_mean=False,
+            fit_intercept=False,
+        )
+        self._compiled_post_match_performance_predictor: CompiledPerformancePredictor | None = None
+        self._initializing_staged_predictor = True
+        super().__init__(**kwargs)
+        staged_features = [
+            self.post_match_performance_column,
+            self.post_match_participation_weight_column,
+            *[
+                feature
+                for feature in self._post_match_performance_predictor.coefficients
+                if feature not in _BUILT_IN_PERFORMANCE_FEATURES
+            ],
+        ]
+        for feature in staged_features:
+            if feature not in self._performance_features:
+                self._performance_features.append(feature)
+        self._initializing_staged_predictor = False
+        self._refresh_compiled_performance_predictor()
+
+    def _refresh_compiled_performance_predictor(self) -> None:
+        super()._refresh_compiled_performance_predictor()
+        if hasattr(self, "_post_match_performance_predictor") and not getattr(
+            self, "_initializing_staged_predictor", False
+        ):
+            self._compiled_post_match_performance_predictor = (
+                CompiledPerformancePredictor.from_predictor(
+                    self._post_match_performance_predictor,
+                    self._performance_features,
+                )
+            )
+
+    def _historical_transform_mode(self, df: pl.DataFrame) -> _HistoricalTransformMode:
+        mode = super()._historical_transform_mode(df)
+        if mode != "direct_encoded":
+            raise ValueError(
+                "Staged player performance ratings require the direct encoded historical path"
+            )
+        return mode
+
+    def _extract_performance_context_values(self, source: Mapping[str, Any] | None) -> np.ndarray:
+        values = dict(source or {})
+        if values.get(self.post_match_performance_column) is None:
+            values[self.post_match_performance_column] = math.nan
+        if values.get(self.post_match_participation_weight_column) is None:
+            values[self.post_match_participation_weight_column] = 0.0
+        result = np.empty(len(self._performance_features), dtype=np.float64)
+        for index, feature in enumerate(self._performance_features):
+            if feature not in values:
+                raise ValueError(f"Missing performance feature {feature!r}")
+            value = values[feature]
+            if value is None:
+                raise ValueError(f"performance feature {feature!r} contains null values")
+            numeric = 1.0 if value is True else 0.0 if value is False else float(value)
+            if not math.isfinite(numeric) and feature != self.post_match_performance_column:
+                raise ValueError(f"performance feature {feature!r} must be finite")
+            result[index] = numeric
+        return result
+
+    def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
+        self._ensure_compiled_performance_predictor()
+        if self._compiled_post_match_performance_predictor is None:
+            raise RuntimeError("Post-match performance predictor was not compiled")
+        extra_values = np.asarray(kwargs["extra_values"], dtype=np.float64)
+        post_performance_index = self._performance_features.index(
+            self.post_match_performance_column
+        )
+        post_weight_index = self._performance_features.index(
+            self.post_match_participation_weight_column
+        )
+        post_performance = extra_values[:, post_performance_index]
+        post_weight = extra_values[:, post_weight_index]
+        kwargs.pop("compiled_predictor", None)
+        return run_staged_historical_rating_kernel(
+            compiled_predictor=self._compiled_performance_predictor,
+            post_match_predictor=self._compiled_post_match_performance_predictor,
+            post_match_performance=post_performance,
+            post_match_performance_valid=np.isfinite(post_performance),
+            post_match_participation_weight=post_weight,
+            anchor_update_rate=float(self.rating_change_multiplier_offense),
+            post_match_rating_change_multiplier=self.post_match_rating_change_multiplier,
+            **kwargs,
+        )
