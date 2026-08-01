@@ -1071,10 +1071,21 @@ def test_predicted_performance_optimizer__rejects_unknown_fit_feature():
         optimizer.optimize(df)
 
 
-def test_predicted_performance_optimizer__rejects_empty_fit_features():
-    gen, _ = _build_three_coefficient_optimizer()
-    with pytest.raises(ValueError, match="fit_features must be non-empty"):
-        PredictedPerformanceOptimizer(rating_generator=gen, fit_features=[])
+def test_predicted_performance_optimizer__empty_fit_features_freezes_all_coefficients():
+    gen, df = _build_three_coefficient_optimizer()
+    initial_coefficients = dict(gen._performance_predictor.coefficients)
+    initial_intercept = float(gen._performance_predictor.intercept)
+
+    result = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        fit_features=[],
+        fit_intercept=False,
+        max_iterations=2,
+    ).optimize(df)
+
+    assert result.coefficients == initial_coefficients
+    assert result.intercept == initial_intercept
+    assert result.n_iterations >= 1
 
 
 def test_performance_rating_generator__prediction_samples_are_offense_only():

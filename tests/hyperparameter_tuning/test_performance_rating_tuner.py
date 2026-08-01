@@ -684,6 +684,23 @@ def test_performance_rating_tuner__rejects_forbidden_optimizer_kwargs(player_per
         )
 
 
-def test_performance_rating_tuner__rejects_empty_fit_features(player_perf_generator):
-    with pytest.raises(ValueError, match="fit_features must be non-empty"):
-        PerformanceRatingTuner(player_perf_generator, fit_features=[])
+def test_performance_rating_tuner__empty_fit_features_tunes_dynamics_only(
+    player_perf_generator,
+):
+    train, validation = _split(_build_synthetic_frame())
+    initial_coefficients = dict(player_perf_generator._performance_predictor.coefficients)
+    initial_intercept = float(player_perf_generator._performance_predictor.intercept)
+
+    result = PerformanceRatingTuner(
+        player_perf_generator,
+        fit_features=[],
+        fit_intercept=False,
+        n_trials=2,
+        sampler=optuna.samplers.TPESampler(seed=9),
+        show_progress_bar=False,
+        optimizer_kwargs={"max_iterations": 2},
+    ).optimize(train, validation)
+
+    assert np.isfinite(result.best_validation_loss)
+    assert result.best_coefficients == initial_coefficients
+    assert result.best_intercept == initial_intercept

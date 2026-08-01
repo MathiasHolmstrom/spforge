@@ -117,8 +117,10 @@ class PerformanceRatingTuner:
     Outer loop (Optuna) suggests rating-update params on a deep copy of the
     seed generator. Inner step runs :class:`PredictedPerformanceOptimizer` on
     the training frame to fit predictor coefficients (optionally restricted by
-    ``fit_features`` / ``fit_intercept``). The trial's score is the validation
-    loss of the optimized predictor on a held-out validation frame.
+    ``fit_features`` / ``fit_intercept``). An empty ``fit_features`` list with
+    ``fit_intercept=False`` freezes the complete predictor while still tuning
+    rating dynamics. The trial's score is the validation loss of the predictor
+    on a held-out validation frame.
     """
 
     def __init__(
@@ -162,8 +164,6 @@ class PerformanceRatingTuner:
         self.validation_loss = validation_loss
         self.fit_features = list(fit_features) if fit_features is not None else None
         self.fit_intercept = bool(fit_intercept)
-        if self.fit_features is not None and not self.fit_features:
-            raise ValueError("fit_features must be non-empty; pass None to fit all coefficients")
         self.validation_objective = PerformanceRatingValidationObjective.from_config(
             validation_objective
         )
