@@ -4926,6 +4926,18 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         self._refresh_compiled_performance_predictor()
 
     @property
+    def anchor_probability_tolerance(self) -> float | None:
+        return self._anchor_probability_tolerance
+
+    @anchor_probability_tolerance.setter
+    def anchor_probability_tolerance(self, value: float | None) -> None:
+        if value is not None and not 0.0 <= value < 1.0:
+            raise ValueError("anchor_probability_tolerance must be in [0, 1)")
+        self._anchor_probability_tolerance = value
+        if value is not None:
+            self.anchor_tolerance = float(value)
+
+    @property
     def validation_performance_column(self) -> str:
         return self.anchor_performance_column
 

@@ -89,6 +89,71 @@ def test_market_anchor_projects_same_state_to_probability_tolerance(frame_type: 
     assert math.isfinite(generator.player_ratings["h"].offense_rating)
 
 
+def test_market_anchor_uses_updated_probability_tolerance() -> None:
+    rows = []
+    for game_id, day in ((1, "2025-01-01"), (2, "2025-01-02")):
+        rows.extend(
+            [
+                {
+                    "game_id": game_id,
+                    "date": day,
+                    "team_id": "home",
+                    "player_id": "h",
+                    "market": 0.8,
+                    "won": 1.0,
+                    "projected": 1.0,
+                    "update": 1.0,
+                    "actual": 1.0,
+                    "post_performance": 0.5,
+                },
+                {
+                    "game_id": game_id,
+                    "date": day,
+                    "team_id": "away",
+                    "player_id": "a",
+                    "market": 0.2,
+                    "won": 0.0,
+                    "projected": 1.0,
+                    "update": 1.0,
+                    "actual": 1.0,
+                    "post_performance": 0.5,
+                },
+            ]
+        )
+    generator = StagedPlayerPerformanceRatingGenerator(
+        performance_column="won",
+        performance_coefficients={"team_rating_diff": 2.0},
+        target_model="logistic",
+        sigmoid=True,
+        use_off_def_split=False,
+        rating_change_multiplier_offense=0.0,
+        confidence_weight=0.0,
+        start_harcoded_start_rating=0.5,
+        anchor_performance_column="market",
+        anchor_update_weight_column="update",
+        anchor_probability_tolerance=0.2,
+        post_match_performance_column="post_performance",
+        post_match_participation_weight_column="actual",
+        post_match_performance_coefficients={"player_rating": 1.0},
+        column_names=ColumnNames(
+            match_id="game_id",
+            team_id="team_id",
+            player_id="player_id",
+            start_date="date",
+            participation_weight="update",
+            projected_participation_weight="projected",
+        ),
+        output_suffix="market",
+        non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+    )
+    generator.anchor_probability_tolerance = 0.05
+
+    transformed = generator.fit_transform(pl.DataFrame(rows))
+    home = transformed.filter(pl.col("team_id") == "home").sort("game_id")
+
+    assert home["player_predicted_performance_market"].to_list() == pytest.approx([0.5, 0.75])
+
+
 def test_staged_future_transform_does_not_consume_unobserved_market() -> None:
     historical = pl.DataFrame(
         {
