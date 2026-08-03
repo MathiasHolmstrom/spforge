@@ -369,3 +369,118 @@ def test_linear_team_pair_anchor_rejects_player_rating_terms() -> None:
 
     with pytest.raises(ValueError, match="only support team, opponent"):
         generator.fit_transform(frame)
+
+
+@pytest.mark.parametrize("frame_type", ["pandas", "polars"])
+def test_linear_entity_anchor_projects_each_player_independently(
+    frame_type: str,
+) -> None:
+    rows = []
+    market_by_player = {"h1": 7.0, "h2": 3.0, "a1": 6.0, "a2": 4.0}
+    for game_id, day in ((1, "2025-01-01"), (2, "2025-01-02")):
+        for team_id, player_ids in (("home", ("h1", "h2")), ("away", ("a1", "a2"))):
+            for player_id in player_ids:
+                rows.append(
+                    {
+                        "game_id": game_id,
+                        "date": day,
+                        "team_id": team_id,
+                        "player_id": player_id,
+                        "market_rate": market_by_player[player_id],
+                        "actual_rate": 5.0,
+                        "projected": 0.5,
+                        "update": 1.0,
+                        "actual_weight": 1.0,
+                        "role_context": 1.0,
+                    }
+                )
+    frame = pl.DataFrame(rows)
+    if frame_type == "pandas":
+        frame = frame.to_pandas()
+
+    generator = StagedPlayerPerformanceRatingGenerator(
+        performance_column="market_rate",
+        performance_coefficients={"player_rating": 1.0, "role_context": 1.0},
+        target_model="linear",
+        fit_intercept=False,
+        use_off_def_split=False,
+        scale_participation_weights=False,
+        auto_scale_participation_weights=False,
+        rating_change_multiplier_offense=0.0,
+        confidence_weight=0.0,
+        start_harcoded_start_rating=4.0,
+        anchor_performance_column="market_rate",
+        anchor_update_weight_column="update",
+        anchor_tolerance=0.1,
+        anchor_projection="linear_entity",
+        post_match_performance_column="actual_rate",
+        post_match_participation_weight_column="actual_weight",
+        post_match_performance_coefficients={"player_rating": 1.0},
+        column_names=ColumnNames(
+            match_id="game_id",
+            team_id="team_id",
+            player_id="player_id",
+            start_date="date",
+            participation_weight="actual_weight",
+            projected_participation_weight="projected",
+        ),
+        output_suffix="market",
+        non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+    )
+
+    transformed = generator.fit_transform(frame)
+    if isinstance(transformed, pd.DataFrame):
+        transformed = pl.from_pandas(transformed)
+    predictions = transformed.select(
+        "game_id", "player_id", "player_predicted_performance_market"
+    ).sort(["game_id", "player_id"])
+
+    assert predictions.filter(pl.col("game_id") == 1)[
+        "player_predicted_performance_market"
+    ].to_list() == pytest.approx([5.0, 5.0, 5.0, 5.0])
+    assert predictions.filter(pl.col("game_id") == 2)[
+        "player_predicted_performance_market"
+    ].to_list() == pytest.approx([5.9, 4.1, 6.9, 3.1])
+
+
+def test_linear_entity_anchor_requires_player_rating_term() -> None:
+    generator = StagedPlayerPerformanceRatingGenerator(
+        performance_column="market_rate",
+        performance_coefficients={"role_context": 1.0},
+        target_model="linear",
+        fit_intercept=False,
+        use_off_def_split=False,
+        start_harcoded_start_rating=4.0,
+        anchor_performance_column="market_rate",
+        anchor_update_weight_column="update",
+        anchor_tolerance=0.1,
+        anchor_projection="linear_entity",
+        post_match_performance_column="actual_rate",
+        post_match_participation_weight_column="actual_weight",
+        post_match_performance_coefficients={"player_rating": 1.0},
+        column_names=ColumnNames(
+            match_id="game_id",
+            team_id="team_id",
+            player_id="player_id",
+            start_date="date",
+            participation_weight="actual_weight",
+            projected_participation_weight="projected",
+        ),
+    )
+    frame = pl.DataFrame(
+        {
+            "game_id": [1, 1],
+            "date": ["2025-01-01", "2025-01-01"],
+            "team_id": ["home", "away"],
+            "player_id": ["h", "a"],
+            "market_rate": [5.0, 5.0],
+            "actual_rate": [5.0, 5.0],
+            "projected": [1.0, 1.0],
+            "update": [1.0, 1.0],
+            "actual_weight": [1.0, 1.0],
+            "role_context": [1.0, 1.0],
+        }
+    )
+
+    with pytest.raises(ValueError, match="non-zero player_rating term"):
+        generator.fit_transform(frame)

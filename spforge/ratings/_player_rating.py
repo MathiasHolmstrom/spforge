@@ -4842,7 +4842,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         anchor_probability_tolerance: float | None = None,
         anchor_tolerance: float | None = None,
         anchor_projection: Literal[
-            "probability_difference", "linear_team_pair"
+            "probability_difference", "linear_team_pair", "linear_entity"
         ] = "probability_difference",
         post_match_performance_column: str,
         post_match_participation_weight_column: str,
@@ -4880,6 +4880,13 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
                 raise ValueError("anchor_tolerance must be non-negative")
             resolved_anchor_tolerance = float(anchor_tolerance)
             anchor_projection_mode = 1
+        elif anchor_projection == "linear_entity":
+            if anchor_tolerance is None:
+                raise ValueError("linear_entity anchors require anchor_tolerance")
+            if anchor_tolerance < 0.0:
+                raise ValueError("Linear anchor tolerance must be non-negative")
+            resolved_anchor_tolerance = float(anchor_tolerance)
+            anchor_projection_mode = 2
         else:
             raise ValueError(f"Unsupported anchor_projection: {anchor_projection!r}")
         if not post_match_performance_column:

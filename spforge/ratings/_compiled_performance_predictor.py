@@ -41,6 +41,7 @@ _RATING_UPDATE_RELATION_MODE_SCHEDULE_OVERLAP = 1
 
 _STAGED_ANCHOR_PROBABILITY_DIFFERENCE = 0
 _STAGED_ANCHOR_LINEAR_TEAM_PAIR = 1
+_STAGED_ANCHOR_LINEAR_ENTITY = 2
 
 
 @dataclass(slots=True)
@@ -214,6 +215,32 @@ def run_staged_historical_rating_kernel(
                 "Linear-team-pair staged anchors only support team, opponent, "
                 f"and team-difference rating terms; got feature ids {sorted(unsupported)}"
             )
+    elif anchor_projection_mode == _STAGED_ANCHOR_LINEAR_ENTITY:
+        if compiled_predictor.target_model_id != _TARGET_MODEL_IDS["linear"]:
+            raise ValueError("Linear-entity staged anchors require a linear target model")
+        if anchor_tolerance < 0.0:
+            raise ValueError("Linear anchor tolerance must be non-negative")
+        unsupported = {
+            int(feature_id)
+            for feature_id in compiled_predictor.feature_ids
+            if feature_id < _EXTRA_FEATURE_OFFSET and int(feature_id) != 0
+        }
+        if unsupported:
+            raise ValueError(
+                "Linear-entity staged anchors only support player_rating and "
+                f"non-rating context terms; got feature ids {sorted(unsupported)}"
+            )
+        entity_coefficient = sum(
+            float(coefficient)
+            for feature_id, coefficient in zip(
+                compiled_predictor.feature_ids,
+                compiled_predictor.coefficients,
+                strict=False,
+            )
+            if int(feature_id) == 0
+        )
+        if abs(entity_coefficient) <= 1.0e-12:
+            raise ValueError("Linear-entity staged anchors require a non-zero player_rating term")
     else:
         raise ValueError(f"Unknown staged anchor projection mode: {anchor_projection_mode}")
     required = {
@@ -2424,6 +2451,18 @@ def _staged_linear_team_pair_coefficients(
 
 
 @njit(cache=True)
+def _staged_linear_entity_coefficient(
+    feature_ids: np.ndarray,
+    coefficients: np.ndarray,
+) -> float:
+    coefficient = 0.0
+    for index in range(feature_ids.shape[0]):
+        if feature_ids[index] == 0:
+            coefficient += coefficients[index]
+    return coefficient
+
+
+@njit(cache=True)
 def _apply_staged_side_anchor(
     side: int,
     change: float,
@@ -2546,6 +2585,8 @@ def _run_staged_historical_rating_kernel(
     linear_team_coefficient, linear_opponent_coefficient = _staged_linear_team_pair_coefficients(
         feature_ids, coefficients
     )
+    linear_entity_coefficient = _staged_linear_entity_coefficient(feature_ids, coefficients)
+    occurrence_predictions = np.empty(n_occurrences, dtype=np.float64)
 
     for match_index in range(n_matches):
         update_index = match_update_indices[match_index]
@@ -2629,42 +2670,45 @@ def _run_staged_historical_rating_kernel(
             False,
             use_projected_participation_weight,
         )
-        side1_prediction = _staged_side_prediction(
-            side1,
-            feature_ids,
-            coefficients,
-            intercept,
-            reference_rating,
-            target_model_id,
-            min_prediction,
-            max_prediction,
-            zero_inflated_probability,
-            side_starts,
-            side_lengths,
-            player_indices,
-            extra_values,
-            off_ratings,
-            side1_rating,
-            side2_rating,
-        )
-        side2_prediction = _staged_side_prediction(
-            side2,
-            feature_ids,
-            coefficients,
-            intercept,
-            reference_rating,
-            target_model_id,
-            min_prediction,
-            max_prediction,
-            zero_inflated_probability,
-            side_starts,
-            side_lengths,
-            player_indices,
-            extra_values,
-            off_ratings,
-            side2_rating,
-            side1_rating,
-        )
+        side1_prediction = math.nan
+        side2_prediction = math.nan
+        if anchor_projection_mode != _STAGED_ANCHOR_LINEAR_ENTITY:
+            side1_prediction = _staged_side_prediction(
+                side1,
+                feature_ids,
+                coefficients,
+                intercept,
+                reference_rating,
+                target_model_id,
+                min_prediction,
+                max_prediction,
+                zero_inflated_probability,
+                side_starts,
+                side_lengths,
+                player_indices,
+                extra_values,
+                off_ratings,
+                side1_rating,
+                side2_rating,
+            )
+            side2_prediction = _staged_side_prediction(
+                side2,
+                feature_ids,
+                coefficients,
+                intercept,
+                reference_rating,
+                target_model_id,
+                min_prediction,
+                max_prediction,
+                zero_inflated_probability,
+                side_starts,
+                side_lengths,
+                player_indices,
+                extra_values,
+                off_ratings,
+                side2_rating,
+                side1_rating,
+            )
 
         for side, prediction, team_rating, opponent_rating in (
             (side1, side1_prediction, side1_rating, side2_rating),
@@ -2674,135 +2718,179 @@ def _run_staged_historical_rating_kernel(
             end = start + side_lengths[side]
             for position in range(start, end):
                 player_index = player_indices[position]
+                player_prediction = prediction
+                if anchor_projection_mode == _STAGED_ANCHOR_LINEAR_ENTITY:
+                    player_prediction = _predict_compiled_performance(
+                        feature_ids,
+                        coefficients,
+                        off_ratings[player_index],
+                        team_rating,
+                        opponent_rating,
+                        extra_values[position],
+                        intercept,
+                        reference_rating,
+                        target_model_id,
+                        min_prediction,
+                        max_prediction,
+                        zero_inflated_probability,
+                    )
+                occurrence_predictions[position] = player_prediction
                 out_player_indices[output_position] = player_index
                 out_team_side_indices[output_position] = side
                 out_pre_off[output_position] = off_ratings[player_index]
                 out_pre_def[output_position] = def_ratings[player_index]
-                out_pred_off[output_position] = prediction
-                out_pred_def[output_position] = prediction
+                out_pred_off[output_position] = player_prediction
+                out_pred_def[output_position] = player_prediction
                 out_team_ratings[output_position] = team_rating
                 out_opponent_ratings[output_position] = opponent_rating
                 output_position += 1
 
-        target1 = _staged_side_target(
-            side1,
-            side_starts,
-            side_lengths,
-            anchor_performance,
-            anchor_performance_valid,
-        )
-        target2 = _staged_side_target(
-            side2,
-            side_starts,
-            side_lengths,
-            anchor_performance,
-            anchor_performance_valid,
-        )
-        if (
-            anchor_updates_enabled
-            and math.isfinite(target1)
-            and math.isfinite(target2)
-            and math.isfinite(side1_prediction)
-            and math.isfinite(side2_prediction)
-        ):
+        if anchor_projection_mode == _STAGED_ANCHOR_LINEAR_ENTITY:
+            if anchor_updates_enabled and abs(linear_entity_coefficient) > 1.0e-12:
+                for side in (side1, side2):
+                    start = side_starts[side]
+                    end = start + side_lengths[side]
+                    for position in range(start, end):
+                        weight = anchor_update_weight[position]
+                        prediction = occurrence_predictions[position]
+                        if (
+                            anchor_performance_valid[position]
+                            and math.isfinite(anchor_performance[position])
+                            and math.isfinite(prediction)
+                            and math.isfinite(weight)
+                            and weight > 0.0
+                        ):
+                            adjusted_target = _staged_tolerance_target(
+                                prediction,
+                                anchor_performance[position],
+                                anchor_tolerance,
+                            )
+                            player_change = (
+                                (adjusted_target - prediction) / linear_entity_coefficient * weight
+                            )
+                            player_index = player_indices[position]
+                            off_ratings[player_index] += player_change
+                            def_ratings[player_index] += player_change
+        else:
+            target1 = _staged_side_target(
+                side1,
+                side_starts,
+                side_lengths,
+                anchor_performance,
+                anchor_performance_valid,
+            )
+            target2 = _staged_side_target(
+                side2,
+                side_starts,
+                side_lengths,
+                anchor_performance,
+                anchor_performance_valid,
+            )
             if (
-                anchor_projection_mode == _STAGED_ANCHOR_PROBABILITY_DIFFERENCE
-                and abs(beta) > 1.0e-12
+                anchor_updates_enabled
+                and math.isfinite(target1)
+                and math.isfinite(target2)
+                and math.isfinite(side1_prediction)
+                and math.isfinite(side2_prediction)
             ):
-                bounded_pred1 = min(max(side1_prediction, 1.0e-12), 1.0 - 1.0e-12)
-                bounded_pred2 = min(max(side2_prediction, 1.0e-12), 1.0 - 1.0e-12)
-                bounded_target1 = min(
-                    max(
-                        _staged_tolerance_target(
-                            bounded_pred1,
-                            target1,
-                            anchor_tolerance,
+                if (
+                    anchor_projection_mode == _STAGED_ANCHOR_PROBABILITY_DIFFERENCE
+                    and abs(beta) > 1.0e-12
+                ):
+                    bounded_pred1 = min(max(side1_prediction, 1.0e-12), 1.0 - 1.0e-12)
+                    bounded_pred2 = min(max(side2_prediction, 1.0e-12), 1.0 - 1.0e-12)
+                    bounded_target1 = min(
+                        max(
+                            _staged_tolerance_target(
+                                bounded_pred1,
+                                target1,
+                                anchor_tolerance,
+                            ),
+                            1.0e-12,
                         ),
-                        1.0e-12,
-                    ),
-                    1.0 - 1.0e-12,
-                )
-                bounded_target2 = min(
-                    max(
-                        _staged_tolerance_target(
-                            bounded_pred2,
-                            target2,
-                            anchor_tolerance,
+                        1.0 - 1.0e-12,
+                    )
+                    bounded_target2 = min(
+                        max(
+                            _staged_tolerance_target(
+                                bounded_pred2,
+                                target2,
+                                anchor_tolerance,
+                            ),
+                            1.0e-12,
                         ),
-                        1.0e-12,
-                    ),
-                    1.0 - 1.0e-12,
-                )
-                residual1 = (
-                    math.log(bounded_target1 / (1.0 - bounded_target1))
-                    - math.log(bounded_pred1 / (1.0 - bounded_pred1))
-                ) / beta
-                residual2 = (
-                    math.log(bounded_target2 / (1.0 - bounded_target2))
-                    - math.log(bounded_pred2 / (1.0 - bounded_pred2))
-                ) / beta
-                difference_change = 0.5 * (residual1 - residual2)
-                _apply_staged_side_anchor(
-                    side1,
-                    0.5 * difference_change,
-                    side_starts,
-                    side_lengths,
-                    player_indices,
-                    anchor_update_weight,
-                    off_ratings,
-                    def_ratings,
-                )
-                _apply_staged_side_anchor(
-                    side2,
-                    -0.5 * difference_change,
-                    side_starts,
-                    side_lengths,
-                    player_indices,
-                    anchor_update_weight,
-                    off_ratings,
-                    def_ratings,
-                )
-            elif anchor_projection_mode == _STAGED_ANCHOR_LINEAR_TEAM_PAIR:
-                adjusted_target1 = _staged_tolerance_target(
-                    side1_prediction,
-                    target1,
-                    anchor_tolerance,
-                )
-                adjusted_target2 = _staged_tolerance_target(
-                    side2_prediction,
-                    target2,
-                    anchor_tolerance,
-                )
-                residual1 = adjusted_target1 - side1_prediction
-                residual2 = adjusted_target2 - side2_prediction
-                common_coefficient = linear_team_coefficient + linear_opponent_coefficient
-                difference_coefficient = linear_team_coefficient - linear_opponent_coefficient
-                common_change = 0.0
-                difference_change = 0.0
-                if abs(common_coefficient) > 1.0e-12:
-                    common_change = 0.5 * (residual1 + residual2) / common_coefficient
-                if abs(difference_coefficient) > 1.0e-12:
-                    difference_change = 0.5 * (residual1 - residual2) / difference_coefficient
-                _apply_staged_side_anchor(
-                    side1,
-                    common_change + difference_change,
-                    side_starts,
-                    side_lengths,
-                    player_indices,
-                    anchor_update_weight,
-                    off_ratings,
-                    def_ratings,
-                )
-                _apply_staged_side_anchor(
-                    side2,
-                    common_change - difference_change,
-                    side_starts,
-                    side_lengths,
-                    player_indices,
-                    anchor_update_weight,
-                    off_ratings,
-                    def_ratings,
-                )
+                        1.0 - 1.0e-12,
+                    )
+                    residual1 = (
+                        math.log(bounded_target1 / (1.0 - bounded_target1))
+                        - math.log(bounded_pred1 / (1.0 - bounded_pred1))
+                    ) / beta
+                    residual2 = (
+                        math.log(bounded_target2 / (1.0 - bounded_target2))
+                        - math.log(bounded_pred2 / (1.0 - bounded_pred2))
+                    ) / beta
+                    difference_change = 0.5 * (residual1 - residual2)
+                    _apply_staged_side_anchor(
+                        side1,
+                        0.5 * difference_change,
+                        side_starts,
+                        side_lengths,
+                        player_indices,
+                        anchor_update_weight,
+                        off_ratings,
+                        def_ratings,
+                    )
+                    _apply_staged_side_anchor(
+                        side2,
+                        -0.5 * difference_change,
+                        side_starts,
+                        side_lengths,
+                        player_indices,
+                        anchor_update_weight,
+                        off_ratings,
+                        def_ratings,
+                    )
+                elif anchor_projection_mode == _STAGED_ANCHOR_LINEAR_TEAM_PAIR:
+                    adjusted_target1 = _staged_tolerance_target(
+                        side1_prediction,
+                        target1,
+                        anchor_tolerance,
+                    )
+                    adjusted_target2 = _staged_tolerance_target(
+                        side2_prediction,
+                        target2,
+                        anchor_tolerance,
+                    )
+                    residual1 = adjusted_target1 - side1_prediction
+                    residual2 = adjusted_target2 - side2_prediction
+                    common_coefficient = linear_team_coefficient + linear_opponent_coefficient
+                    difference_coefficient = linear_team_coefficient - linear_opponent_coefficient
+                    common_change = 0.0
+                    difference_change = 0.0
+                    if abs(common_coefficient) > 1.0e-12:
+                        common_change = 0.5 * (residual1 + residual2) / common_coefficient
+                    if abs(difference_coefficient) > 1.0e-12:
+                        difference_change = 0.5 * (residual1 - residual2) / difference_coefficient
+                    _apply_staged_side_anchor(
+                        side1,
+                        common_change + difference_change,
+                        side_starts,
+                        side_lengths,
+                        player_indices,
+                        anchor_update_weight,
+                        off_ratings,
+                        def_ratings,
+                    )
+                    _apply_staged_side_anchor(
+                        side2,
+                        common_change - difference_change,
+                        side_starts,
+                        side_lengths,
+                        player_indices,
+                        anchor_update_weight,
+                        off_ratings,
+                        def_ratings,
+                    )
 
         side1_rating, _ = _side_team_rating(
             side1,
