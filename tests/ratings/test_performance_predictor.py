@@ -7,6 +7,7 @@ import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
+import spforge.ratings._compiled_performance_predictor as compiled_performance_predictor
 from spforge.data_structures import ColumnNames
 from spforge.ratings import (
     PerformancePredictor,
@@ -52,6 +53,47 @@ class _MappingPathPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenera
             team=team,
         )
         return float(self._performance_predictor.predict(features))
+
+
+def test_initialize_side_start_ratings_calculates_shared_quantile_once(monkeypatch):
+    quantile_calls = 0
+
+    def _fake_league_start_rating(*_args):
+        nonlocal quantile_calls
+        quantile_calls += 1
+        return 0.25
+
+    monkeypatch.setattr(
+        compiled_performance_predictor,
+        "_league_start_rating_numba",
+        _fake_league_start_rating,
+    )
+    off_ratings = np.zeros(4, dtype=np.float64)
+    def_ratings = np.zeros(4, dtype=np.float64)
+    last_day = np.full(4, -1, dtype=np.int64)
+
+    compiled_performance_predictor._initialize_side_start_ratings.py_func(
+        0,
+        1,
+        np.array([0], dtype=np.int64),
+        np.array([4], dtype=np.int64),
+        np.arange(4, dtype=np.int64),
+        np.full(4, np.nan, dtype=np.float64),
+        off_ratings,
+        def_ratings,
+        last_day,
+        last_day.copy(),
+        0.0,
+        np.nan,
+        True,
+        0.25,
+        1,
+        365,
+    )
+
+    assert quantile_calls == 1
+    assert off_ratings.tolist() == [0.25] * 4
+    assert def_ratings.tolist() == [0.25] * 4
 
 
 def test_performance_predictor__uses_sigmoid_by_default():

@@ -1238,6 +1238,8 @@ def _run_weighted_mse_direct_kernel(
     )
     pending_position = 0
     last_update_index = -1
+    cached_league_start_rating = math.nan
+    cached_start_day = -1
 
     gradient = np.zeros(feature_ids.shape[0], dtype=np.float64)
     intercept_gradient_sum = 0.0
@@ -1280,12 +1282,17 @@ def _run_weighted_mse_direct_kernel(
             )
             pending_position = 0
             last_update_index = update_index
+            cached_league_start_rating = math.nan
+            cached_start_day = -1
 
         side1 = match_index * 2
         side2 = side1 + 1
         day_number = match_day_numbers[match_index]
+        if cached_start_day != day_number:
+            cached_league_start_rating = math.nan
+            cached_start_day = day_number
 
-        _initialize_side_start_ratings(
+        cached_league_start_rating = _initialize_side_start_ratings(
             side1,
             day_number,
             side_starts,
@@ -1302,8 +1309,9 @@ def _run_weighted_mse_direct_kernel(
             start_league_quantile,
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
+            cached_league_start_rating,
         )
-        _initialize_side_start_ratings(
+        cached_league_start_rating = _initialize_side_start_ratings(
             side2,
             day_number,
             side_starts,
@@ -1320,6 +1328,7 @@ def _run_weighted_mse_direct_kernel(
             start_league_quantile,
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
+            cached_league_start_rating,
         )
 
         side1_off_rating, side1_def_rating = _side_team_rating(
@@ -2084,9 +2093,11 @@ def _initialize_side_start_ratings(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
-) -> None:
+    cached_league_start_rating: float = math.nan,
+) -> float:
     start = side_starts[side_index]
     length = side_lengths[side_index]
+    shared_league_start_rating = cached_league_start_rating
     for item in range(length):
         occurrence_index = start + item
         player_index = player_indices[occurrence_index]
@@ -2100,21 +2111,24 @@ def _initialize_side_start_ratings(
         elif math.isfinite(player_start_rating):
             start_rating = player_start_rating
         else:
-            start_rating = _league_start_rating_numba(
-                current_day,
-                off_ratings,
-                off_last_day,
-                default_start_rating,
-                hardcoded_start_rating,
-                start_use_league_quantile,
-                start_league_quantile,
-                start_min_count_for_percentiles,
-                start_max_days_ago_league_entities,
-            )
+            if not math.isfinite(shared_league_start_rating):
+                shared_league_start_rating = _league_start_rating_numba(
+                    current_day,
+                    off_ratings,
+                    off_last_day,
+                    default_start_rating,
+                    hardcoded_start_rating,
+                    start_use_league_quantile,
+                    start_league_quantile,
+                    start_min_count_for_percentiles,
+                    start_max_days_ago_league_entities,
+                )
+            start_rating = shared_league_start_rating
         if initialize_offense:
             off_ratings[player_index] = start_rating
         if initialize_defense:
             def_ratings[player_index] = start_rating
+    return shared_league_start_rating
 
 
 @njit(cache=True)
@@ -2580,6 +2594,8 @@ def _run_staged_historical_rating_kernel(
     pending_position = 0
     output_position = 0
     last_update_index = -1
+    cached_league_start_rating = math.nan
+    cached_start_day = -1
     empty_graph = np.empty((0, 0), dtype=np.float64)
     beta = _staged_team_difference_coefficient(feature_ids, coefficients)
     linear_team_coefficient, linear_opponent_coefficient = _staged_linear_team_pair_coefficients(
@@ -2623,13 +2639,18 @@ def _run_staged_historical_rating_kernel(
                 0.0,
             )
             pending_position = 0
+            cached_league_start_rating = math.nan
+            cached_start_day = -1
         last_update_index = update_index
 
         side1 = match_index * 2
         side2 = side1 + 1
         day_number = match_day_numbers[match_index]
+        if cached_start_day != day_number:
+            cached_league_start_rating = math.nan
+            cached_start_day = day_number
         for side in (side1, side2):
-            _initialize_side_start_ratings(
+            cached_league_start_rating = _initialize_side_start_ratings(
                 side,
                 day_number,
                 side_starts,
@@ -2646,6 +2667,7 @@ def _run_staged_historical_rating_kernel(
                 start_league_quantile,
                 start_min_count_for_percentiles,
                 start_max_days_ago_league_entities,
+                cached_league_start_rating,
             )
 
         side1_rating, _ = _side_team_rating(
@@ -3095,6 +3117,8 @@ def _run_historical_rating_kernel(
     pending_position = 0
     output_position = 0
     last_update_index = -1
+    cached_league_start_rating = math.nan
+    cached_start_day = -1
 
     for match_index in range(n_matches):
         update_index = match_update_indices[match_index]
@@ -3132,12 +3156,17 @@ def _run_historical_rating_kernel(
             )
             pending_position = 0
             last_update_index = update_index
+            cached_league_start_rating = math.nan
+            cached_start_day = -1
 
         side1 = match_index * 2
         side2 = side1 + 1
         day_number = match_day_numbers[match_index]
+        if cached_start_day != day_number:
+            cached_league_start_rating = math.nan
+            cached_start_day = day_number
 
-        _initialize_side_start_ratings(
+        cached_league_start_rating = _initialize_side_start_ratings(
             side1,
             day_number,
             side_starts,
@@ -3154,8 +3183,9 @@ def _run_historical_rating_kernel(
             start_league_quantile,
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
+            cached_league_start_rating,
         )
-        _initialize_side_start_ratings(
+        cached_league_start_rating = _initialize_side_start_ratings(
             side2,
             day_number,
             side_starts,
@@ -3172,6 +3202,7 @@ def _run_historical_rating_kernel(
             start_league_quantile,
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
+            cached_league_start_rating,
         )
 
         side1_off_rating, side1_def_rating = _side_team_rating(
