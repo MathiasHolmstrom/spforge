@@ -191,6 +191,31 @@ class PredictedPerformanceOptimizer:
             PreparedPredictionSampleBatchCollector,
         ):
             prepared_sample_input = working_generator._prepare_prediction_sample_batch_input(df)
+        if self.fit_features == [] and not self.fit_intercept:
+            loss, _, pass_predictor = self._evaluate(
+                df=df,
+                working_generator=working_generator,
+                prepared_sample_input=prepared_sample_input,
+                coefficients=coefficients,
+                intercept=intercept,
+            )
+            result_generator = copy.deepcopy(self.rating_generator)
+            result_predictor = self._ensure_performance_predictor(result_generator)
+            self._restore_predictor_state(
+                result_predictor,
+                self._copy_predictor_state(pass_predictor),
+            )
+            result_predictor.coefficients = dict(coefficients)
+            result_predictor.intercept = float(intercept)
+            result_predictor.fit_features = []
+            result_predictor._target_model_explicit = False
+            return PredictedPerformanceOptimizationResult(
+                coefficients=dict(coefficients),
+                intercept=float(intercept),
+                loss_history=[float(loss)],
+                n_iterations=1,
+                rating_generator=result_generator,
+            )
         if (
             self.loss == "weighted_mse"
             and prepared_sample_input is not None

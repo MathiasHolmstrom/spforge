@@ -1080,12 +1080,36 @@ def test_predicted_performance_optimizer__empty_fit_features_freezes_all_coeffic
         rating_generator=gen,
         fit_features=[],
         fit_intercept=False,
-        max_iterations=2,
+        max_iterations=100,
     ).optimize(df)
 
     assert result.coefficients == initial_coefficients
     assert result.intercept == initial_intercept
-    assert result.n_iterations >= 1
+    assert result.n_iterations == 1
+
+
+def test_predicted_performance_optimizer__frozen_predictor_skips_gradient_kernel(
+    monkeypatch,
+):
+    gen, df = _build_three_coefficient_optimizer()
+
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("frozen predictor must not evaluate gradients")
+
+    monkeypatch.setattr(
+        gen,
+        "_evaluate_weighted_mse_gradient_with_fixed_performance_predictor",
+        fail_if_called,
+    )
+
+    result = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        fit_features=[],
+        fit_intercept=False,
+    ).optimize(df)
+
+    assert result.n_iterations == 1
+    assert np.isfinite(result.loss_history[0])
 
 
 def test_performance_rating_generator__prediction_samples_are_offense_only():
