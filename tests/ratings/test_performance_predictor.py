@@ -78,6 +78,7 @@ def test_initialize_side_start_ratings_calculates_shared_quantile_once(monkeypat
         np.array([0], dtype=np.int64),
         np.array([4], dtype=np.int64),
         np.arange(4, dtype=np.int64),
+        np.zeros(4, dtype=np.int64),
         np.full(4, np.nan, dtype=np.float64),
         off_ratings,
         def_ratings,
@@ -89,6 +90,7 @@ def test_initialize_side_start_ratings_calculates_shared_quantile_once(monkeypat
         0.25,
         1,
         365,
+        np.full(5, np.nan, dtype=np.float64),
     )
 
     assert quantile_calls == 1
@@ -1426,6 +1428,7 @@ def test_predicted_performance_optimizer__uses_encoded_sample_path(monkeypatch):
         start_date="dt",
         update_match_id="mid",
         participation_weight="pw",
+        league="position",
     )
     df = pl.DataFrame(
         {
@@ -1435,6 +1438,7 @@ def test_predicted_performance_optimizer__uses_encoded_sample_path(monkeypatch):
             "dt": ["2024-05-01", "2024-05-01", "2024-05-02", "2024-05-02"],
             "perf": [0.1, 0.2, 0.3, 0.4],
             "pw": [1.0, 1.0, 1.0, 1.0],
+            "position": ["A", "B", "A", "B"],
         }
     )
     gen = PlayerPerformanceRatingGenerator(
@@ -1446,6 +1450,9 @@ def test_predicted_performance_optimizer__uses_encoded_sample_path(monkeypatch):
         ),
         use_off_def_split=False,
         rating_mean_adjustment_enabled=False,
+        start_use_league_quantile=True,
+        start_league_quantile=0.25,
+        start_min_count_for_percentiles=1,
     )
 
     def fail_build_features(*_args, **_kwargs):
@@ -2515,6 +2522,7 @@ def test_performance_rating_generator__direct_encoded_path_uses_league_quantile_
         participation_weight="pw",
         projected_participation_weight="ppw",
         defense_participation_weight="dpw",
+        league="position",
     )
     df = pl.DataFrame(
         {
@@ -2541,6 +2549,7 @@ def test_performance_rating_generator__direct_encoded_path_uses_league_quantile_
             "ppw": [0.95, 0.75, 1.0, 0.85, 0.95, 0.75, 1.0, 0.85, 0.95, 0.7, 0.8, 0.85],
             "dpw": [0.9, 0.7, 0.95, 0.8, 0.9, 0.7, 0.95, 0.8, 0.9, 0.65, 0.75, 0.8],
             "home": [1.0, 1.0, 0.0, 0.0] * 3,
+            "position": ["A", "A", "B", "B"] * 3,
         }
     )
     generator_kwargs = dict(
