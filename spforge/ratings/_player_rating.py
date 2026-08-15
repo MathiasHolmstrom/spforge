@@ -275,6 +275,12 @@ class PlayerRatingGenerator(RatingGenerator):
         rating_mean_adjustment_check_frequency: int = 50,
         rating_mean_adjustment_active_days: int = 250,
         defense_performance_column: str | None = None,
+        defense_position_group_column: str | None = None,
+        defense_participation_weight_multipliers: dict[str, float] | None = None,
+        defense_update_participation_weight_multipliers: dict[str, float] | None = None,
+        defense_projection_participation_weight_multipliers: dict[str, float] | None = None,
+        defense_event_credit_column: str | None = None,
+        defense_event_credit_multiplier: float = 0.0,
         auto_scale_defense_performance: bool = False,
         defense_performance_weights: list[ColumnWeight] | None = None,
         defense_performance_manager: PerformanceManager | None = None,
@@ -408,6 +414,56 @@ class PlayerRatingGenerator(RatingGenerator):
             self._rating_mean_adjustment_target = 1000.0
 
         self.defense_performance_column = defense_performance_column
+        self.defense_position_group_column = defense_position_group_column
+        self.defense_participation_weight_multipliers = {
+            str(group): float(multiplier)
+            for group, multiplier in (defense_participation_weight_multipliers or {}).items()
+        }
+        if any(
+            not math.isfinite(multiplier) or multiplier < 0.0
+            for multiplier in self.defense_participation_weight_multipliers.values()
+        ):
+            raise ValueError(
+                "defense_participation_weight_multipliers must be finite and non-negative"
+            )
+        self.defense_update_participation_weight_multipliers = (
+            {
+                str(group): float(multiplier)
+                for group, multiplier in defense_update_participation_weight_multipliers.items()
+            }
+            if defense_update_participation_weight_multipliers is not None
+            else None
+        )
+        self.defense_projection_participation_weight_multipliers = (
+            {
+                str(group): float(multiplier)
+                for group, multiplier in defense_projection_participation_weight_multipliers.items()
+            }
+            if defense_projection_participation_weight_multipliers is not None
+            else None
+        )
+        for name, multipliers in (
+            (
+                "defense_update_participation_weight_multipliers",
+                self.defense_update_participation_weight_multipliers,
+            ),
+            (
+                "defense_projection_participation_weight_multipliers",
+                self.defense_projection_participation_weight_multipliers,
+            ),
+        ):
+            if multipliers is not None and any(
+                not math.isfinite(multiplier) or multiplier < 0.0
+                for multiplier in multipliers.values()
+            ):
+                raise ValueError(f"{name} must be finite and non-negative")
+        self.defense_event_credit_column = defense_event_credit_column
+        self.defense_event_credit_multiplier = float(defense_event_credit_multiplier)
+        if (
+            not math.isfinite(self.defense_event_credit_multiplier)
+            or self.defense_event_credit_multiplier < 0.0
+        ):
+            raise ValueError("defense_event_credit_multiplier must be finite and non-negative")
         self.auto_scale_defense_performance = bool(auto_scale_defense_performance)
         self.defense_performance_weights = defense_performance_weights
         self.defense_lower_is_better = bool(defense_lower_is_better)
@@ -715,7 +771,13 @@ class PlayerRatingGenerator(RatingGenerator):
         ):
             denom = float(self._projected_participation_weight_max)
             df = df.with_columns(
-                (pl.col(cn.projected_participation_weight) / denom)
+                (
+                    self._defense_position_weight_expression(
+                        cn.projected_participation_weight,
+                        multipliers=self._defense_projection_multipliers(),
+                    )
+                    / denom
+                )
                 .clip(0.0, 1.0)
                 .alias(_SCALED_PPW)
             )
@@ -728,7 +790,9 @@ class PlayerRatingGenerator(RatingGenerator):
         ):
             denom = float(self._defense_participation_weight_max)
             df = df.with_columns(
-                (pl.col(cn.defense_participation_weight) / denom).clip(0.0, 1.0).alias(_SCALED_DPW)
+                (self._defense_realized_weight_expression(cn.defense_participation_weight) / denom)
+                .clip(0.0, 1.0)
+                .alias(_SCALED_DPW)
             )
 
         if (
@@ -739,12 +803,68 @@ class PlayerRatingGenerator(RatingGenerator):
         ):
             denom = float(self._projected_defense_participation_weight_max)
             df = df.with_columns(
-                (pl.col(cn.projected_defense_participation_weight) / denom)
+                (
+                    self._defense_position_weight_expression(
+                        cn.projected_defense_participation_weight,
+                        multipliers=self._defense_projection_multipliers(),
+                    )
+                    / denom
+                )
                 .clip(0.0, 1.0)
                 .alias(_SCALED_PDPW)
             )
 
         return df
+
+    def _defense_update_multipliers(self) -> dict[str, float]:
+        return (
+            self.defense_update_participation_weight_multipliers
+            if self.defense_update_participation_weight_multipliers is not None
+            else self.defense_participation_weight_multipliers
+        )
+
+    def _defense_projection_multipliers(self) -> dict[str, float]:
+        return (
+            self.defense_projection_participation_weight_multipliers
+            if self.defense_projection_participation_weight_multipliers is not None
+            else self.defense_participation_weight_multipliers
+        )
+
+    def _defense_position_weight_expression(
+        self,
+        weight_column: str,
+        *,
+        multipliers: dict[str, float],
+    ) -> pl.Expr:
+        expr = pl.col(weight_column).cast(pl.Float64)
+        if not self.defense_position_group_column or not multipliers:
+            return expr
+        multiplier = pl.lit(1.0)
+        for group, value in multipliers.items():
+            multiplier = (
+                pl.when(pl.col(self.defense_position_group_column) == group)
+                .then(pl.lit(float(value)))
+                .otherwise(multiplier)
+            )
+        return expr * multiplier
+
+    def _defense_realized_weight_expression(self, weight_column: str) -> pl.Expr:
+        """Apply position responsibility and observed event credit to updates.
+
+        Event credit deliberately affects only realized defensive update
+        weight. Projected team aggregation remains prediction-time safe and
+        cannot depend on who will receive a future box-score credit.
+        """
+        expr = self._defense_position_weight_expression(
+            weight_column,
+            multipliers=self._defense_update_multipliers(),
+        )
+        if not self.defense_event_credit_column:
+            return expr
+        return expr + (
+            pl.col(self.defense_event_credit_column).cast(pl.Float64)
+            * float(self.defense_event_credit_multiplier)
+        )
 
     def _get_participation_weight_col(self) -> str:
         """Get the column name to use for participation weight (scaled if available)."""
@@ -2325,9 +2445,13 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         rating_update_schedule_common_weight: float = 1.0,
         rating_update_schedule_score_scale: float = 1.0,
         rating_update_relation_decay_days: float = 0.0,
+        require_direct_encoded_historical_transform: bool = False,
         **kwargs: Any,
     ):
         self._performance_rating_mean_target_explicit = rating_mean_adjustment_target is not None
+        self.require_direct_encoded_historical_transform = bool(
+            require_direct_encoded_historical_transform
+        )
         unsupported_transform_args = {
             "auto_scale_performance",
             "performance_weights",
@@ -2438,6 +2562,14 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self.start_rating_generator.use_league_quantile = self.start_use_league_quantile
         self._set_explicit_default_start_reference()
         self._refresh_compiled_performance_predictor()
+
+    def _historical_transform_mode(self, df: pl.DataFrame) -> _HistoricalTransformMode:
+        mode = super()._historical_transform_mode(df)
+        if self.require_direct_encoded_historical_transform and mode != "direct_encoded":
+            raise ValueError(
+                "Player performance rating requires the direct encoded historical path"
+            )
+        return mode
 
     def clear_prediction_samples(self) -> None:
         self._prediction_samples = []
@@ -2991,6 +3123,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         return pl.DataFrame(out, strict=False)
 
     def _historical_transform_mode(self, df: pl.DataFrame) -> _HistoricalTransformMode:
+        if self.column_names.league and self.start_rating_generator.use_league_quantile:
+            return "sample_collection"
         if self._can_use_direct_encoded_historical_transform(df):
             return "direct_encoded"
         if self._collect_prediction_samples:
@@ -2998,6 +3132,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         return "match_df"
 
     def _rating_calculation_mode(self) -> _RatingCalculationMode:
+        if self.column_names.league and self.start_rating_generator.use_league_quantile:
+            return "sample_collection"
         if self._collect_prediction_samples:
             return "sample_collection"
         if self._can_use_encoded_historical_kernel():
@@ -3237,6 +3373,13 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                 - kernel_result.opponent_ratings[output_index]
             )
 
+        self._record_encoded_prediction_samples(
+            kernel_result=kernel_result,
+            performance=performance_values,
+            performance_valid=performance_valid_values,
+            participation_weight=participation_values,
+            extra_values=extra_values,
+        )
         self._sync_array_ratings_to_public()
         self._sync_start_generator_from_array_state()
         direct_feature_cols = set(

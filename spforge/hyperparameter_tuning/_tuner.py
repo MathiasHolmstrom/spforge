@@ -53,6 +53,8 @@ def _set_nested_param(obj: Any, param_name: str, param_value: Any) -> None:
 
     if hasattr(target, "set_params"):
         target.set_params(**{nested_name: param_value})
+    elif isinstance(target, dict):
+        target[nested_name] = param_value
     else:
         _set_nested_param(target, nested_name, param_value)
 

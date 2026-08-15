@@ -156,6 +156,133 @@ def test_performance_rating_tuner__supports_explicit_league_start_ratings():
     assert result.best_rating_generator.start_league_ratings == {"strong": 0.7, "weak": 0.3}
 
 
+def test_performance_rating_tuner__refits_coefficients_with_group_quantile_starts():
+    column_names = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+        league="position_group",
+    )
+    df = _build_synthetic_frame().with_columns(
+        pl.when(pl.col("pid").is_in(["P0", "P2"]))
+        .then(pl.lit("guard"))
+        .otherwise(pl.lit("frontcourt"))
+        .alias("position_group")
+    )
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=column_names,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 0.5},
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+        ),
+        start_use_league_quantile=False,
+        start_min_count_for_percentiles=2,
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+    train, validation = _split(df)
+
+    result = PerformanceRatingTuner(
+        generator,
+        validation_loss="weighted_mse",
+        fixed_params={
+            "start_use_league_quantile": True,
+            "start_league_quantile": 0.5,
+            "start_min_count_for_percentiles": 2,
+        },
+        exclude_params=[
+            "rating_change_multiplier_offense",
+            "rating_change_multiplier_defense",
+            "confidence_weight",
+            "confidence_value_denom",
+            "confidence_max_sum",
+        ],
+        n_trials=1,
+        show_progress_bar=False,
+        optimizer_kwargs={"max_iterations": 2, "tolerance": 0.0},
+    ).optimize(train, validation)
+
+    assert np.isfinite(result.best_train_loss)
+    assert np.isfinite(result.best_validation_loss)
+    assert result.best_coefficients["player_rating"] != 0.5
+
+
+def test_performance_rating_generator__group_quantile_changes_new_player_start():
+    column_names = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+        league="position_group",
+    )
+    rows = []
+    games = [
+        ("M1", "2024-01-01", ["P0", "P1", "P2", "P3"]),
+        ("M2", "2024-01-02", ["P0", "P1", "P2", "P3"]),
+        ("M3", "2024-01-03", ["P0", "P4", "P2", "P5"]),
+    ]
+    performance = {"P0": 0.8, "P1": 0.2, "P2": 0.6, "P3": 0.1, "P4": 0.5, "P5": 0.3}
+    groups = {
+        "P0": "guard",
+        "P1": "guard",
+        "P2": "frontcourt",
+        "P3": "frontcourt",
+        "P4": "guard",
+        "P5": "frontcourt",
+    }
+    for mid, dt, players in games:
+        for index, pid in enumerate(players):
+            rows.append(
+                {
+                    "pid": pid,
+                    "tid": "T1" if index < 2 else "T2",
+                    "mid": mid,
+                    "dt": dt,
+                    "perf": performance[pid],
+                    "pw": 1.0,
+                    "ppw": 1.0,
+                    "position_group": groups[pid],
+                }
+            )
+    df = pl.DataFrame(rows)
+
+    def new_player_rating(use_quantile: bool) -> float:
+        generator = PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=column_names,
+            performance_predictor=PerformancePredictor(
+                coefficients={"player_rating": 1.0},
+                intercept=0.0,
+                target_model="linear",
+            ),
+            start_use_league_quantile=use_quantile,
+            start_league_quantile=0.0,
+            start_min_count_for_percentiles=2,
+            rating_change_multiplier_offense=0.1,
+            use_off_def_split=False,
+            rating_mean_adjustment_enabled=False,
+            features_out=[],
+            non_predictor_features_out=["player_off_rating"],
+        )
+        result = generator.fit_transform(df)
+        return float(
+            result.filter((pl.col("mid") == "M3") & (pl.col("pid") == "P4"))[
+                generator.PLAYER_OFF_RATING_COL
+            ][0]
+        )
+
+    assert new_player_rating(True) != pytest.approx(new_player_rating(False))
+
+
 def test_performance_rating_tuner__respects_fit_features(player_perf_generator):
     df = _build_synthetic_frame()
     train, validation = _split(df)

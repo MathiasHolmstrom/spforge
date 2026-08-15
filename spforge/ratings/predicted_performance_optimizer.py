@@ -186,11 +186,53 @@ class PredictedPerformanceOptimizer:
                     f"fit_features must reference predictor coefficients; missing: {missing}"
                 )
         prepared_sample_input = None
-        if self.loss == "weighted_mse" and isinstance(
-            working_generator,
-            PreparedPredictionSampleBatchCollector,
-        ):
+        if isinstance(working_generator, PreparedPredictionSampleBatchCollector):
             prepared_sample_input = working_generator._prepare_prediction_sample_batch_input(df)
+        if self.fit_features == [] and not self.fit_intercept:
+            if (
+                self.loss == "weighted_mse"
+                and prepared_sample_input is not None
+                and isinstance(
+                    working_generator,
+                    PreparedPredictionSampleBatchCollector,
+                )
+            ):
+                feature_names = tuple(coefficients)
+                coefficient_values = np.asarray(
+                    [coefficients[feature] for feature in feature_names],
+                    dtype=np.float64,
+                )
+                loss = self._evaluate_prepared_weighted_mse_loss(
+                    working_generator=working_generator,
+                    prepared_sample_input=prepared_sample_input,
+                    coefficient_values=coefficient_values,
+                    intercept=intercept,
+                )
+                predictor_state = self._copy_predictor_state(predictor)
+            else:
+                loss, _, pass_predictor = self._evaluate(
+                    df=df,
+                    working_generator=working_generator,
+                    prepared_sample_input=prepared_sample_input,
+                    coefficients=coefficients,
+                    intercept=intercept,
+                )
+                predictor_state = self._copy_predictor_state(pass_predictor)
+
+            result_generator = copy.deepcopy(self.rating_generator)
+            result_predictor = self._ensure_performance_predictor(result_generator)
+            self._restore_predictor_state(result_predictor, predictor_state)
+            result_predictor.coefficients = dict(coefficients)
+            result_predictor.intercept = float(intercept)
+            result_predictor.fit_features = []
+            result_predictor._target_model_explicit = False
+            return PredictedPerformanceOptimizationResult(
+                coefficients=dict(coefficients),
+                intercept=float(intercept),
+                loss_history=[float(loss)],
+                n_iterations=1,
+                rating_generator=result_generator,
+            )
         if (
             self.loss == "weighted_mse"
             and prepared_sample_input is not None

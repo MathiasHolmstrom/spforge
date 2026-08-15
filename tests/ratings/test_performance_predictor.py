@@ -930,6 +930,61 @@ def test_predicted_performance_optimizer__prepared_numba_path_matches_batch_fall
     assert fast_result.coefficients == pytest.approx(fallback_result.coefficients)
 
 
+def test_predicted_performance_optimizer__binomial_uses_prepared_numba_path(
+    monkeypatch,
+):
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    df = pl.DataFrame(
+        {
+            "pid": ["P1", "P2", "P1", "P2"],
+            "tid": ["T1", "T2", "T1", "T2"],
+            "mid": ["M1", "M1", "M2", "M2"],
+            "dt": ["2024-05-01", "2024-05-01", "2024-05-02", "2024-05-02"],
+            "perf": [0.25, 0.75, 0.3, 0.7],
+            "pw": [4.0, 4.0, 5.0, 5.0],
+        }
+    )
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor=PerformancePredictor(
+            coefficients={"rating_difference": 0.001},
+            intercept=0.0,
+            target_model="logistic",
+            requires_centered_target_mean=False,
+        ),
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+
+    def fail_slow_transform(*_args, **_kwargs):
+        raise AssertionError("binomial optimization must use prepared samples")
+
+    monkeypatch.setattr(
+        gen,
+        "_fit_transform_with_fixed_performance_predictor",
+        fail_slow_transform,
+    )
+
+    result = PredictedPerformanceOptimizer(
+        gen,
+        loss="binomial",
+        learning_rate=0.1,
+        max_iterations=2,
+        tolerance=0.0,
+        backtracking_steps=1,
+    ).optimize(df)
+
+    assert result.loss_history
+    assert np.isfinite(result.loss_history[-1])
+
+
 def _build_three_coefficient_optimizer():
     cn = ColumnNames(
         player_id="pid",
@@ -1080,12 +1135,36 @@ def test_predicted_performance_optimizer__empty_fit_features_freezes_all_coeffic
         rating_generator=gen,
         fit_features=[],
         fit_intercept=False,
-        max_iterations=2,
+        max_iterations=100,
     ).optimize(df)
 
     assert result.coefficients == initial_coefficients
     assert result.intercept == initial_intercept
-    assert result.n_iterations >= 1
+    assert result.n_iterations == 1
+
+
+def test_predicted_performance_optimizer__frozen_predictor_skips_gradient_kernel(
+    monkeypatch,
+):
+    gen, df = _build_three_coefficient_optimizer()
+
+    def fail_if_called(*_args, **_kwargs):
+        raise AssertionError("frozen predictor must not evaluate gradients")
+
+    monkeypatch.setattr(
+        gen,
+        "_evaluate_weighted_mse_gradient_with_fixed_performance_predictor",
+        fail_if_called,
+    )
+
+    result = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        fit_features=[],
+        fit_intercept=False,
+    ).optimize(df)
+
+    assert result.n_iterations == 1
+    assert np.isfinite(result.loss_history[0])
 
 
 def test_performance_rating_generator__prediction_samples_are_offense_only():
