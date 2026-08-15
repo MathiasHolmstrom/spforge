@@ -250,6 +250,7 @@ def run_staged_historical_rating_kernel(
         "match_day_numbers",
         "match_update_indices",
         "player_indices",
+        "player_league_indices",
         "player_start_ratings",
         "performance",
         "performance_valid",
@@ -306,6 +307,7 @@ def run_staged_historical_rating_kernel(
         np.asarray(kwargs["match_day_numbers"], dtype=np.int64),
         np.asarray(kwargs["match_update_indices"], dtype=np.int64),
         np.asarray(kwargs["player_indices"], dtype=np.int64),
+        np.asarray(kwargs["player_league_indices"], dtype=np.int64),
         np.asarray(kwargs["player_start_ratings"], dtype=np.float64),
         np.asarray(kwargs["performance"], dtype=np.float64),
         np.asarray(kwargs["performance_valid"], dtype=np.bool_),
@@ -492,6 +494,7 @@ def run_weighted_mse_gradient_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
@@ -551,6 +554,7 @@ def run_weighted_mse_gradient_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        player_league_indices,
         player_start_ratings,
         performance,
         performance_valid,
@@ -608,6 +612,7 @@ def run_weighted_mse_loss_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
@@ -667,6 +672,7 @@ def run_weighted_mse_loss_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        player_league_indices,
         player_start_ratings,
         performance,
         performance_valid,
@@ -722,6 +728,7 @@ def run_historical_rating_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
@@ -790,6 +797,7 @@ def run_historical_rating_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        player_league_indices,
         player_start_ratings,
         performance,
         performance_valid,
@@ -1055,6 +1063,7 @@ def _run_weighted_mse_gradient_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
@@ -1114,6 +1123,7 @@ def _run_weighted_mse_gradient_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        player_league_indices,
         player_start_ratings,
         performance,
         performance_valid,
@@ -1177,6 +1187,7 @@ def _run_weighted_mse_direct_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
@@ -1238,6 +1249,8 @@ def _run_weighted_mse_direct_kernel(
     )
     pending_position = 0
     last_update_index = -1
+    cached_league_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
+    cached_start_day = -1
 
     gradient = np.zeros(feature_ids.shape[0], dtype=np.float64)
     intercept_gradient_sum = 0.0
@@ -1284,6 +1297,9 @@ def _run_weighted_mse_direct_kernel(
         side1 = match_index * 2
         side2 = side1 + 1
         day_number = match_day_numbers[match_index]
+        if cached_start_day != day_number:
+            cached_league_start_ratings[:] = math.nan
+            cached_start_day = day_number
 
         _initialize_side_start_ratings(
             side1,
@@ -1291,6 +1307,7 @@ def _run_weighted_mse_direct_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            player_league_indices,
             player_start_ratings,
             off_ratings,
             def_ratings,
@@ -1302,6 +1319,7 @@ def _run_weighted_mse_direct_kernel(
             start_league_quantile,
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
+            cached_league_start_ratings,
         )
         _initialize_side_start_ratings(
             side2,
@@ -1309,6 +1327,7 @@ def _run_weighted_mse_direct_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            player_league_indices,
             player_start_ratings,
             off_ratings,
             def_ratings,
@@ -1320,6 +1339,7 @@ def _run_weighted_mse_direct_kernel(
             start_league_quantile,
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
+            cached_league_start_ratings,
         )
 
         side1_off_rating, side1_def_rating = _side_team_rating(
@@ -1767,6 +1787,7 @@ def _run_weighted_mse_loss_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
@@ -1826,6 +1847,7 @@ def _run_weighted_mse_loss_kernel(
         match_day_numbers,
         match_update_indices,
         player_indices,
+        player_league_indices,
         player_start_ratings,
         performance,
         performance_valid,
@@ -2027,6 +2049,8 @@ def _scatter_historical_outputs(
 @njit(cache=True)
 def _league_start_rating_numba(
     current_day: int,
+    league_index: int,
+    player_league_indices: np.ndarray,
     off_ratings: np.ndarray,
     off_last_day: np.ndarray,
     default_start_rating: float,
@@ -2044,7 +2068,12 @@ def _league_start_rating_numba(
     count = 0
     for index in range(off_last_day.shape[0]):
         last_day = off_last_day[index]
-        if last_day >= 0 and current_day - last_day <= start_max_days_ago_league_entities:
+        in_league = league_index < 0 or player_league_indices[index] == league_index
+        if (
+            in_league
+            and last_day >= 0
+            and current_day - last_day <= start_max_days_ago_league_entities
+        ):
             count += 1
     if count < start_min_count_for_percentiles:
         return default_start_rating
@@ -2053,7 +2082,12 @@ def _league_start_rating_numba(
     value_index = 0
     for index in range(off_last_day.shape[0]):
         last_day = off_last_day[index]
-        if last_day >= 0 and current_day - last_day <= start_max_days_ago_league_entities:
+        in_league = league_index < 0 or player_league_indices[index] == league_index
+        if (
+            in_league
+            and last_day >= 0
+            and current_day - last_day <= start_max_days_ago_league_entities
+        ):
             values[value_index] = off_ratings[index]
             value_index += 1
     values.sort()
@@ -2073,6 +2107,7 @@ def _initialize_side_start_ratings(
     side_starts: np.ndarray,
     side_lengths: np.ndarray,
     player_indices: np.ndarray,
+    player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
@@ -2084,6 +2119,7 @@ def _initialize_side_start_ratings(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    cached_league_start_ratings: np.ndarray,
 ) -> None:
     start = side_starts[side_index]
     length = side_lengths[side_index]
@@ -2097,20 +2133,31 @@ def _initialize_side_start_ratings(
         player_start_rating = player_start_ratings[player_index]
         if math.isfinite(hardcoded_start_rating):
             start_rating = hardcoded_start_rating
-        elif math.isfinite(player_start_rating):
+        elif math.isfinite(player_start_rating) and not start_use_league_quantile:
             start_rating = player_start_rating
         else:
-            start_rating = _league_start_rating_numba(
-                current_day,
-                off_ratings,
-                off_last_day,
-                default_start_rating,
-                hardcoded_start_rating,
-                start_use_league_quantile,
-                start_league_quantile,
-                start_min_count_for_percentiles,
-                start_max_days_ago_league_entities,
-            )
+            league_index = player_league_indices[player_index]
+            cache_index = league_index + 1
+            if not math.isfinite(cached_league_start_ratings[cache_index]):
+                league_default_start_rating = (
+                    player_start_rating
+                    if math.isfinite(player_start_rating)
+                    else default_start_rating
+                )
+                cached_league_start_ratings[cache_index] = _league_start_rating_numba(
+                    current_day,
+                    league_index,
+                    player_league_indices,
+                    off_ratings,
+                    off_last_day,
+                    league_default_start_rating,
+                    hardcoded_start_rating,
+                    start_use_league_quantile,
+                    start_league_quantile,
+                    start_min_count_for_percentiles,
+                    start_max_days_ago_league_entities,
+                )
+            start_rating = cached_league_start_ratings[cache_index]
         if initialize_offense:
             off_ratings[player_index] = start_rating
         if initialize_defense:
@@ -2520,6 +2567,7 @@ def _run_staged_historical_rating_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
@@ -2580,6 +2628,8 @@ def _run_staged_historical_rating_kernel(
     pending_position = 0
     output_position = 0
     last_update_index = -1
+    cached_league_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
+    cached_start_day = -1
     empty_graph = np.empty((0, 0), dtype=np.float64)
     beta = _staged_team_difference_coefficient(feature_ids, coefficients)
     linear_team_coefficient, linear_opponent_coefficient = _staged_linear_team_pair_coefficients(
@@ -2628,6 +2678,9 @@ def _run_staged_historical_rating_kernel(
         side1 = match_index * 2
         side2 = side1 + 1
         day_number = match_day_numbers[match_index]
+        if cached_start_day != day_number:
+            cached_league_start_ratings[:] = math.nan
+            cached_start_day = day_number
         for side in (side1, side2):
             _initialize_side_start_ratings(
                 side,
@@ -2635,6 +2688,7 @@ def _run_staged_historical_rating_kernel(
                 side_starts,
                 side_lengths,
                 player_indices,
+                player_league_indices,
                 player_start_ratings,
                 off_ratings,
                 def_ratings,
@@ -2646,6 +2700,7 @@ def _run_staged_historical_rating_kernel(
                 start_league_quantile,
                 start_min_count_for_percentiles,
                 start_max_days_ago_league_entities,
+                cached_league_start_ratings,
             )
 
         side1_rating, _ = _side_team_rating(
@@ -3016,6 +3071,7 @@ def _run_historical_rating_kernel(
     match_day_numbers: np.ndarray,
     match_update_indices: np.ndarray,
     player_indices: np.ndarray,
+    player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
@@ -3095,6 +3151,8 @@ def _run_historical_rating_kernel(
     pending_position = 0
     output_position = 0
     last_update_index = -1
+    cached_league_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
+    cached_start_day = -1
 
     for match_index in range(n_matches):
         update_index = match_update_indices[match_index]
@@ -3136,6 +3194,9 @@ def _run_historical_rating_kernel(
         side1 = match_index * 2
         side2 = side1 + 1
         day_number = match_day_numbers[match_index]
+        if cached_start_day != day_number:
+            cached_league_start_ratings[:] = math.nan
+            cached_start_day = day_number
 
         _initialize_side_start_ratings(
             side1,
@@ -3143,6 +3204,7 @@ def _run_historical_rating_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            player_league_indices,
             player_start_ratings,
             off_ratings,
             def_ratings,
@@ -3154,6 +3216,7 @@ def _run_historical_rating_kernel(
             start_league_quantile,
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
+            cached_league_start_ratings,
         )
         _initialize_side_start_ratings(
             side2,
@@ -3161,6 +3224,7 @@ def _run_historical_rating_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            player_league_indices,
             player_start_ratings,
             off_ratings,
             def_ratings,
@@ -3172,6 +3236,7 @@ def _run_historical_rating_kernel(
             start_league_quantile,
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
+            cached_league_start_ratings,
         )
 
         side1_off_rating, side1_def_rating = _side_team_rating(

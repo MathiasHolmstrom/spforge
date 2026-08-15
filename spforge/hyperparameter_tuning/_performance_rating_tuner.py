@@ -62,7 +62,7 @@ class PerformanceRatingTunerResult:
 @dataclass
 class _PreparedValidationData:
     combined: pl.DataFrame
-    prepared_input: Any | None
+    prepared_input: Any
     preparation_generator: Any
 
 
@@ -306,6 +306,11 @@ class PerformanceRatingTuner:
         combined = pl.concat([train_marked, val_marked], how="vertical_relaxed")
         preparation_generator = copy.deepcopy(self.rating_generator)
         prepared_input = preparation_generator._prepare_prediction_sample_batch_input(combined)
+        if prepared_input is None:
+            raise ValueError(
+                "PerformanceRatingTuner requires PlayerPerformanceRatingGenerator prepared "
+                "validation support; slow validation transforms are not supported."
+            )
         return _PreparedValidationData(
             combined=combined,
             prepared_input=prepared_input,
@@ -317,49 +322,23 @@ class PerformanceRatingTuner:
         optimized_generator: Any,
         validation_data: _PreparedValidationData,
     ) -> float:
-        use_group_quantile = bool(
-            optimized_generator.column_names.league
-            and optimized_generator.start_rating_generator.use_league_quantile
+        self._apply_cached_preparation_state(
+            optimized_generator,
+            validation_data.preparation_generator,
         )
-        if validation_data.prepared_input is None or use_group_quantile:
-            required_outputs = []
-            if self.sample_target in {"offense", "both"}:
-                required_outputs.append(optimized_generator.PLAYER_PRED_PERF_COL)
-            if self.sample_target in {"defense", "both"}:
-                required_outputs.append(optimized_generator.PLAYER_PRED_DEF_PERF_COL)
-            optimized_generator.non_predictor_features_out = list(
-                dict.fromkeys(
-                    [
-                        *(optimized_generator.non_predictor_features_out or []),
-                        *required_outputs,
-                    ]
-                )
-            )
-            combined_with_predictions = (
-                optimized_generator._fit_transform_with_fixed_performance_predictor(
-                    validation_data.combined
-                )
-            )
-        else:
-            self._apply_cached_preparation_state(
-                optimized_generator,
-                validation_data.preparation_generator,
-            )
-            predictions_by_col = (
-                optimized_generator._predict_prepared_with_fixed_performance_predictor(
-                    validation_data.prepared_input
-                )
-            )
-            prediction_series = [
-                pl.Series(col, values)
-                for col, values in predictions_by_col.items()
-                if self._validation_prediction_column_needed(optimized_generator, col)
-            ]
-            combined_with_predictions = (
-                validation_data.combined.with_columns(prediction_series)
-                if prediction_series
-                else validation_data.combined
-            )
+        predictions_by_col = optimized_generator._predict_prepared_with_fixed_performance_predictor(
+            validation_data.prepared_input
+        )
+        prediction_series = [
+            pl.Series(col, values)
+            for col, values in predictions_by_col.items()
+            if self._validation_prediction_column_needed(optimized_generator, col)
+        ]
+        combined_with_predictions = (
+            validation_data.combined.with_columns(prediction_series)
+            if prediction_series
+            else validation_data.combined
+        )
         val_rows = combined_with_predictions.filter(pl.col(_VALIDATION_MARKER))
         predictions, targets, weights = self._validation_arrays(optimized_generator, val_rows)
         return _validation_loss(self.validation_loss, predictions, targets, weights)

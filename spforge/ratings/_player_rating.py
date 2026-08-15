@@ -724,7 +724,15 @@ class PlayerRatingGenerator(RatingGenerator):
             self._projected_participation_weight_max = self._participation_weight_max
 
         if cn.defense_participation_weight and cn.defense_participation_weight in df.columns:
-            q_val = pl_df[cn.defense_participation_weight].quantile(0.99, "linear")
+            q_val = (
+                pl_df.select(
+                    self._defense_realized_weight_expression(
+                        cn.defense_participation_weight
+                    ).quantile(0.99, "linear")
+                )
+                .to_series()
+                .item()
+            )
             if q_val is not None:
                 self._defense_participation_weight_max = float(q_val)
         elif self._participation_weight_max is not None:
@@ -734,7 +742,16 @@ class PlayerRatingGenerator(RatingGenerator):
             cn.projected_defense_participation_weight
             and cn.projected_defense_participation_weight in df.columns
         ):
-            q_val = pl_df[cn.projected_defense_participation_weight].quantile(0.99, "linear")
+            q_val = (
+                pl_df.select(
+                    self._defense_position_weight_expression(
+                        cn.projected_defense_participation_weight,
+                        multipliers=self._defense_projection_multipliers(),
+                    ).quantile(0.99, "linear")
+                )
+                .to_series()
+                .item()
+            )
             if q_val is not None:
                 self._projected_defense_participation_weight_max = float(q_val)
         elif self._defense_participation_weight_max is not None:
@@ -2671,10 +2688,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         pl_df, _ = self._to_polars_eager(df)
         df = nw.from_native(pl_df)
         self.column_names = column_names if column_names else self.column_names
-        if self.column_names.league and (
-            self.start_rating_generator.use_league_quantile
-            or self.start_rating_generator.team_weight > 0.0
-        ):
+        if self.column_names.league and self.start_rating_generator.team_weight > 0.0:
             return None
         self._maybe_enable_participation_weight_scaling(df)
         self._set_participation_weight_max(df)
@@ -2731,6 +2745,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_day_numbers=prepared_input.spans.match_day_numbers,
             match_update_indices=prepared_input.spans.match_update_indices,
             player_indices=prepared_input.player_indices,
+            player_league_indices=prepared_input.player_league_indices,
             player_start_ratings=prepared_input.player_start_ratings,
             performance=prepared_input.performance,
             performance_valid=prepared_input.performance_valid,
@@ -2805,6 +2820,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_day_numbers=prepared_input.spans.match_day_numbers,
             match_update_indices=prepared_input.spans.match_update_indices,
             player_indices=prepared_input.player_indices,
+            player_league_indices=prepared_input.player_league_indices,
             player_start_ratings=prepared_input.player_start_ratings,
             performance=prepared_input.performance,
             performance_valid=prepared_input.performance_valid,
@@ -2861,6 +2877,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_day_numbers=prepared_input.spans.match_day_numbers,
             match_update_indices=prepared_input.spans.match_update_indices,
             player_indices=prepared_input.player_indices,
+            player_league_indices=prepared_input.player_league_indices,
             player_start_ratings=prepared_input.player_start_ratings,
             performance=prepared_input.performance,
             performance_valid=prepared_input.performance_valid,
@@ -3172,7 +3189,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                 self._player_def_ratings,
             )
         self._ensure_compiled_performance_predictor()
-        if not self._array_player_state.ids and not cn.league:
+        if not self._array_player_state.ids:
             return self._historical_transform_encoded_direct_fresh(df)
 
         row_index_col = "__spforge_row_index"
@@ -3323,6 +3340,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_day_numbers=np.asarray(match_day_numbers, dtype=np.int64),
             match_update_indices=np.asarray(match_update_values, dtype=np.int64),
             player_indices=player_indices,
+            player_league_indices=np.full(state.off_rating.shape[0], -1, dtype=np.int64),
             player_start_ratings=state.off_rating,
             performance=performance_values,
             performance_valid=performance_valid_values,
@@ -3580,13 +3598,18 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         league_names: list[Any] = []
         league_values = df[cn.league].to_list()
         for player_index, league in zip(player_indices, league_values, strict=True):
-            if player_league_indices[player_index] >= 0:
-                continue
             league_index = league_to_index.get(league)
             if league_index is None:
                 league_index = len(league_names)
                 league_to_index[league] = league_index
                 league_names.append(league)
+            previous_league_index = player_league_indices[player_index]
+            if previous_league_index >= 0:
+                if previous_league_index != league_index:
+                    raise ValueError(
+                        "Compiled rating input requires each player to have one league value"
+                    )
+                continue
             player_league_indices[player_index] = league_index
         return player_league_indices, tuple(league_names)
 
@@ -3750,6 +3773,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_day_numbers=spans.match_day_numbers,
             match_update_indices=spans.match_update_indices,
             player_indices=player_indices,
+            player_league_indices=player_league_indices,
             player_start_ratings=player_start_ratings,
             performance=performance_values,
             performance_valid=performance_valid_values,
@@ -3995,6 +4019,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_day_numbers=np.asarray(match_day_numbers, dtype=np.int64),
             match_update_indices=np.asarray(match_update_values, dtype=np.int64),
             player_indices=np.asarray(player_indices, dtype=np.int64),
+            player_league_indices=np.full(state.off_rating.shape[0], -1, dtype=np.int64),
             player_start_ratings=state.off_rating,
             performance=np.asarray(performance_values, dtype=np.float64),
             performance_valid=np.asarray(performance_valid_values, dtype=np.bool_),
