@@ -279,6 +279,8 @@ class PlayerRatingGenerator(RatingGenerator):
         defense_performance_weights: list[ColumnWeight] | None = None,
         defense_performance_manager: PerformanceManager | None = None,
         defense_lower_is_better: bool = False,
+        defense_position_group_column: str | None = None,
+        defense_participation_weight_multipliers: dict[str, float] | None = None,
         extra_granularity: list[str] | None = None,
         **kwargs: Any,
     ):
@@ -408,6 +410,18 @@ class PlayerRatingGenerator(RatingGenerator):
             self._rating_mean_adjustment_target = 1000.0
 
         self.defense_performance_column = defense_performance_column
+        self.defense_position_group_column = defense_position_group_column
+        self.defense_participation_weight_multipliers = {
+            str(group): float(multiplier)
+            for group, multiplier in (defense_participation_weight_multipliers or {}).items()
+        }
+        if any(
+            not math.isfinite(multiplier) or multiplier < 0.0
+            for multiplier in self.defense_participation_weight_multipliers.values()
+        ):
+            raise ValueError(
+                "defense_participation_weight_multipliers must be finite and non-negative"
+            )
         self.auto_scale_defense_performance = bool(auto_scale_defense_performance)
         self.defense_performance_weights = defense_performance_weights
         self.defense_lower_is_better = bool(defense_lower_is_better)
@@ -668,7 +682,15 @@ class PlayerRatingGenerator(RatingGenerator):
             self._projected_participation_weight_max = self._participation_weight_max
 
         if cn.defense_participation_weight and cn.defense_participation_weight in df.columns:
-            q_val = pl_df[cn.defense_participation_weight].quantile(0.99, "linear")
+            q_val = (
+                pl_df.select(
+                    self._defense_participation_weight_expression(
+                        cn.defense_participation_weight
+                    ).quantile(0.99, "linear")
+                )
+                .to_series()
+                .item()
+            )
             if q_val is not None:
                 self._defense_participation_weight_max = float(q_val)
         elif self._participation_weight_max is not None:
@@ -728,7 +750,12 @@ class PlayerRatingGenerator(RatingGenerator):
         ):
             denom = float(self._defense_participation_weight_max)
             df = df.with_columns(
-                (pl.col(cn.defense_participation_weight) / denom).clip(0.0, 1.0).alias(_SCALED_DPW)
+                (
+                    self._defense_participation_weight_expression(cn.defense_participation_weight)
+                    / denom
+                )
+                .clip(0.0, 1.0)
+                .alias(_SCALED_DPW)
             )
 
         if (
@@ -745,6 +772,23 @@ class PlayerRatingGenerator(RatingGenerator):
             )
 
         return df
+
+    def _defense_participation_weight_expression(self, weight_column: str) -> pl.Expr:
+        """Apply optional group multipliers to defensive update exposure."""
+        expr = pl.col(weight_column).cast(pl.Float64)
+        if (
+            not self.defense_position_group_column
+            or not self.defense_participation_weight_multipliers
+        ):
+            return expr
+        multiplier = pl.lit(1.0)
+        for group, value in self.defense_participation_weight_multipliers.items():
+            multiplier = (
+                pl.when(pl.col(self.defense_position_group_column) == group)
+                .then(pl.lit(float(value)))
+                .otherwise(multiplier)
+            )
+        return expr * multiplier
 
     def _get_participation_weight_col(self) -> str:
         """Get the column name to use for participation weight (scaled if available)."""

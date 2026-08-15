@@ -7,6 +7,7 @@ import pytest
 
 from spforge import ColumnNames
 from spforge.hyperparameter_tuning import (
+    ParamSpec,
     PerformanceRatingTuner,
     PerformanceRatingTunerResult,
     PerformanceRatingValidationObjective,
@@ -643,6 +644,45 @@ def test_performance_rating_tuner__deep_copies_generator_per_trial(player_perf_g
     tuner.optimize(train, validation)
 
     assert player_perf_generator._performance_predictor.coefficients == snapshot
+
+
+def test_performance_rating_tuner__tunes_nested_mapping_parameter(column_names):
+    df = _build_synthetic_frame().with_columns(
+        pl.when(pl.col("pid").is_in(["P0", "P2"]))
+        .then(pl.lit("front"))
+        .otherwise(pl.lit("back"))
+        .alias("defense_group")
+    )
+    train, validation = _split(df)
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=column_names,
+        performance_predictor="difference",
+        defense_position_group_column="defense_group",
+        defense_participation_weight_multipliers={"front": 1.0, "back": 1.0},
+        use_off_def_split=False,
+        rating_mean_adjustment_enabled=False,
+    )
+
+    result = PerformanceRatingTuner(
+        generator,
+        validation_loss="weighted_mse",
+        param_search_space={
+            "defense_participation_weight_multipliers__front": ParamSpec(
+                param_type="float",
+                low=1.5,
+                high=2.0,
+            )
+        },
+        n_trials=1,
+        sampler=optuna.samplers.TPESampler(seed=17),
+        show_progress_bar=False,
+        optimizer_kwargs={"max_iterations": 2},
+    ).optimize(train, validation)
+
+    assert result.best_rating_generator.defense_participation_weight_multipliers[
+        "front"
+    ] == pytest.approx(result.best_rating_params["defense_participation_weight_multipliers__front"])
 
 
 def test_performance_rating_tuner__best_generator_keeps_optimized_predictor_on_fit_transform(
