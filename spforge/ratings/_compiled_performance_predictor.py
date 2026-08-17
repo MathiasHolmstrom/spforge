@@ -516,6 +516,8 @@ def run_weighted_mse_gradient_kernel(
     rating_reversion_count: np.ndarray,
     reversion_current_period: np.ndarray,
     reversion_current_period_count: np.ndarray,
+    reversion_current_period_off_rating_sum: np.ndarray,
+    reversion_current_period_def_rating_sum: np.ndarray,
     reversion_completed_period_count: np.ndarray,
     reversion_history_cursor: np.ndarray,
     reversion_history_off_rating: np.ndarray,
@@ -588,6 +590,8 @@ def run_weighted_mse_gradient_kernel(
         rating_reversion_count,
         reversion_current_period,
         reversion_current_period_count,
+        reversion_current_period_off_rating_sum,
+        reversion_current_period_def_rating_sum,
         reversion_completed_period_count,
         reversion_history_cursor,
         reversion_history_off_rating,
@@ -658,6 +662,8 @@ def run_weighted_mse_loss_kernel(
     rating_reversion_count: np.ndarray,
     reversion_current_period: np.ndarray,
     reversion_current_period_count: np.ndarray,
+    reversion_current_period_off_rating_sum: np.ndarray,
+    reversion_current_period_def_rating_sum: np.ndarray,
     reversion_completed_period_count: np.ndarray,
     reversion_history_cursor: np.ndarray,
     reversion_history_off_rating: np.ndarray,
@@ -730,6 +736,8 @@ def run_weighted_mse_loss_kernel(
         rating_reversion_count,
         reversion_current_period,
         reversion_current_period_count,
+        reversion_current_period_off_rating_sum,
+        reversion_current_period_def_rating_sum,
         reversion_completed_period_count,
         reversion_history_cursor,
         reversion_history_off_rating,
@@ -798,6 +806,8 @@ def run_historical_rating_kernel(
     rating_reversion_count: np.ndarray,
     reversion_current_period: np.ndarray,
     reversion_current_period_count: np.ndarray,
+    reversion_current_period_off_rating_sum: np.ndarray,
+    reversion_current_period_def_rating_sum: np.ndarray,
     reversion_completed_period_count: np.ndarray,
     reversion_history_cursor: np.ndarray,
     reversion_history_off_rating: np.ndarray,
@@ -879,6 +889,8 @@ def run_historical_rating_kernel(
         rating_reversion_count,
         reversion_current_period,
         reversion_current_period_count,
+        reversion_current_period_off_rating_sum,
+        reversion_current_period_def_rating_sum,
         reversion_completed_period_count,
         reversion_history_cursor,
         reversion_history_off_rating,
@@ -1157,6 +1169,8 @@ def _run_weighted_mse_gradient_kernel(
     rating_reversion_count: np.ndarray,
     reversion_current_period: np.ndarray,
     reversion_current_period_count: np.ndarray,
+    reversion_current_period_off_rating_sum: np.ndarray,
+    reversion_current_period_def_rating_sum: np.ndarray,
     reversion_completed_period_count: np.ndarray,
     reversion_history_cursor: np.ndarray,
     reversion_history_off_rating: np.ndarray,
@@ -1229,6 +1243,8 @@ def _run_weighted_mse_gradient_kernel(
         rating_reversion_count,
         reversion_current_period,
         reversion_current_period_count,
+        reversion_current_period_off_rating_sum,
+        reversion_current_period_def_rating_sum,
         reversion_completed_period_count,
         reversion_history_cursor,
         reversion_history_off_rating,
@@ -1305,6 +1321,8 @@ def _run_weighted_mse_direct_kernel(
     rating_reversion_count: np.ndarray,
     reversion_current_period: np.ndarray,
     reversion_current_period_count: np.ndarray,
+    reversion_current_period_off_rating_sum: np.ndarray,
+    reversion_current_period_def_rating_sum: np.ndarray,
     reversion_completed_period_count: np.ndarray,
     reversion_history_cursor: np.ndarray,
     reversion_history_off_rating: np.ndarray,
@@ -1460,6 +1478,8 @@ def _run_weighted_mse_direct_kernel(
             def_ratings,
             reversion_current_period,
             reversion_current_period_count,
+            reversion_current_period_off_rating_sum,
+            reversion_current_period_def_rating_sum,
             reversion_completed_period_count,
             reversion_history_cursor,
             reversion_history_off_rating,
@@ -1480,6 +1500,8 @@ def _run_weighted_mse_direct_kernel(
             def_ratings,
             reversion_current_period,
             reversion_current_period_count,
+            reversion_current_period_off_rating_sum,
+            reversion_current_period_def_rating_sum,
             reversion_completed_period_count,
             reversion_history_cursor,
             reversion_history_off_rating,
@@ -1957,6 +1979,8 @@ def _run_weighted_mse_loss_kernel(
     rating_reversion_count: np.ndarray,
     reversion_current_period: np.ndarray,
     reversion_current_period_count: np.ndarray,
+    reversion_current_period_off_rating_sum: np.ndarray,
+    reversion_current_period_def_rating_sum: np.ndarray,
     reversion_completed_period_count: np.ndarray,
     reversion_history_cursor: np.ndarray,
     reversion_history_off_rating: np.ndarray,
@@ -2029,6 +2053,8 @@ def _run_weighted_mse_loss_kernel(
         rating_reversion_count,
         reversion_current_period,
         reversion_current_period_count,
+        reversion_current_period_off_rating_sum,
+        reversion_current_period_def_rating_sum,
         reversion_completed_period_count,
         reversion_history_cursor,
         reversion_history_off_rating,
@@ -2348,6 +2374,8 @@ def _apply_period_reversion_for_side(
     def_ratings: np.ndarray,
     current_period: np.ndarray,
     current_period_count: np.ndarray,
+    current_period_off_rating_sum: np.ndarray,
+    current_period_def_rating_sum: np.ndarray,
     completed_period_count: np.ndarray,
     history_cursor: np.ndarray,
     history_off_rating: np.ndarray,
@@ -2372,8 +2400,12 @@ def _apply_period_reversion_for_side(
             period_count = current_period_count[player_index]
             if period_count > 0.0:
                 cursor = history_cursor[player_index]
-                history_off_rating[player_index, cursor] = off_ratings[player_index]
-                history_def_rating[player_index, cursor] = def_ratings[player_index]
+                history_off_rating[player_index, cursor] = (
+                    current_period_off_rating_sum[player_index] / period_count
+                )
+                history_def_rating[player_index, cursor] = (
+                    current_period_def_rating_sum[player_index] / period_count
+                )
                 history_count[player_index, cursor] = period_count
                 history_cursor[player_index] = (cursor + 1) % lookback
                 completed_period_count[player_index] += 1
@@ -2401,10 +2433,18 @@ def _apply_period_reversion_for_side(
 
             current_period[player_index] = period
             current_period_count[player_index] = 0.0
+            current_period_off_rating_sum[player_index] = 0.0
+            current_period_def_rating_sum[player_index] = 0.0
 
         occurrence_count = rating_reversion_count[occurrence_index]
         if math.isfinite(occurrence_count) and occurrence_count > 0.0:
             current_period_count[player_index] += occurrence_count
+            current_period_off_rating_sum[player_index] += (
+                off_ratings[player_index] * occurrence_count
+            )
+            current_period_def_rating_sum[player_index] += (
+                def_ratings[player_index] * occurrence_count
+            )
 
 
 @njit(cache=True)
@@ -3336,6 +3376,8 @@ def _run_historical_rating_kernel(
     rating_reversion_count: np.ndarray,
     reversion_current_period: np.ndarray,
     reversion_current_period_count: np.ndarray,
+    reversion_current_period_off_rating_sum: np.ndarray,
+    reversion_current_period_def_rating_sum: np.ndarray,
     reversion_completed_period_count: np.ndarray,
     reversion_history_cursor: np.ndarray,
     reversion_history_off_rating: np.ndarray,
@@ -3505,6 +3547,8 @@ def _run_historical_rating_kernel(
             def_ratings,
             reversion_current_period,
             reversion_current_period_count,
+            reversion_current_period_off_rating_sum,
+            reversion_current_period_def_rating_sum,
             reversion_completed_period_count,
             reversion_history_cursor,
             reversion_history_off_rating,
@@ -3525,6 +3569,8 @@ def _run_historical_rating_kernel(
             def_ratings,
             reversion_current_period,
             reversion_current_period_count,
+            reversion_current_period_off_rating_sum,
+            reversion_current_period_def_rating_sum,
             reversion_completed_period_count,
             reversion_history_cursor,
             reversion_history_off_rating,

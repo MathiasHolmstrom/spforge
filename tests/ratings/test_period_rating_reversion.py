@@ -95,6 +95,25 @@ def test_period_reversion_shrinks_only_after_establishment_threshold():
     assert high_below_threshold == pytest.approx(high_incumbent)
 
 
+def test_period_reversion_anchor_is_opportunity_weighted_period_rating_mean():
+    history = _history()
+    incumbent = _generator(1.0).fit_transform(history)
+    reverted = _generator(0.5).fit_transform(history)
+
+    high_incumbent = incumbent.filter(pl.col("player") == "high")
+    prior = high_incumbent.filter(pl.col("season") < 2022)
+    prior_mean = (prior["player_off_rating_perf"] * prior["opportunities"]).sum() / prior[
+        "opportunities"
+    ].sum()
+    current = high_incumbent.filter(pl.col("season") == 2022)["player_off_rating_perf"][0]
+    expected = 0.5 * current + 0.5 * prior_mean
+    actual = reverted.filter((pl.col("player") == "high") & (pl.col("season") == 2022))[
+        "player_off_rating_perf"
+    ][0]
+
+    assert actual == pytest.approx(expected)
+
+
 def test_retention_one_is_exact_incumbent():
     history = _history()
     configured = _generator(1.0).fit_transform(history)
@@ -126,6 +145,14 @@ def test_retention_one_is_exact_incumbent():
         "player_predicted_off_performance_perf",
     ]
     pl_testing.assert_frame_equal(configured.select(compare), incumbent.select(compare))
+
+
+def test_neutral_generator_prepares_period_arrays_for_tuned_candidates():
+    prepared = _generator(1.0)._prepare_prediction_sample_batch_input(_history())
+
+    assert prepared is not None
+    assert prepared.rating_reversion_count.sum() > 0
+    assert len(set(prepared.rating_reversion_period.tolist())) == 3
 
 
 def test_serialized_generator_uses_compiled_reversion_for_future_without_outcomes():
