@@ -117,6 +117,8 @@ class EncodedPredictionSampleInput:
     defense_performance: np.ndarray
     defense_performance_valid: np.ndarray
     extra_values: np.ndarray
+    rating_reversion_period: np.ndarray
+    rating_reversion_count: np.ndarray
     n_players: int
 
 
@@ -137,6 +139,17 @@ class EncodedRatingState:
     def_games: np.ndarray
     off_last_day: np.ndarray
     def_last_day: np.ndarray
+
+
+@dataclass(slots=True)
+class EncodedPeriodReversionState:
+    current_period: np.ndarray
+    current_period_count: np.ndarray
+    completed_period_count: np.ndarray
+    history_cursor: np.ndarray
+    history_off_rating: np.ndarray
+    history_def_rating: np.ndarray
+    history_count: np.ndarray
 
 
 def _safe_log_rating(value: float) -> float:
@@ -955,9 +968,21 @@ class PlayerRatingGenerator(RatingGenerator):
         return self._remove_internal_scaled_columns(result)
 
     def _future_transform(self, df: pl.DataFrame) -> pl.DataFrame:
+        if (
+            getattr(self, "rating_reversion_enabled", False)
+            and self.rating_reversion_period_column not in df.columns
+        ):
+            raise ValueError(
+                f"Future rating reversion requires column {self.rating_reversion_period_column!r}"
+            )
         df = self._scale_participation_weight_columns(df)
         match_df = self._create_match_df(df)
-        ratings = self._calculate_future_ratings(match_df)
+        if getattr(self, "rating_reversion_enabled", False):
+            future_generator = copy.deepcopy(self)
+            future_generator._rating_reversion_future_inference = True
+            ratings = future_generator._calculate_ratings_encoded(match_df)
+        else:
+            ratings = self._calculate_future_ratings(match_df)
 
         # Keep scaled columns for now - they're needed by _add_rating_features
         cols = [
@@ -1707,6 +1732,14 @@ class PlayerRatingGenerator(RatingGenerator):
         for feature in getattr(self, "_performance_features", []):
             if feature in df.columns and feature not in player_stat_cols:
                 player_stat_cols.append(feature)
+        if getattr(self, "rating_reversion_enabled", False):
+            period_column = self.rating_reversion_period_column
+            if period_column not in df.columns:
+                raise ValueError(f"Missing rating reversion column: {period_column}")
+            player_stat_cols.append(period_column)
+            count_column = self.rating_reversion_count_column
+            if count_column in df.columns and count_column not in player_stat_cols:
+                player_stat_cols.append(count_column)
 
         player_stat_cols = list(dict.fromkeys(player_stat_cols))
         df = df.with_columns(pl.struct(player_stat_cols).alias(PLAYER_STATS))
@@ -2462,6 +2495,12 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         rating_update_schedule_common_weight: float = 1.0,
         rating_update_schedule_score_scale: float = 1.0,
         rating_update_relation_decay_days: float = 0.0,
+        rating_reversion_period_column: str | None = None,
+        rating_reversion_count_column: str | None = None,
+        rating_reversion_retention: float = 1.0,
+        rating_reversion_lookback_periods: int = 3,
+        rating_reversion_min_periods: int = 2,
+        rating_reversion_min_count: float = 0.0,
         require_direct_encoded_historical_transform: bool = False,
         **kwargs: Any,
     ):
@@ -2557,6 +2596,16 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self._performance_mean_ratings: list[float] = []
         self._compiled_performance_predictor: CompiledPerformancePredictor | None = None
         self._array_player_state = ArrayPlayerRatingState()
+        self.rating_reversion_period_column = rating_reversion_period_column
+        self.rating_reversion_count_column = rating_reversion_count_column
+        self.rating_reversion_retention = float(rating_reversion_retention)
+        self.rating_reversion_lookback_periods = int(rating_reversion_lookback_periods)
+        self.rating_reversion_min_periods = int(rating_reversion_min_periods)
+        self.rating_reversion_min_count = float(rating_reversion_min_count)
+        self._validate_rating_reversion_config()
+        self._array_period_reversion_state: EncodedPeriodReversionState | None = None
+        self._rating_reversion_period_codes: dict[Any, int] = {}
+        self._rating_reversion_future_inference = False
         self.rating_update_propagation_strength = float(rating_update_propagation_strength)
         self.rating_update_propagation_decay = float(rating_update_propagation_decay)
         self.rating_update_propagation_iterations = int(rating_update_propagation_iterations)
@@ -2579,6 +2628,141 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self.start_rating_generator.use_league_quantile = self.start_use_league_quantile
         self._set_explicit_default_start_reference()
         self._refresh_compiled_performance_predictor()
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Migrate persisted generators created before optional rating controls."""
+        parent_setstate = getattr(super(), "__setstate__", None)
+        if parent_setstate is None:
+            self.__dict__.update(state)
+        else:
+            parent_setstate(state)
+        defaults: dict[str, Any] = {
+            "rating_reversion_period_column": None,
+            "rating_reversion_count_column": None,
+            "rating_reversion_retention": 1.0,
+            "rating_reversion_lookback_periods": 3,
+            "rating_reversion_min_periods": 2,
+            "rating_reversion_min_count": 0.0,
+            "_array_period_reversion_state": None,
+            "_rating_reversion_period_codes": {},
+            "_rating_reversion_future_inference": False,
+        }
+        for attribute, default in defaults.items():
+            if not hasattr(self, attribute):
+                setattr(self, attribute, default)
+
+    @property
+    def rating_reversion_enabled(self) -> bool:
+        return self.rating_reversion_retention < 1.0
+
+    def _validate_rating_reversion_config(self) -> None:
+        if not 0.0 <= self.rating_reversion_retention <= 1.0:
+            raise ValueError("rating_reversion_retention must be in [0, 1]")
+        if self.rating_reversion_lookback_periods < 1:
+            raise ValueError("rating_reversion_lookback_periods must be at least 1")
+        if self.rating_reversion_min_periods < 1:
+            raise ValueError("rating_reversion_min_periods must be at least 1")
+        if self.rating_reversion_min_count < 0.0:
+            raise ValueError("rating_reversion_min_count must be non-negative")
+        if self.rating_reversion_enabled and not self.rating_reversion_period_column:
+            raise ValueError(
+                "rating_reversion_period_column is required when rating reversion is enabled"
+            )
+        if self.rating_reversion_enabled and not self.rating_reversion_count_column:
+            raise ValueError(
+                "rating_reversion_count_column is required when rating reversion is enabled"
+            )
+
+    def _new_period_reversion_state(self, n_players: int) -> EncodedPeriodReversionState:
+        lookback = self.rating_reversion_lookback_periods
+        return EncodedPeriodReversionState(
+            current_period=np.full(n_players, -1, dtype=np.int64),
+            current_period_count=np.zeros(n_players, dtype=np.float64),
+            completed_period_count=np.zeros(n_players, dtype=np.int64),
+            history_cursor=np.zeros(n_players, dtype=np.int64),
+            history_off_rating=np.zeros((n_players, lookback), dtype=np.float64),
+            history_def_rating=np.zeros((n_players, lookback), dtype=np.float64),
+            history_count=np.zeros((n_players, lookback), dtype=np.float64),
+        )
+
+    def _ensure_array_period_reversion_state(self, n_players: int) -> EncodedPeriodReversionState:
+        state = self._array_period_reversion_state
+        lookback = self.rating_reversion_lookback_periods
+        if state is None:
+            state = self._new_period_reversion_state(n_players)
+            self._array_period_reversion_state = state
+            return state
+        if state.history_count.shape[1] != lookback:
+            raise ValueError(
+                "rating_reversion_lookback_periods cannot change after rating state is fitted"
+            )
+        current_size = state.current_period.shape[0]
+        if current_size >= n_players:
+            return state
+        grown = self._new_period_reversion_state(n_players)
+        grown.current_period[:current_size] = state.current_period
+        grown.current_period_count[:current_size] = state.current_period_count
+        grown.completed_period_count[:current_size] = state.completed_period_count
+        grown.history_cursor[:current_size] = state.history_cursor
+        grown.history_off_rating[:current_size] = state.history_off_rating
+        grown.history_def_rating[:current_size] = state.history_def_rating
+        grown.history_count[:current_size] = state.history_count
+        self._array_period_reversion_state = grown
+        return grown
+
+    def _encode_rating_reversion_period(self, value: Any) -> int:
+        code = self._rating_reversion_period_codes.get(value)
+        if code is None:
+            code = len(self._rating_reversion_period_codes)
+            self._rating_reversion_period_codes[value] = code
+        return code
+
+    def _encoded_rating_reversion_arrays(self, df: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+        if not self.rating_reversion_enabled:
+            return (
+                np.zeros(df.height, dtype=np.int64),
+                np.zeros(df.height, dtype=np.float64),
+            )
+        period_column = self.rating_reversion_period_column
+        count_column = self.rating_reversion_count_column
+        missing = [column for column in (period_column, count_column) if column not in df.columns]
+        if missing:
+            raise ValueError(f"Missing rating reversion columns: {missing}")
+        periods = df[period_column].to_list()
+        if any(value is None for value in periods):
+            raise ValueError("rating reversion period values cannot be null")
+        counts = df[count_column].to_numpy().astype(np.float64, copy=False)
+        if np.any(~np.isfinite(counts)) or np.any(counts < 0.0):
+            raise ValueError("rating reversion count values must be finite and non-negative")
+        return (
+            np.asarray(
+                [self._encode_rating_reversion_period(value) for value in periods],
+                dtype=np.int64,
+            ),
+            counts,
+        )
+
+    def _period_reversion_kernel_kwargs(
+        self,
+        state: EncodedPeriodReversionState,
+        period: np.ndarray,
+        count: np.ndarray,
+    ) -> dict[str, Any]:
+        self._validate_rating_reversion_config()
+        return {
+            "rating_reversion_period": period,
+            "rating_reversion_count": count,
+            "reversion_current_period": state.current_period,
+            "reversion_current_period_count": state.current_period_count,
+            "reversion_completed_period_count": state.completed_period_count,
+            "reversion_history_cursor": state.history_cursor,
+            "reversion_history_off_rating": state.history_off_rating,
+            "reversion_history_def_rating": state.history_def_rating,
+            "reversion_history_count": state.history_count,
+            "rating_reversion_retention": self.rating_reversion_retention,
+            "rating_reversion_min_periods": self.rating_reversion_min_periods,
+            "rating_reversion_min_count": self.rating_reversion_min_count,
+        }
 
     def _historical_transform_mode(self, df: pl.DataFrame) -> _HistoricalTransformMode:
         mode = super()._historical_transform_mode(df)
@@ -2737,6 +2921,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     ) -> HistoricalRatingKernelResult:
         self._ensure_compiled_performance_predictor()
         state = self._new_encoded_rating_state(prepared_input.n_players)
+        reversion_state = self._new_period_reversion_state(prepared_input.n_players)
         return self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             side_starts=prepared_input.spans.side_starts,
@@ -2775,6 +2960,11 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            **self._period_reversion_kernel_kwargs(
+                reversion_state,
+                prepared_input.rating_reversion_period,
+                prepared_input.rating_reversion_count,
+            ),
             **self._encoded_kernel_start_rating_kwargs(),
             **self._rating_update_propagation_kwargs(),
         )
@@ -2810,6 +3000,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     ) -> EncodedWeightedMSEEvaluation:
         self._ensure_compiled_performance_predictor()
         state = self._new_encoded_rating_state(prepared_input.n_players)
+        reversion_state = self._new_period_reversion_state(prepared_input.n_players)
         loss, gradients, intercept_gradient = run_weighted_mse_gradient_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             coefficient_values=coefficient_values,
@@ -2850,6 +3041,11 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            **self._period_reversion_kernel_kwargs(
+                reversion_state,
+                prepared_input.rating_reversion_period,
+                prepared_input.rating_reversion_count,
+            ),
             **self._encoded_kernel_start_rating_kwargs(),
             **self._rating_update_propagation_kwargs(),
         )
@@ -2867,6 +3063,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     ) -> float:
         self._ensure_compiled_performance_predictor()
         state = self._new_encoded_rating_state(prepared_input.n_players)
+        reversion_state = self._new_period_reversion_state(prepared_input.n_players)
         return run_weighted_mse_loss_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             coefficient_values=coefficient_values,
@@ -2907,6 +3104,11 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            **self._period_reversion_kernel_kwargs(
+                reversion_state,
+                prepared_input.rating_reversion_period,
+                prepared_input.rating_reversion_count,
+            ),
             **self._encoded_kernel_start_rating_kwargs(),
             **self._rating_update_propagation_kwargs(),
         )
@@ -2914,6 +3116,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
     def _reset_rating_state(self) -> None:
         super()._reset_rating_state()
         self._array_player_state.reset()
+        self._array_period_reversion_state = None
+        self._rating_reversion_period_codes = {}
 
     @property
     def start_use_league_quantile(self) -> bool:
@@ -3140,6 +3344,10 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         return pl.DataFrame(out, strict=False)
 
     def _historical_transform_mode(self, df: pl.DataFrame) -> _HistoricalTransformMode:
+        if self.rating_reversion_enabled:
+            if self._can_use_direct_encoded_historical_transform(df):
+                return "direct_encoded"
+            return "match_df"
         if self.column_names.league and self.start_rating_generator.use_league_quantile:
             return "sample_collection"
         if self._can_use_direct_encoded_historical_transform(df):
@@ -3149,6 +3357,10 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         return "match_df"
 
     def _rating_calculation_mode(self) -> _RatingCalculationMode:
+        if self.rating_reversion_enabled:
+            if not self._can_use_encoded_historical_kernel():
+                raise ValueError("Rating reversion requires the compiled encoded historical kernel")
+            return "encoded_kernel"
         if self.column_names.league and self.start_rating_generator.use_league_quantile:
             return "sample_collection"
         if self._collect_prediction_samples:
@@ -3332,6 +3544,10 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                     occurrence_position += 1
             match_index += 1
 
+        reversion_state = self._ensure_array_period_reversion_state(state.off_rating.shape[0])
+        rating_reversion_period, rating_reversion_count = self._encoded_rating_reversion_arrays(
+            work_df
+        )
         kernel_result = self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             side_starts=np.asarray(side_starts, dtype=np.int64),
@@ -3368,6 +3584,11 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            **self._period_reversion_kernel_kwargs(
+                reversion_state,
+                rating_reversion_period,
+                rating_reversion_count,
+            ),
             **self._encoded_kernel_start_rating_kwargs(),
             **self._rating_update_propagation_kwargs(),
         )
@@ -3561,6 +3782,25 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         else:
             extra_values = np.empty((df.height, 0), dtype=np.float64)
 
+        if self.rating_reversion_enabled:
+            period_column = self.rating_reversion_period_column
+            count_column = self.rating_reversion_count_column
+            missing = [
+                column for column in (period_column, count_column) if column not in work_df.columns
+            ]
+            if missing:
+                raise ValueError(f"Missing rating reversion columns: {missing}")
+            rating_reversion_period = (
+                work_df.select((pl.col(period_column).rank("dense") - 1).cast(pl.Int64))
+                .to_series()
+                .to_numpy()
+                .astype(np.int64, copy=False)
+            )
+            rating_reversion_count = work_df[count_column].to_numpy().astype(np.float64, copy=False)
+        else:
+            rating_reversion_period = np.zeros(df.height, dtype=np.int64)
+            rating_reversion_count = np.zeros(df.height, dtype=np.float64)
+
         return EncodedPredictionSampleInput(
             row_indices=row_indices,
             player_indices=player_indices,
@@ -3580,6 +3820,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             defense_performance=defense_performance_values,
             defense_performance_valid=defense_performance_valid_values,
             extra_values=extra_values,
+            rating_reversion_period=rating_reversion_period,
+            rating_reversion_count=rating_reversion_count,
             n_players=n_players,
         )
 
@@ -3765,6 +4007,10 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             n_players,
         )
 
+        reversion_state = self._ensure_array_period_reversion_state(state.off_rating.shape[0])
+        rating_reversion_period, rating_reversion_count = self._encoded_rating_reversion_arrays(
+            work_df
+        )
         kernel_result = self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             side_starts=spans.side_starts,
@@ -3801,6 +4047,11 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            **self._period_reversion_kernel_kwargs(
+                reversion_state,
+                rating_reversion_period,
+                rating_reversion_count,
+            ),
             **self._encoded_kernel_start_rating_kwargs(),
             **self._rating_update_propagation_kwargs(),
         )
@@ -3933,6 +4184,8 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         defense_performance_values: list[float] = []
         defense_performance_valid_values: list[bool] = []
         extra_rows: list[np.ndarray] = []
+        rating_reversion_period_values: list[int] = []
+        rating_reversion_count_values: list[float] = []
 
         for match_index, row in enumerate(rows):
             day_number = int(row["__day_number"])
@@ -4010,6 +4263,33 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                     defense_performance_values.append(def_perf)
                     defense_performance_valid_values.append(def_perf_valid)
                     extra_rows.append(self._extract_performance_context_values(team_player))
+                    if self.rating_reversion_enabled:
+                        period_value = team_player[self.rating_reversion_period_column]
+                        count_column = self.rating_reversion_count_column
+                        if count_column not in team_player:
+                            if not self._rating_reversion_future_inference:
+                                raise ValueError(f"Missing rating reversion column: {count_column}")
+                            count_value = 0.0
+                        else:
+                            count_value = team_player[count_column]
+                        if period_value is None:
+                            raise ValueError("rating reversion period values cannot be null")
+                        count_float = float(count_value)
+                        if not math.isfinite(count_float) or count_float < 0.0:
+                            raise ValueError(
+                                "rating reversion count values must be finite and non-negative"
+                            )
+                        rating_reversion_period_values.append(
+                            self._encode_rating_reversion_period(period_value)
+                        )
+                        rating_reversion_count_values.append(count_float)
+                    else:
+                        rating_reversion_period_values.append(0)
+                        rating_reversion_count_values.append(0.0)
+
+        reversion_state = self._ensure_array_period_reversion_state(
+            self._array_player_state.off_rating.shape[0]
+        )
 
         kernel_result: HistoricalRatingKernelResult = self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
@@ -4049,6 +4329,11 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            **self._period_reversion_kernel_kwargs(
+                reversion_state,
+                np.asarray(rating_reversion_period_values, dtype=np.int64),
+                np.asarray(rating_reversion_count_values, dtype=np.float64),
+            ),
             **self._encoded_kernel_start_rating_kwargs(),
             **self._rating_update_propagation_kwargs(),
         )

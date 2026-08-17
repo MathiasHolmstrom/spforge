@@ -512,6 +512,18 @@ def run_weighted_mse_gradient_kernel(
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
+    rating_reversion_period: np.ndarray,
+    rating_reversion_count: np.ndarray,
+    reversion_current_period: np.ndarray,
+    reversion_current_period_count: np.ndarray,
+    reversion_completed_period_count: np.ndarray,
+    reversion_history_cursor: np.ndarray,
+    reversion_history_off_rating: np.ndarray,
+    reversion_history_def_rating: np.ndarray,
+    reversion_history_count: np.ndarray,
+    rating_reversion_retention: float,
+    rating_reversion_min_periods: int,
+    rating_reversion_min_count: float,
     use_off_def_split: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
@@ -572,6 +584,18 @@ def run_weighted_mse_gradient_kernel(
         def_games,
         off_last_day,
         def_last_day,
+        rating_reversion_period,
+        rating_reversion_count,
+        reversion_current_period,
+        reversion_current_period_count,
+        reversion_completed_period_count,
+        reversion_history_cursor,
+        reversion_history_off_rating,
+        reversion_history_def_rating,
+        reversion_history_count,
+        rating_reversion_retention,
+        rating_reversion_min_periods,
+        rating_reversion_min_count,
         use_off_def_split,
         use_projected_participation_weight,
         rating_change_multiplier_offense,
@@ -630,6 +654,18 @@ def run_weighted_mse_loss_kernel(
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
+    rating_reversion_period: np.ndarray,
+    rating_reversion_count: np.ndarray,
+    reversion_current_period: np.ndarray,
+    reversion_current_period_count: np.ndarray,
+    reversion_completed_period_count: np.ndarray,
+    reversion_history_cursor: np.ndarray,
+    reversion_history_off_rating: np.ndarray,
+    reversion_history_def_rating: np.ndarray,
+    reversion_history_count: np.ndarray,
+    rating_reversion_retention: float,
+    rating_reversion_min_periods: int,
+    rating_reversion_min_count: float,
     use_off_def_split: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
@@ -690,6 +726,18 @@ def run_weighted_mse_loss_kernel(
         def_games,
         off_last_day,
         def_last_day,
+        rating_reversion_period,
+        rating_reversion_count,
+        reversion_current_period,
+        reversion_current_period_count,
+        reversion_completed_period_count,
+        reversion_history_cursor,
+        reversion_history_off_rating,
+        reversion_history_def_rating,
+        reversion_history_count,
+        rating_reversion_retention,
+        rating_reversion_min_periods,
+        rating_reversion_min_count,
         use_off_def_split,
         use_projected_participation_weight,
         rating_change_multiplier_offense,
@@ -746,6 +794,18 @@ def run_historical_rating_kernel(
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
+    rating_reversion_period: np.ndarray,
+    rating_reversion_count: np.ndarray,
+    reversion_current_period: np.ndarray,
+    reversion_current_period_count: np.ndarray,
+    reversion_completed_period_count: np.ndarray,
+    reversion_history_cursor: np.ndarray,
+    reversion_history_off_rating: np.ndarray,
+    reversion_history_def_rating: np.ndarray,
+    reversion_history_count: np.ndarray,
+    rating_reversion_retention: float,
+    rating_reversion_min_periods: int,
+    rating_reversion_min_count: float,
     use_off_def_split: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
@@ -815,6 +875,18 @@ def run_historical_rating_kernel(
         def_games,
         off_last_day,
         def_last_day,
+        rating_reversion_period,
+        rating_reversion_count,
+        reversion_current_period,
+        reversion_current_period_count,
+        reversion_completed_period_count,
+        reversion_history_cursor,
+        reversion_history_off_rating,
+        reversion_history_def_rating,
+        reversion_history_count,
+        rating_reversion_retention,
+        rating_reversion_min_periods,
+        rating_reversion_min_count,
         bool(use_off_def_split),
         bool(use_projected_participation_weight),
         float(rating_change_multiplier_offense),
@@ -1081,6 +1153,18 @@ def _run_weighted_mse_gradient_kernel(
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
+    rating_reversion_period: np.ndarray,
+    rating_reversion_count: np.ndarray,
+    reversion_current_period: np.ndarray,
+    reversion_current_period_count: np.ndarray,
+    reversion_completed_period_count: np.ndarray,
+    reversion_history_cursor: np.ndarray,
+    reversion_history_off_rating: np.ndarray,
+    reversion_history_def_rating: np.ndarray,
+    reversion_history_count: np.ndarray,
+    rating_reversion_retention: float,
+    rating_reversion_min_periods: int,
+    rating_reversion_min_count: float,
     use_off_def_split: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
@@ -1141,6 +1225,18 @@ def _run_weighted_mse_gradient_kernel(
         def_games,
         off_last_day,
         def_last_day,
+        rating_reversion_period,
+        rating_reversion_count,
+        reversion_current_period,
+        reversion_current_period_count,
+        reversion_completed_period_count,
+        reversion_history_cursor,
+        reversion_history_off_rating,
+        reversion_history_def_rating,
+        reversion_history_count,
+        rating_reversion_retention,
+        rating_reversion_min_periods,
+        rating_reversion_min_count,
         use_off_def_split,
         use_projected_participation_weight,
         rating_change_multiplier_offense,
@@ -1205,6 +1301,18 @@ def _run_weighted_mse_direct_kernel(
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
+    rating_reversion_period: np.ndarray,
+    rating_reversion_count: np.ndarray,
+    reversion_current_period: np.ndarray,
+    reversion_current_period_count: np.ndarray,
+    reversion_completed_period_count: np.ndarray,
+    reversion_history_cursor: np.ndarray,
+    reversion_history_off_rating: np.ndarray,
+    reversion_history_def_rating: np.ndarray,
+    reversion_history_count: np.ndarray,
+    rating_reversion_retention: float,
+    rating_reversion_min_periods: int,
+    rating_reversion_min_count: float,
     use_off_def_split: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
@@ -1340,6 +1448,46 @@ def _run_weighted_mse_direct_kernel(
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
             cached_league_start_ratings,
+        )
+        _apply_period_reversion_for_side(
+            side1,
+            side_starts,
+            side_lengths,
+            player_indices,
+            rating_reversion_period,
+            rating_reversion_count,
+            off_ratings,
+            def_ratings,
+            reversion_current_period,
+            reversion_current_period_count,
+            reversion_completed_period_count,
+            reversion_history_cursor,
+            reversion_history_off_rating,
+            reversion_history_def_rating,
+            reversion_history_count,
+            rating_reversion_retention,
+            rating_reversion_min_periods,
+            rating_reversion_min_count,
+        )
+        _apply_period_reversion_for_side(
+            side2,
+            side_starts,
+            side_lengths,
+            player_indices,
+            rating_reversion_period,
+            rating_reversion_count,
+            off_ratings,
+            def_ratings,
+            reversion_current_period,
+            reversion_current_period_count,
+            reversion_completed_period_count,
+            reversion_history_cursor,
+            reversion_history_off_rating,
+            reversion_history_def_rating,
+            reversion_history_count,
+            rating_reversion_retention,
+            rating_reversion_min_periods,
+            rating_reversion_min_count,
         )
 
         side1_off_rating, side1_def_rating = _side_team_rating(
@@ -1805,6 +1953,18 @@ def _run_weighted_mse_loss_kernel(
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
+    rating_reversion_period: np.ndarray,
+    rating_reversion_count: np.ndarray,
+    reversion_current_period: np.ndarray,
+    reversion_current_period_count: np.ndarray,
+    reversion_completed_period_count: np.ndarray,
+    reversion_history_cursor: np.ndarray,
+    reversion_history_off_rating: np.ndarray,
+    reversion_history_def_rating: np.ndarray,
+    reversion_history_count: np.ndarray,
+    rating_reversion_retention: float,
+    rating_reversion_min_periods: int,
+    rating_reversion_min_count: float,
     use_off_def_split: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
@@ -1865,6 +2025,18 @@ def _run_weighted_mse_loss_kernel(
         def_games,
         off_last_day,
         def_last_day,
+        rating_reversion_period,
+        rating_reversion_count,
+        reversion_current_period,
+        reversion_current_period_count,
+        reversion_completed_period_count,
+        reversion_history_cursor,
+        reversion_history_off_rating,
+        reversion_history_def_rating,
+        reversion_history_count,
+        rating_reversion_retention,
+        rating_reversion_min_periods,
+        rating_reversion_min_count,
         use_off_def_split,
         use_projected_participation_weight,
         rating_change_multiplier_offense,
@@ -2162,6 +2334,77 @@ def _initialize_side_start_ratings(
             off_ratings[player_index] = start_rating
         if initialize_defense:
             def_ratings[player_index] = start_rating
+
+
+@njit(cache=True)
+def _apply_period_reversion_for_side(
+    side_index: int,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    player_indices: np.ndarray,
+    rating_reversion_period: np.ndarray,
+    rating_reversion_count: np.ndarray,
+    off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
+    current_period: np.ndarray,
+    current_period_count: np.ndarray,
+    completed_period_count: np.ndarray,
+    history_cursor: np.ndarray,
+    history_off_rating: np.ndarray,
+    history_def_rating: np.ndarray,
+    history_count: np.ndarray,
+    retention: float,
+    min_periods: int,
+    min_count: float,
+) -> None:
+    start = side_starts[side_index]
+    length = side_lengths[side_index]
+    lookback = history_count.shape[1]
+    for item in range(length):
+        occurrence_index = start + item
+        player_index = player_indices[occurrence_index]
+        period = rating_reversion_period[occurrence_index]
+        previous_period = current_period[player_index]
+
+        if previous_period < 0:
+            current_period[player_index] = period
+        elif period != previous_period:
+            period_count = current_period_count[player_index]
+            if period_count > 0.0:
+                cursor = history_cursor[player_index]
+                history_off_rating[player_index, cursor] = off_ratings[player_index]
+                history_def_rating[player_index, cursor] = def_ratings[player_index]
+                history_count[player_index, cursor] = period_count
+                history_cursor[player_index] = (cursor + 1) % lookback
+                completed_period_count[player_index] += 1
+
+                completed_in_window = 0
+                count_sum = 0.0
+                off_sum = 0.0
+                def_sum = 0.0
+                for history_index in range(lookback):
+                    weight = history_count[player_index, history_index]
+                    if weight > 0.0:
+                        completed_in_window += 1
+                        count_sum += weight
+                        off_sum += history_off_rating[player_index, history_index] * weight
+                        def_sum += history_def_rating[player_index, history_index] * weight
+                if completed_in_window >= min_periods and count_sum >= min_count:
+                    off_anchor = off_sum / count_sum
+                    def_anchor = def_sum / count_sum
+                    off_ratings[player_index] = (
+                        retention * off_ratings[player_index] + (1.0 - retention) * off_anchor
+                    )
+                    def_ratings[player_index] = (
+                        retention * def_ratings[player_index] + (1.0 - retention) * def_anchor
+                    )
+
+            current_period[player_index] = period
+            current_period_count[player_index] = 0.0
+
+        occurrence_count = rating_reversion_count[occurrence_index]
+        if math.isfinite(occurrence_count) and occurrence_count > 0.0:
+            current_period_count[player_index] += occurrence_count
 
 
 @njit(cache=True)
@@ -3089,6 +3332,18 @@ def _run_historical_rating_kernel(
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
+    rating_reversion_period: np.ndarray,
+    rating_reversion_count: np.ndarray,
+    reversion_current_period: np.ndarray,
+    reversion_current_period_count: np.ndarray,
+    reversion_completed_period_count: np.ndarray,
+    reversion_history_cursor: np.ndarray,
+    reversion_history_off_rating: np.ndarray,
+    reversion_history_def_rating: np.ndarray,
+    reversion_history_count: np.ndarray,
+    rating_reversion_retention: float,
+    rating_reversion_min_periods: int,
+    rating_reversion_min_count: float,
     use_off_def_split: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
@@ -3237,6 +3492,47 @@ def _run_historical_rating_kernel(
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
             cached_league_start_ratings,
+        )
+
+        _apply_period_reversion_for_side(
+            side1,
+            side_starts,
+            side_lengths,
+            player_indices,
+            rating_reversion_period,
+            rating_reversion_count,
+            off_ratings,
+            def_ratings,
+            reversion_current_period,
+            reversion_current_period_count,
+            reversion_completed_period_count,
+            reversion_history_cursor,
+            reversion_history_off_rating,
+            reversion_history_def_rating,
+            reversion_history_count,
+            rating_reversion_retention,
+            rating_reversion_min_periods,
+            rating_reversion_min_count,
+        )
+        _apply_period_reversion_for_side(
+            side2,
+            side_starts,
+            side_lengths,
+            player_indices,
+            rating_reversion_period,
+            rating_reversion_count,
+            off_ratings,
+            def_ratings,
+            reversion_current_period,
+            reversion_current_period_count,
+            reversion_completed_period_count,
+            reversion_history_cursor,
+            reversion_history_off_rating,
+            reversion_history_def_rating,
+            reversion_history_count,
+            rating_reversion_retention,
+            rating_reversion_min_periods,
+            rating_reversion_min_count,
         )
 
         side1_off_rating, side1_def_rating = _side_team_rating(
