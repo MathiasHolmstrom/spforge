@@ -8,7 +8,7 @@ from sklearn.base import BaseEstimator
 from sklearn.linear_model import LinearRegression, LogisticRegression
 
 from spforge import AutoPipeline
-from spforge.cross_validator import MatchKFoldCrossValidator
+from spforge.cross_validator import MatchKFoldCrossValidator, cross_validator as cv_mod
 from spforge.estimator import SkLearnEnhancerEstimator
 
 
@@ -664,8 +664,6 @@ def test_min_validation_date_datetime_object(backend):
 
 def test_disk_spill_produces_same_results_as_in_memory():
     """Verify disk-spill path gives identical results to in-memory path."""
-    import spforge.cross_validator.cross_validator as cv_mod
-
     n = 40
     dates = pd.date_range("2024-01-01", periods=n, freq="D")
     np.random.seed(42)
@@ -716,3 +714,37 @@ def test_disk_spill_produces_same_results_as_in_memory():
             assert in_mem_sorted[col].to_list() == on_disk_sorted[col].to_list(), (
                 f"Column {col} differs"
             )
+
+
+@pytest.mark.parametrize("spill_threshold", [1, 10**9])
+def test_cross_validator__reports_each_completed_validation_fold(spill_threshold):
+    df = pl.DataFrame(
+        {
+            "game_date": pd.date_range("2024-01-01", periods=20, freq="D"),
+            "game_id": [f"m{i:02d}" for i in range(20)],
+            "x": np.arange(20, dtype=float),
+            "y": (np.arange(20) % 2).astype(int),
+        }
+    )
+    observed = []
+    cv = MatchKFoldCrossValidator(
+        match_id_column_name="game_id",
+        date_column_name="game_date",
+        target_column="y",
+        estimator=LogisticRegression(max_iter=1000, random_state=42),
+        prediction_column_name="pred",
+        n_splits=2,
+        features=["x"],
+    )
+    original_threshold = cv_mod._DISK_SPILL_THRESHOLD
+    cv_mod._DISK_SPILL_THRESHOLD = spill_threshold
+    try:
+        cv.generate_validation_df(
+            df,
+            fold_callback=lambda fold_df, fold_index: observed.append((fold_index, len(fold_df))),
+        )
+    finally:
+        cv_mod._DISK_SPILL_THRESHOLD = original_threshold
+
+    assert [fold_index for fold_index, _ in observed] == [0, 1]
+    assert sum(row_count for _, row_count in observed) == 10

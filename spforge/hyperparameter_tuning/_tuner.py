@@ -38,6 +38,31 @@ class OptunaResult:
     study: optuna.Study
 
 
+@dataclass(frozen=True)
+class BoostingStageConfig:
+    """Tune boosting dynamics after structural parameters on the exact CV scorer."""
+
+    iteration_values: tuple[int, ...]
+    learning_rate_values: tuple[float, ...]
+    iteration_param: str = "n_estimators"
+    learning_rate_param: str = "learning_rate"
+    min_structural_trials: int = 8
+    plateau_patience: int = 2
+    sampler_seed: int = 42
+
+    def __post_init__(self) -> None:
+        if not self.iteration_values or any(value < 1 for value in self.iteration_values):
+            raise ValueError("iteration_values must contain positive integers")
+        if tuple(sorted(set(self.iteration_values))) != self.iteration_values:
+            raise ValueError("iteration_values must be unique and increasing")
+        if not self.learning_rate_values or any(value <= 0 for value in self.learning_rate_values):
+            raise ValueError("learning_rate_values must contain positive values")
+        if self.min_structural_trials < 1:
+            raise ValueError("min_structural_trials must be positive")
+        if self.plateau_patience < 1:
+            raise ValueError("plateau_patience must be positive")
+
+
 def _set_nested_param(obj: Any, param_name: str, param_value: Any) -> None:
     if "__" not in param_name:
         setattr(obj, param_name, param_value)
@@ -416,6 +441,7 @@ class EstimatorHyperparameterTuner:
         show_progress_bar: bool = True,
         sampler: optuna.samplers.BaseSampler | None = None,
         pruner: optuna.pruners.BasePruner | None = None,
+        boosting_stage_config: BoostingStageConfig | None = None,
     ):
         self.estimator = estimator
         self.cross_validator = cross_validator
@@ -431,6 +457,7 @@ class EstimatorHyperparameterTuner:
         self.show_progress_bar = show_progress_bar
         self.sampler = sampler
         self.pruner = pruner
+        self.boosting_stage_config = boosting_stage_config
 
         if direction not in ["minimize", "maximize"]:
             raise ValueError(f"direction must be 'minimize' or 'maximize', got: {direction}")
@@ -440,6 +467,8 @@ class EstimatorHyperparameterTuner:
 
         if param_search_space is not None and param_targets is not None:
             raise ValueError("param_search_space and param_targets cannot both be provided")
+        if n_trials < 1:
+            raise ValueError("n_trials must be positive")
 
     def optimize(self, df: IntoFrameT) -> OptunaResult:
         leaf_estimators = _get_leaf_estimator_paths(self.estimator)
@@ -462,9 +491,12 @@ class EstimatorHyperparameterTuner:
                 "param_search_space is required when no default search space is available"
             )
 
-        search_space = _build_search_space_for_targets(targets)
-        if not search_space:
+        full_search_space = _build_search_space_for_targets(targets)
+        if not full_search_space:
             raise ValueError("Resolved search space is empty")
+
+        if self.boosting_stage_config is not None:
+            return self._optimize_staged(df, full_search_space)
 
         study = optuna.create_study(
             direction=self.direction,
@@ -475,10 +507,10 @@ class EstimatorHyperparameterTuner:
             load_if_exists=bool(self.storage),
         )
 
-        _enqueue_predicted_r_weight_zero(study, search_space)
+        _enqueue_predicted_r_weight_zero(study, full_search_space)
 
         study.optimize(
-            lambda trial: self._objective(trial, df, search_space),
+            lambda trial: self._objective(trial, df, full_search_space),
             n_trials=self.n_trials,
             n_jobs=self.n_jobs,
             timeout=self.timeout,
@@ -492,19 +524,176 @@ class EstimatorHyperparameterTuner:
             study=study,
         )
 
+    def _optimize_staged(
+        self, df: IntoFrameT, full_search_space: dict[str, ParamSpec]
+    ) -> OptunaResult:
+        config = self.boosting_stage_config
+        if config is None:
+            raise RuntimeError("boosting stage config is missing")
+
+        iteration_key = self._resolve_stage_param_key(full_search_space, config.iteration_param)
+        learning_rate_key = self._resolve_stage_param_key(
+            full_search_space, config.learning_rate_param
+        )
+        stage_trial_capacity = len(config.iteration_values) * len(config.learning_rate_values)
+        structural_trials = max(
+            config.min_structural_trials,
+            self.n_trials - stage_trial_capacity,
+        )
+        structural_trials = min(structural_trials, self.n_trials)
+        stage_trial_budget = self.n_trials - structural_trials
+        structural_search_space = {
+            name: spec
+            for name, spec in full_search_space.items()
+            if name not in {iteration_key, learning_rate_key}
+        }
+        if not structural_search_space:
+            raise ValueError("staged tuning requires at least one structural parameter")
+
+        estimator_params = self.estimator.get_params(deep=True)
+        fixed_dynamics = {
+            iteration_key: estimator_params[iteration_key],
+            learning_rate_key: estimator_params[learning_rate_key],
+        }
+        sampler = self.sampler or optuna.samplers.TPESampler(
+            seed=config.sampler_seed,
+            multivariate=True,
+            group=True,
+            constant_liar=self.n_jobs > 1,
+            n_startup_trials=min(8, max(2, structural_trials // 2)),
+        )
+        pruner = self.pruner or optuna.pruners.MedianPruner(
+            n_startup_trials=min(8, max(3, structural_trials // 2)),
+            n_warmup_steps=1,
+        )
+        study = optuna.create_study(
+            direction=self.direction,
+            sampler=sampler,
+            pruner=pruner,
+            storage=self.storage,
+            study_name=self.study_name,
+            load_if_exists=bool(self.storage),
+        )
+
+        incumbent_structural = {
+            name: estimator_params[name]
+            for name in structural_search_space
+            if name in estimator_params
+        }
+        if incumbent_structural:
+            study.enqueue_trial(incumbent_structural)
+        study.optimize(
+            lambda trial: self._objective(
+                trial,
+                df,
+                structural_search_space,
+                fixed_params=fixed_dynamics,
+                stage="structure",
+            ),
+            n_trials=structural_trials,
+            n_jobs=self.n_jobs,
+            timeout=self.timeout,
+            show_progress_bar=self.show_progress_bar,
+        )
+
+        structural_winner = dict(study.best_trial.params)
+        remaining_budget = stage_trial_budget
+        lane_best: dict[float, float | None] = {rate: None for rate in config.learning_rate_values}
+        lane_stale = {rate: 0 for rate in config.learning_rate_values}
+        active_rates = set(config.learning_rate_values)
+
+        for iteration_value in config.iteration_values:
+            for learning_rate in config.learning_rate_values:
+                if remaining_budget <= 0:
+                    break
+                if learning_rate not in active_rates:
+                    continue
+                candidate = {
+                    **structural_winner,
+                    iteration_key: iteration_value,
+                    learning_rate_key: learning_rate,
+                }
+                study.enqueue_trial(candidate)
+                study.optimize(
+                    lambda trial: self._objective(
+                        trial,
+                        df,
+                        full_search_space,
+                        stage="boosting_iterations",
+                    ),
+                    n_trials=1,
+                    n_jobs=1,
+                    timeout=self.timeout,
+                    show_progress_bar=False,
+                )
+                remaining_budget -= 1
+                completed = study.trials[-1]
+                score = completed.value
+                previous_best = lane_best[learning_rate]
+                if score is not None and (
+                    previous_best is None or self._is_better(score, previous_best)
+                ):
+                    lane_best[learning_rate] = score
+                    lane_stale[learning_rate] = 0
+                else:
+                    lane_stale[learning_rate] += 1
+                    if lane_stale[learning_rate] >= config.plateau_patience:
+                        active_rates.remove(learning_rate)
+            if remaining_budget <= 0 or not active_rates:
+                break
+
+        best_params = dict(study.best_trial.params)
+        best_params.setdefault(iteration_key, fixed_dynamics[iteration_key])
+        best_params.setdefault(learning_rate_key, fixed_dynamics[learning_rate_key])
+        return OptunaResult(
+            best_params=best_params,
+            best_value=study.best_value,
+            best_trial=study.best_trial,
+            study=study,
+        )
+
+    @staticmethod
+    def _resolve_stage_param_key(search_space: dict[str, ParamSpec], parameter_name: str) -> str:
+        suffix = f"__{parameter_name}"
+        matches = [name for name in search_space if name == parameter_name or name.endswith(suffix)]
+        if len(matches) != 1:
+            raise ValueError(
+                f"Staged boosting parameter {parameter_name!r} must resolve to exactly "
+                f"one estimator parameter; matches={matches}"
+            )
+        return matches[0]
+
+    def _is_better(self, score: float, incumbent: float) -> bool:
+        if self.direction == "minimize":
+            return score < incumbent
+        return score > incumbent
+
     def _objective(
-        self, trial: optuna.Trial, df: IntoFrameT, search_space: dict[str, ParamSpec]
+        self,
+        trial: optuna.Trial,
+        df: IntoFrameT,
+        search_space: dict[str, ParamSpec],
+        *,
+        fixed_params: dict[str, Any] | None = None,
+        stage: str = "joint",
     ) -> float:
         try:
             trial_params = self._suggest_params(trial, search_space)
+            trial.set_user_attr("tuning_stage", stage)
 
             copied_estimator = copy.deepcopy(self.estimator)
-            copied_estimator.set_params(**trial_params)
+            copied_estimator.set_params(**trial_params, **(fixed_params or {}))
 
             cv = copy.deepcopy(self.cross_validator)
             cv.estimator = copied_estimator
 
-            validation_df = cv.generate_validation_df(df)
+            def report_fold(fold_df: IntoFrameT, fold_index: int) -> None:
+                fold_score = RatingHyperparameterTuner._aggregate_score(self.scorer.score(fold_df))
+                trial.report(fold_score, fold_index)
+                if trial.should_prune():
+                    raise optuna.TrialPruned(f"Pruned after chronological fold {fold_index + 1}")
+
+            validation_df = cv.generate_validation_df(df, fold_callback=report_fold)
             score = self.scorer.score(validation_df)
             score_value = RatingHyperparameterTuner._aggregate_score(score)
 
@@ -514,6 +703,8 @@ class EstimatorHyperparameterTuner:
 
             return score_value
 
+        except optuna.TrialPruned:
+            raise
         except Exception as e:
             logger.warning(f"Trial {trial.number} failed with error: {e}")
             return float("inf") if self.direction == "minimize" else float("-inf")

@@ -16,6 +16,7 @@ from spforge.hyperparameter_tuning._performance_rating_tuner import (
     PerformanceRatingValidationObjective,
 )
 from spforge.hyperparameter_tuning._tuner import (
+    BoostingStageConfig,
     EstimatorHyperparameterTuner,
     OptunaResult,
     ParamSpec,
@@ -28,6 +29,7 @@ __all__ = [
     "PerformanceRatingTunerResult",
     "PerformanceRatingValidationObjective",
     "EstimatorHyperparameterTuner",
+    "BoostingStageConfig",
     "ParamSpec",
     "OptunaResult",
     "get_default_estimator_search_space",

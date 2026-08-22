@@ -4,7 +4,7 @@ import pytest
 from sklearn.base import BaseEstimator
 from sklearn.linear_model import LogisticRegression
 
-from spforge import EstimatorHyperparameterTuner, ParamSpec
+from spforge import BoostingStageConfig, EstimatorHyperparameterTuner, ParamSpec
 from spforge.cross_validator import MatchKFoldCrossValidator
 from spforge.estimator import SkLearnEnhancerEstimator
 from spforge.scorer import MeanBiasScorer
@@ -16,6 +16,7 @@ class FakeLGBMClassifier(BaseEstimator):
     def __init__(
         self,
         n_estimators: int = 100,
+        learning_rate: float = 0.1,
         num_leaves: int = 31,
         max_depth: int = 5,
         min_child_samples: int = 20,
@@ -25,6 +26,7 @@ class FakeLGBMClassifier(BaseEstimator):
         reg_lambda: float = 0.0,
     ):
         self.n_estimators = n_estimators
+        self.learning_rate = learning_rate
         self.num_leaves = num_leaves
         self.max_depth = max_depth
         self.min_child_samples = min_child_samples
@@ -165,3 +167,45 @@ def test_estimator_tuner_lgbm_defaults(sample_df, scorer):
 
     assert "n_estimators" in result.best_params
     assert isinstance(result.best_value, float)
+
+
+def test_estimator_tuner__stages_boosting_iterations_within_total_trial_budget(sample_df, scorer):
+    estimator = FakeLGBMClassifier(n_estimators=40, learning_rate=0.1, max_depth=4)
+    cv = MatchKFoldCrossValidator(
+        match_id_column_name="mid",
+        date_column_name="date",
+        target_column="y",
+        estimator=estimator,
+        prediction_column_name="y_pred",
+        n_splits=2,
+        features=["x1"],
+    )
+    tuner = EstimatorHyperparameterTuner(
+        estimator=estimator,
+        cross_validator=cv,
+        scorer=scorer,
+        direction="minimize",
+        param_search_space={
+            "n_estimators": ParamSpec(param_type="int", low=20, high=80, step=20),
+            "learning_rate": ParamSpec(param_type="float", low=0.05, high=0.1),
+            "max_depth": ParamSpec(param_type="int", low=2, high=5),
+        },
+        n_trials=7,
+        show_progress_bar=False,
+        boosting_stage_config=BoostingStageConfig(
+            iteration_values=(20, 40),
+            learning_rate_values=(0.05, 0.1),
+            min_structural_trials=3,
+            plateau_patience=2,
+        ),
+    )
+
+    result = tuner.optimize(sample_df)
+
+    assert len(result.study.trials) == 7
+    assert result.best_params["n_estimators"] in {20, 40}
+    assert result.best_params["learning_rate"] in {0.05, 0.1}
+    assert {trial.user_attrs["tuning_stage"] for trial in result.study.trials} == {
+        "structure",
+        "boosting_iterations",
+    }

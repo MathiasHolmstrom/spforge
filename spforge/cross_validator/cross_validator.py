@@ -1,9 +1,14 @@
 import copy
 import datetime as _dt
+import shutil
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import narwhals.stable.v2 as nw
+import pandas as pd
+import polars as pl
 from narwhals.stable.v1.typing import IntoFrameT
 
 _DISK_SPILL_THRESHOLD = 1_000_000
@@ -24,21 +29,14 @@ def _coerce_to_datetime(value, col_dtype):
 def _spill_to_parquet(df_nw, path: Path) -> None:
     """Write a narwhals DataFrame to parquet via its native backend."""
     native = nw.to_native(df_nw)
-    try:
-        import polars as pl
-
-        if isinstance(native, pl.DataFrame):
-            native.write_parquet(path)
-            return
-    except ImportError:
-        pass
+    if isinstance(native, pl.DataFrame):
+        native.write_parquet(path)
+        return
     native.to_parquet(path)
 
 
 def _read_spilled_parquets(paths: list[Path]) -> nw.DataFrame:
     """Read and concat spilled parquet files back into a narwhals DataFrame."""
-    import polars as pl
-
     lazy_frames = [pl.scan_parquet(p) for p in paths]
     combined = pl.concat(lazy_frames).collect(engine="streaming")
     return nw.from_native(combined, eager_only=True)
@@ -157,7 +155,10 @@ class MatchKFoldCrossValidator:
 
     @nw.narwhalify
     def generate_validation_df(
-        self, df: IntoFrameT, add_training_predictions: bool = False
+        self,
+        df: IntoFrameT,
+        add_training_predictions: bool = False,
+        fold_callback: Callable[[Any, int], None] | None = None,
     ) -> IntoFrameT:
         df = df.sort([self.date_column_name, self.match_id_column_name])
 
@@ -198,10 +199,12 @@ class MatchKFoldCrossValidator:
         use_disk_spill = len(df) >= _DISK_SPILL_THRESHOLD
 
         if use_disk_spill:
-            return self._generate_with_disk_spill(df, min_m, step, add_training_predictions)
-        return self._generate_in_memory(df, min_m, step, add_training_predictions)
+            return self._generate_with_disk_spill(
+                df, min_m, step, add_training_predictions, fold_callback
+            )
+        return self._generate_in_memory(df, min_m, step, add_training_predictions, fold_callback)
 
-    def _generate_in_memory(self, df, min_m, step, add_training_predictions: bool):
+    def _generate_in_memory(self, df, min_m, step, add_training_predictions: bool, fold_callback):
         results = []
         curr_cut = min_m
         added_train_preds = False
@@ -233,13 +236,17 @@ class MatchKFoldCrossValidator:
             pred_df = self._predict_smart(est, val_df).with_columns(
                 nw.lit(True).alias("is_validation")
             )
+            if fold_callback is not None:
+                fold_callback(pred_df.drop("__match_num"), i)
             results.append(pred_df)
 
             curr_cut += step
 
         return nw.concat(results).drop("__match_num")
 
-    def _generate_with_disk_spill(self, df, min_m, step, add_training_predictions: bool):
+    def _generate_with_disk_spill(
+        self, df, min_m, step, add_training_predictions: bool, fold_callback
+    ):
         tmp_dir = tempfile.mkdtemp(prefix="spforge_cv_")
         spilled_paths: list[Path] = []
         curr_cut = min_m
@@ -276,6 +283,8 @@ class MatchKFoldCrossValidator:
                 pred_df = self._predict_smart(est, val_df).with_columns(
                     nw.lit(True).alias("is_validation")
                 )
+                if fold_callback is not None:
+                    fold_callback(pred_df.drop("__match_num"), i)
                 path = Path(tmp_dir) / f"val_fold_{i}.parquet"
                 _spill_to_parquet(pred_df, path)
                 spilled_paths.append(path)
@@ -288,20 +297,11 @@ class MatchKFoldCrossValidator:
 
             # Convert back to original backend if needed
             native_result = nw.to_native(result)
-            try:
-                import pandas as pd
-
-                if isinstance(nw.to_native(df), pd.DataFrame):
-                    import polars as pl
-
-                    if isinstance(native_result, pl.DataFrame):
-                        native_result = native_result.to_pandas()
-                    return nw.from_native(native_result, eager_only=True)
-            except ImportError:
-                pass
+            if isinstance(nw.to_native(df), pd.DataFrame):
+                if isinstance(native_result, pl.DataFrame):
+                    native_result = native_result.to_pandas()
+                return nw.from_native(native_result, eager_only=True)
 
             return result
         finally:
-            import shutil
-
             shutil.rmtree(tmp_dir, ignore_errors=True)
