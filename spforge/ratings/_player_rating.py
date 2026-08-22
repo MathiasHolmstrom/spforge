@@ -499,6 +499,21 @@ class PlayerRatingGenerator(RatingGenerator):
             harcoded_start_rating=self.start_hardcoded_start_rating,
         )
 
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Migrate persisted generators created before optional defense controls."""
+        self.__dict__.update(state)
+        defaults: dict[str, Any] = {
+            "defense_position_group_column": None,
+            "defense_participation_weight_multipliers": {},
+            "defense_update_participation_weight_multipliers": None,
+            "defense_projection_participation_weight_multipliers": None,
+            "defense_event_credit_column": None,
+            "defense_event_credit_multiplier": 0.0,
+        }
+        for attribute, default in defaults.items():
+            if not hasattr(self, attribute):
+                setattr(self, attribute, default)
+
     def _create_defense_performance_manager(
         self, defense_performance_manager: PerformanceManager | None
     ) -> PerformanceManager | None:
