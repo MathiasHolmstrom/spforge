@@ -170,7 +170,39 @@ def test_estimator_tuner_lgbm_defaults(sample_df, scorer):
     assert isinstance(result.best_value, float)
 
 
-def test_estimator_tuner__stages_boosting_iterations_within_total_trial_budget(sample_df, scorer):
+class IterationObjectiveTuner(EstimatorHyperparameterTuner):
+    def _objective(
+        self,
+        trial,
+        df,
+        search_space,
+        *,
+        fixed_params=None,
+        stage="joint",
+    ):
+        trial_params = self._suggest_params(trial, search_space)
+        fixed_params = fixed_params or {}
+        trial.set_user_attr("tuning_stage", stage)
+        trial.set_user_attr("fixed_params", fixed_params)
+        params = {**trial_params, **fixed_params}
+        iteration_key = next(name for name in params if name.endswith("n_estimators"))
+        return float((params[iteration_key] - 96) ** 2)
+
+
+class MonotonicIterationObjectiveTuner(IterationObjectiveTuner):
+    def _objective(self, *args, **kwargs):
+        trial = args[0]
+        search_space = args[2]
+        fixed_params = kwargs.get("fixed_params") or {}
+        trial_params = self._suggest_params(trial, search_space)
+        trial.set_user_attr("tuning_stage", kwargs.get("stage", "joint"))
+        trial.set_user_attr("fixed_params", fixed_params)
+        params = {**trial_params, **fixed_params}
+        iteration_key = next(name for name in params if name.endswith("n_estimators"))
+        return float(-params[iteration_key])
+
+
+def test_estimator_tuner__grows_fixed_learning_rate_until_plateau(sample_df, scorer):
     estimator = FakeLGBMClassifier(n_estimators=40, learning_rate=0.1, max_depth=4)
     cv = MatchKFoldCrossValidator(
         match_id_column_name="mid",
@@ -181,21 +213,20 @@ def test_estimator_tuner__stages_boosting_iterations_within_total_trial_budget(s
         n_splits=2,
         features=["x1"],
     )
-    tuner = EstimatorHyperparameterTuner(
+    tuner = IterationObjectiveTuner(
         estimator=estimator,
         cross_validator=cv,
         scorer=scorer,
         direction="minimize",
         param_search_space={
-            "n_estimators": ParamSpec(param_type="int", low=20, high=80, step=20),
-            "learning_rate": ParamSpec(param_type="float", low=0.05, high=0.1),
             "max_depth": ParamSpec(param_type="int", low=2, high=5),
         },
-        n_trials=7,
+        n_trials=10,
         show_progress_bar=False,
         boosting_stage_config=BoostingStageConfig(
-            iteration_values=(20, 40),
-            learning_rate_values=(0.05, 0.1),
+            learning_rate=0.05,
+            iteration_growth_factor=1.5,
+            min_iteration_increment=8,
             min_structural_trials=3,
             plateau_patience=2,
         ),
@@ -203,18 +234,56 @@ def test_estimator_tuner__stages_boosting_iterations_within_total_trial_budget(s
 
     result = tuner.optimize(sample_df)
 
-    assert len(result.study.trials) == 7
-    assert result.best_params["n_estimators"] in {20, 40}
-    assert result.best_params["learning_rate"] in {0.05, 0.1}
+    assert len(result.study.trials) < 10
+    assert abs(result.best_params["n_estimators"] - 96) <= 8
+    assert result.best_params["learning_rate"] == 0.05
     assert {trial.user_attrs["tuning_stage"] for trial in result.study.trials} == {
         "structure",
         "boosting_iterations",
+        "boosting_refinement",
     }
+
+
+def test_estimator_tuner__rejects_unfinished_iteration_search(sample_df, scorer):
+    estimator = FakeLGBMClassifier(n_estimators=40, learning_rate=0.1, max_depth=4)
+    cv = MatchKFoldCrossValidator(
+        match_id_column_name="mid",
+        date_column_name="date",
+        target_column="y",
+        estimator=estimator,
+        prediction_column_name="y_pred",
+        n_splits=2,
+        features=["x1"],
+    )
+    tuner = MonotonicIterationObjectiveTuner(
+        estimator=estimator,
+        cross_validator=cv,
+        scorer=scorer,
+        direction="minimize",
+        param_search_space={
+            "max_depth": ParamSpec(param_type="int", low=2, high=5),
+        },
+        n_trials=5,
+        show_progress_bar=False,
+        boosting_stage_config=BoostingStageConfig(
+            learning_rate=0.05,
+            iteration_growth_factor=1.5,
+            min_iteration_increment=8,
+            min_structural_trials=3,
+            plateau_patience=2,
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="before reaching a completed-score plateau"):
+        tuner.optimize(sample_df)
 
 
 class BoostingIterationPruner(optuna.pruners.BasePruner):
     def prune(self, study, trial):
-        return trial.user_attrs.get("tuning_stage") == "boosting_iterations"
+        fixed_params = trial.user_attrs.get("fixed_params", {})
+        return trial.user_attrs.get("tuning_stage") == "boosting_iterations" and any(
+            name.endswith("n_estimators") and value == 120 for name, value in fixed_params.items()
+        )
 
 
 def test_estimator_tuner__does_not_treat_pruned_fold_score_as_lane_plateau(sample_df, scorer):
@@ -234,18 +303,17 @@ def test_estimator_tuner__does_not_treat_pruned_fold_score_as_lane_plateau(sampl
         scorer=scorer,
         direction="minimize",
         param_search_space={
-            "n_estimators": ParamSpec(param_type="int", low=20, high=60, step=20),
-            "learning_rate": ParamSpec(param_type="float", low=0.05, high=0.1),
             "max_depth": ParamSpec(param_type="int", low=2, high=5),
         },
-        n_trials=9,
+        n_trials=10,
         show_progress_bar=False,
         pruner=BoostingIterationPruner(),
         boosting_stage_config=BoostingStageConfig(
-            iteration_values=(20, 40, 60),
-            learning_rate_values=(0.05, 0.1),
+            learning_rate=0.05,
+            iteration_growth_factor=1.5,
+            min_iteration_increment=1,
             min_structural_trials=3,
-            plateau_patience=1,
+            plateau_patience=2,
         ),
     )
 
@@ -256,5 +324,13 @@ def test_estimator_tuner__does_not_treat_pruned_fold_score_as_lane_plateau(sampl
         for trial in result.study.trials
         if trial.user_attrs["tuning_stage"] == "boosting_iterations"
     ]
-    assert len(ladder_trials) == 6
-    assert all(trial.state is optuna.trial.TrialState.PRUNED for trial in ladder_trials)
+    assert [trial.user_attrs["fixed_params"]["n_estimators"] for trial in ladder_trials] == [
+        120,
+        180,
+        270,
+    ]
+    assert [trial.state for trial in ladder_trials] == [
+        optuna.trial.TrialState.PRUNED,
+        optuna.trial.TrialState.COMPLETE,
+        optuna.trial.TrialState.COMPLETE,
+    ]
