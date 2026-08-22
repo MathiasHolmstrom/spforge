@@ -1,4 +1,5 @@
 import numpy as np
+import optuna
 import pandas as pd
 import pytest
 from sklearn.base import BaseEstimator
@@ -209,3 +210,51 @@ def test_estimator_tuner__stages_boosting_iterations_within_total_trial_budget(s
         "structure",
         "boosting_iterations",
     }
+
+
+class BoostingIterationPruner(optuna.pruners.BasePruner):
+    def prune(self, study, trial):
+        return trial.user_attrs.get("tuning_stage") == "boosting_iterations"
+
+
+def test_estimator_tuner__does_not_treat_pruned_fold_score_as_lane_plateau(sample_df, scorer):
+    estimator = FakeLGBMClassifier(n_estimators=40, learning_rate=0.1, max_depth=4)
+    cv = MatchKFoldCrossValidator(
+        match_id_column_name="mid",
+        date_column_name="date",
+        target_column="y",
+        estimator=estimator,
+        prediction_column_name="y_pred",
+        n_splits=2,
+        features=["x1"],
+    )
+    tuner = EstimatorHyperparameterTuner(
+        estimator=estimator,
+        cross_validator=cv,
+        scorer=scorer,
+        direction="minimize",
+        param_search_space={
+            "n_estimators": ParamSpec(param_type="int", low=20, high=60, step=20),
+            "learning_rate": ParamSpec(param_type="float", low=0.05, high=0.1),
+            "max_depth": ParamSpec(param_type="int", low=2, high=5),
+        },
+        n_trials=9,
+        show_progress_bar=False,
+        pruner=BoostingIterationPruner(),
+        boosting_stage_config=BoostingStageConfig(
+            iteration_values=(20, 40, 60),
+            learning_rate_values=(0.05, 0.1),
+            min_structural_trials=3,
+            plateau_patience=1,
+        ),
+    )
+
+    result = tuner.optimize(sample_df)
+
+    ladder_trials = [
+        trial
+        for trial in result.study.trials
+        if trial.user_attrs["tuning_stage"] == "boosting_iterations"
+    ]
+    assert len(ladder_trials) == 6
+    assert all(trial.state is optuna.trial.TrialState.PRUNED for trial in ladder_trials)

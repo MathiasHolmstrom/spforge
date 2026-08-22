@@ -628,6 +628,8 @@ class EstimatorHyperparameterTuner:
                 )
                 remaining_budget -= 1
                 completed = study.trials[-1]
+                if completed.state is not optuna.trial.TrialState.COMPLETE:
+                    continue
                 score = completed.value
                 previous_best = lane_best[learning_rate]
                 if score is not None and (
