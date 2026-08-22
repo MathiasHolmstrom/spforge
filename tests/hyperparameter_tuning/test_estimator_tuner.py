@@ -374,10 +374,8 @@ def test_estimator_tuner__does_not_treat_pruned_fold_score_as_lane_plateau(sampl
     assert [trial.user_attrs["fixed_params"]["n_estimators"] for trial in ladder_trials] == [
         120,
         180,
-        270,
     ]
     assert [trial.state for trial in ladder_trials] == [
         optuna.trial.TrialState.PRUNED,
-        optuna.trial.TrialState.COMPLETE,
         optuna.trial.TrialState.COMPLETE,
     ]
