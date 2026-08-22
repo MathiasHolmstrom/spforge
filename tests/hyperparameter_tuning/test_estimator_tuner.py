@@ -286,6 +286,53 @@ class BoostingIterationPruner(optuna.pruners.BasePruner):
         )
 
 
+class AllBoostingIterationsPruner(optuna.pruners.BasePruner):
+    def prune(self, study, trial):
+        return trial.user_attrs.get("tuning_stage") == "boosting_iterations"
+
+
+def test_estimator_tuner__consecutive_prunes_stop_iteration_growth(sample_df, scorer):
+    estimator = FakeLGBMClassifier(n_estimators=40, learning_rate=0.1, max_depth=4)
+    cv = MatchKFoldCrossValidator(
+        match_id_column_name="mid",
+        date_column_name="date",
+        target_column="y",
+        estimator=estimator,
+        prediction_column_name="y_pred",
+        n_splits=2,
+        features=["x1"],
+    )
+    tuner = EstimatorHyperparameterTuner(
+        estimator=estimator,
+        cross_validator=cv,
+        scorer=scorer,
+        direction="minimize",
+        param_search_space={
+            "max_depth": ParamSpec(param_type="int", low=2, high=5),
+        },
+        n_trials=10,
+        show_progress_bar=False,
+        pruner=AllBoostingIterationsPruner(),
+        boosting_stage_config=BoostingStageConfig(
+            learning_rate=0.05,
+            iteration_growth_factor=1.5,
+            min_iteration_increment=1,
+            min_structural_trials=3,
+            plateau_patience=2,
+        ),
+    )
+
+    result = tuner.optimize(sample_df)
+
+    ladder_trials = [
+        trial
+        for trial in result.study.trials
+        if trial.user_attrs["tuning_stage"] == "boosting_iterations"
+    ]
+    assert len(ladder_trials) == 2
+    assert all(trial.state is optuna.trial.TrialState.PRUNED for trial in ladder_trials)
+
+
 def test_estimator_tuner__does_not_treat_pruned_fold_score_as_lane_plateau(sample_df, scorer):
     estimator = FakeLGBMClassifier(n_estimators=40, learning_rate=0.1, max_depth=4)
     cv = MatchKFoldCrossValidator(

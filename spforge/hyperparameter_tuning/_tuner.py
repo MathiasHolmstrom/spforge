@@ -612,6 +612,7 @@ class EstimatorHyperparameterTuner:
         attempted_iterations = {structural_iterations}
         best_score = study.best_value
         stale_count = 0
+        consecutive_pruned = 0
         current_iterations = structural_iterations
 
         def evaluate_iterations(iterations: int, stage: str) -> optuna.trial.FrozenTrial:
@@ -638,14 +639,22 @@ class EstimatorHyperparameterTuner:
             attempted_iterations.add(iterations)
             return study.trials[-1]
 
-        while remaining_budget > 0 and stale_count < config.plateau_patience:
+        while (
+            remaining_budget > 0
+            and stale_count < config.plateau_patience
+            and consecutive_pruned < config.plateau_patience
+        ):
             current_iterations = max(
                 current_iterations + config.min_iteration_increment,
                 math.ceil(current_iterations * config.iteration_growth_factor),
             )
             completed = evaluate_iterations(current_iterations, "boosting_iterations")
+            if completed.state is optuna.trial.TrialState.PRUNED:
+                consecutive_pruned += 1
+                continue
             if completed.state is not optuna.trial.TrialState.COMPLETE:
                 continue
+            consecutive_pruned = 0
             score = completed.value
             if score is None:
                 stale_count += 1
@@ -657,7 +666,7 @@ class EstimatorHyperparameterTuner:
             else:
                 stale_count += 1
 
-        if stale_count < config.plateau_patience:
+        if stale_count < config.plateau_patience and consecutive_pruned < config.plateau_patience:
             raise RuntimeError(
                 "Adaptive boosting search exhausted n_trials before reaching a "
                 "completed-score plateau; increase n_trials"
