@@ -272,15 +272,16 @@ class AutoPipeline(BaseEstimator):
         categorical_features: list[str] | None = None,
         numeric_features: list[str] | None = None,
         remainder: str = "drop",
+        fit_metadata_columns: list[str] | None = None,
     ):
         self.estimator_features = estimator_features
         self.feature_names = estimator_features  # Internal compat
         self.sample_weight_column = sample_weight_column
-        self.granularity = granularity or []
+        self.granularity = [] if granularity is None else granularity
         self.aggregation_weight = aggregation_weight
         self.predictor_transformers = predictor_transformers
         self.estimator = estimator
-        self.filters = filters or []
+        self.filters = [] if filters is None else filters
         self.scale_features = scale_features
         self.categorical_handling = categorical_handling
 
@@ -291,6 +292,11 @@ class AutoPipeline(BaseEstimator):
         self.categorical_features = categorical_features
         self.numeric_features = numeric_features
         self.remainder = remainder
+        self.fit_metadata_columns = fit_metadata_columns
+        if fit_metadata_columns and granularity:
+            raise ValueError("Fit metadata is not supported with aggregated estimator granularity")
+        if set(fit_metadata_columns or []) & set(estimator_features):
+            raise ValueError("Fit metadata columns must not be estimator features")
         self._cat_feats = []
         self._filter_feature_names: list[str] = []
 
@@ -310,6 +316,10 @@ class AutoPipeline(BaseEstimator):
         # inference). Set after loading a trained model; ignored during fit.
         self._extra_passthrough_columns: list[str] = []
 
+    def __setstate__(self, state):
+        state.setdefault("fit_metadata_columns", None)
+        super().__setstate__(state)
+
     def _compute_context_features(self) -> list[str]:
         """Auto-compute context features from estimator and granularity.
 
@@ -318,8 +328,6 @@ class AutoPipeline(BaseEstimator):
         the final estimator. Filter columns are tracked separately and are
         dropped before the final estimator.
         """
-        from spforge.transformers._base import PredictorTransformer
-
         context = []
 
         # Collect from predictor transformers (to be dropped before final estimator)
@@ -730,10 +738,15 @@ class AutoPipeline(BaseEstimator):
         X_fit = df.select(self._fit_features)
         y_fit = df[self._target_name].to_numpy()
 
+        fit_params = {}
         if sample_weight_values is not None:
-            self.sklearn_pipeline.fit(X_fit, y_fit, est__sample_weight=sample_weight_values)
-        else:
-            self.sklearn_pipeline.fit(X_fit, y_fit)
+            fit_params["est__sample_weight"] = sample_weight_values
+        if self.fit_metadata_columns:
+            missing_metadata = set(self.fit_metadata_columns) - set(df.columns)
+            if missing_metadata:
+                raise ValueError(f"Missing fit metadata columns: {sorted(missing_metadata)}")
+            fit_params["est__fit_metadata"] = df.select(self.fit_metadata_columns).to_pandas()
+        self.sklearn_pipeline.fit(X_fit, y_fit, **fit_params)
 
         if hasattr(self.sklearn_pipeline[-1], "classes_"):
             self.classes_ = self.sklearn_pipeline[-1].classes_
@@ -842,6 +855,20 @@ class AutoPipeline(BaseEstimator):
 
         Returns:
             Complete list of all columns needed by the pipeline.
+        """
+
+        all_features = self.prediction_required_features
+        for column in self.fit_metadata_columns or []:
+            if column not in all_features:
+                all_features.append(column)
+        return all_features
+
+    @property
+    def prediction_required_features(self) -> list[str]:
+        """Existing prediction/context contract without added fit-only IDs.
+
+        A metadata column independently consumed as prediction context remains
+        required. Legacy filter and sample-weight requirements are preserved.
         """
 
         all_features = list(self.estimator_features)
