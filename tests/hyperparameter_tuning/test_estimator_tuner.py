@@ -142,6 +142,34 @@ def test_estimator_tuner_custom_search_space(sample_df, scorer):
     assert isinstance(result.best_value, float)
 
 
+def test_estimator_tuner_calls_callbacks_for_each_trial(sample_df, scorer):
+    observed_trials = []
+    estimator = SkLearnEnhancerEstimator(estimator=LogisticRegression())
+    cv = MatchKFoldCrossValidator(
+        match_id_column_name="mid",
+        date_column_name="date",
+        target_column="y",
+        estimator=estimator,
+        prediction_column_name="y_pred",
+        n_splits=2,
+        features=["x1"],
+    )
+    tuner = EstimatorHyperparameterTuner(
+        estimator=estimator,
+        cross_validator=cv,
+        scorer=scorer,
+        direction="minimize",
+        param_search_space={"C": ParamSpec(param_type="float", low=0.1, high=2.0)},
+        n_trials=2,
+        show_progress_bar=False,
+        callbacks=[lambda _study, trial: observed_trials.append(trial.number)],
+    )
+
+    tuner.optimize(sample_df)
+
+    assert observed_trials == [0, 1]
+
+
 def test_estimator_tuner_lgbm_defaults(sample_df, scorer):
     estimator = FakeLGBMClassifier()
 
@@ -242,6 +270,41 @@ def test_estimator_tuner__grows_fixed_learning_rate_until_plateau(sample_df, sco
         "boosting_iterations",
         "boosting_refinement",
     }
+
+
+def test_estimator_tuner_calls_callbacks_across_staged_search(sample_df, scorer):
+    observed_trials = []
+    estimator = FakeLGBMClassifier(n_estimators=40, learning_rate=0.1, max_depth=4)
+    cv = MatchKFoldCrossValidator(
+        match_id_column_name="mid",
+        date_column_name="date",
+        target_column="y",
+        estimator=estimator,
+        prediction_column_name="y_pred",
+        n_splits=2,
+        features=["x1"],
+    )
+    tuner = IterationObjectiveTuner(
+        estimator=estimator,
+        cross_validator=cv,
+        scorer=scorer,
+        direction="minimize",
+        param_search_space={"max_depth": ParamSpec(param_type="int", low=2, high=5)},
+        n_trials=10,
+        show_progress_bar=False,
+        callbacks=[lambda _study, trial: observed_trials.append(trial.number)],
+        boosting_stage_config=BoostingStageConfig(
+            learning_rate=0.05,
+            iteration_growth_factor=1.5,
+            min_iteration_increment=8,
+            min_structural_trials=3,
+            plateau_patience=2,
+        ),
+    )
+
+    result = tuner.optimize(sample_df)
+
+    assert observed_trials == [trial.number for trial in result.study.trials]
 
 
 def test_estimator_tuner__rejects_unfinished_iteration_search(sample_df, scorer):
