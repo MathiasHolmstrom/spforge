@@ -5323,6 +5323,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         *,
         anchor_performance_column: str,
         anchor_update_weight_column: str,
+        anchor_rating_change_multiplier: float = 1.0,
         anchor_probability_tolerance: float | None = None,
         anchor_tolerance: float | None = None,
         anchor_projection: Literal[
@@ -5344,6 +5345,11 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             raise ValueError("anchor_performance_column is required")
         if not anchor_update_weight_column:
             raise ValueError("anchor_update_weight_column is required")
+        if (
+            not math.isfinite(anchor_rating_change_multiplier)
+            or anchor_rating_change_multiplier < 0.0
+        ):
+            raise ValueError("anchor_rating_change_multiplier must be finite and non-negative")
         if (anchor_probability_tolerance is None) == (anchor_tolerance is None):
             raise ValueError(
                 "Provide exactly one of anchor_probability_tolerance or anchor_tolerance"
@@ -5379,6 +5385,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             raise ValueError("post_match_participation_weight_column is required")
         self.anchor_performance_column = anchor_performance_column
         self.anchor_update_weight_column = anchor_update_weight_column
+        self.anchor_rating_change_multiplier = float(anchor_rating_change_multiplier)
         self.anchor_probability_tolerance = anchor_probability_tolerance
         self.anchor_tolerance = resolved_anchor_tolerance
         self.anchor_projection = anchor_projection
@@ -5498,7 +5505,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         anchor_performance_index = self._performance_features.index(self.anchor_performance_column)
         anchor_weight_index = self._performance_features.index(self.anchor_update_weight_column)
         anchor_performance = extra_values[:, anchor_performance_index]
-        anchor_weight = extra_values[:, anchor_weight_index]
+        anchor_weight = extra_values[:, anchor_weight_index] * self.anchor_rating_change_multiplier
         post_performance = extra_values[:, post_performance_index]
         post_weight = extra_values[:, post_weight_index]
         kwargs.pop("compiled_predictor", None)

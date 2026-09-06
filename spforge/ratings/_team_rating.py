@@ -14,7 +14,10 @@ from spforge.data_structures import ColumnNames, GameColumnNames, TeamRatingsRes
 from spforge.feature_generator._utils import _to_polars_eager, to_polars
 from spforge.performance_transformers._performance_manager import ColumnWeight, PerformanceManager
 from spforge.ratings._base import RatingGenerator, RatingState
-from spforge.ratings._player_rating import PlayerPerformanceRatingGenerator
+from spforge.ratings._player_rating import (
+    PlayerPerformanceRatingGenerator,
+    StagedPlayerPerformanceRatingGenerator,
+)
 from spforge.ratings.enums import RatingKnownFeatures, RatingUnknownFeatures
 from spforge.ratings.team_performance_predictor import (
     TeamPerformancePredictor,
@@ -205,6 +208,25 @@ class TeamPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
                 defense_confidence_sum=rating.defense_confidence_sum,
             )
         return result
+
+
+class StagedTeamPerformanceRatingGenerator(
+    TeamPerformanceRatingGenerator,
+    StagedPlayerPerformanceRatingGenerator,
+):
+    """Update team ratings from ordered pre-match and post-match observations.
+
+    This is the team-level form of
+    :class:`StagedPlayerPerformanceRatingGenerator`.  It preserves the same
+    chronological contract: emit the prediction first, optionally anchor the
+    shared team state to a pre-match observation such as a closing market, and
+    then apply the post-match performance update.  ``future_transform`` reads
+    the fitted state without consuming either observation.
+
+    The team adapter supplies one internal entity per team, so callers use the
+    ordinary team-level ``ColumnNames`` or ``GameColumnNames`` contract and do
+    not need to synthesize player identifiers.
+    """
 
 
 class TeamRatingGenerator(RatingGenerator):

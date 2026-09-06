@@ -4,6 +4,7 @@ from ._player_rating import (
     StagedPlayerPerformanceRatingGenerator as StagedPlayerPerformanceRatingGenerator,
 )
 from ._team_rating import (
+    StagedTeamPerformanceRatingGenerator as StagedTeamPerformanceRatingGenerator,
     TeamPerformanceRatingGenerator as TeamPerformanceRatingGenerator,
     TeamRatingGenerator as TeamRatingGenerator,
 )
@@ -20,6 +21,9 @@ from .league_identifier import LeagueIdentifier as LeagueIdentifier
 from .league_start_rating_optimizer import (
     LeagueStartRatingOptimizationResult as LeagueStartRatingOptimizationResult,
     LeagueStartRatingOptimizer as LeagueStartRatingOptimizer,
+)
+from .market import (
+    add_aggregate_preserving_update_weight as add_aggregate_preserving_update_weight,
 )
 from .player_performance_predictor import (
     AutoTargetModel as AutoTargetModel,

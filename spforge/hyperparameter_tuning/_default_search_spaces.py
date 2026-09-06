@@ -7,6 +7,7 @@ from spforge.hyperparameter_tuning._param_spec import ParamSpec
 from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
     PlayerRatingGenerator,
+    StagedPlayerPerformanceRatingGenerator,
     TeamRatingGenerator,
 )
 
@@ -315,7 +316,14 @@ def get_default_search_space(
         TypeError: If rating_generator is not a recognized type
     """
     if isinstance(rating_generator, PlayerPerformanceRatingGenerator):
-        return get_default_player_performance_rating_search_space()
+        result = get_default_player_performance_rating_search_space()
+        if isinstance(rating_generator, StagedPlayerPerformanceRatingGenerator):
+            result["anchor_rating_change_multiplier"] = ParamSpec(
+                param_type="float",
+                low=0.0,
+                high=1.0,
+            )
+        return result
     elif isinstance(rating_generator, PlayerRatingGenerator):
         return get_default_player_rating_search_space()
     elif isinstance(rating_generator, TeamRatingGenerator):
