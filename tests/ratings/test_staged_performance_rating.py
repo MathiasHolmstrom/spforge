@@ -6,6 +6,7 @@ import pytest
 
 from spforge import ColumnNames
 from spforge.ratings import (
+    RatingKnownFeatures,
     RatingUnknownFeatures,
     StagedPlayerPerformanceRatingGenerator,
     StagedTeamPerformanceRatingGenerator,
@@ -153,6 +154,79 @@ def test_market_anchor_rating_change_multiplier_controls_persisted_move(
     assert home["player_predicted_performance_market"].to_list() == pytest.approx(
         [0.5, second_prediction]
     )
+
+
+def test_staged_rating_keeps_player_state_after_league_transfer() -> None:
+    rows = []
+    for game_id, day, home_team, league in (
+        (1, "2025-01-01", "home", "league_a"),
+        (2, "2025-01-08", "new_home", "league_b"),
+    ):
+        rows.extend(
+            [
+                {
+                    "game_id": game_id,
+                    "date": day,
+                    "team_id": home_team,
+                    "player_id": "transferred_player",
+                    "league": league,
+                    "market": 0.8,
+                    "won": 1.0,
+                    "projected": 1.0,
+                    "update": 1.0,
+                    "actual": 0.0,
+                    "post_performance": 0.5,
+                },
+                {
+                    "game_id": game_id,
+                    "date": day,
+                    "team_id": f"away_{game_id}",
+                    "player_id": f"away_player_{game_id}",
+                    "league": league,
+                    "market": 0.2,
+                    "won": 0.0,
+                    "projected": 1.0,
+                    "update": 1.0,
+                    "actual": 0.0,
+                    "post_performance": 0.5,
+                },
+            ]
+        )
+    generator = StagedPlayerPerformanceRatingGenerator(
+        performance_column="won",
+        performance_coefficients={"team_rating_diff": 2.0},
+        target_model="logistic",
+        sigmoid=True,
+        use_off_def_split=False,
+        rating_change_multiplier_offense=0.0,
+        confidence_weight=0.0,
+        start_league_ratings={"league_a": 0.5, "league_b": -1.0},
+        start_use_league_quantile=False,
+        anchor_performance_column="market",
+        anchor_update_weight_column="update",
+        anchor_probability_tolerance=0.0,
+        post_match_performance_column="post_performance",
+        post_match_participation_weight_column="actual",
+        post_match_performance_coefficients={"player_rating": 1.0},
+        column_names=ColumnNames(
+            match_id="game_id",
+            team_id="team_id",
+            player_id="player_id",
+            start_date="date",
+            league="league",
+            participation_weight="actual",
+            projected_participation_weight="projected",
+        ),
+        output_suffix="market",
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+        non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+    )
+
+    transformed = generator.fit_transform(pl.DataFrame(rows))
+    transferred = transformed.filter(pl.col("player_id") == "transferred_player").sort("game_id")
+
+    assert transferred["player_off_rating_market"].to_list()[1] > 0.5
+    assert transferred["player_predicted_performance_market"].to_list()[1] > 0.5
 
 
 @pytest.mark.parametrize("multiplier", [-0.01, math.inf, math.nan])

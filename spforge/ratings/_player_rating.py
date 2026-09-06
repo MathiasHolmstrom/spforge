@@ -3871,18 +3871,16 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         league_names: list[Any] = []
         league_values = df[cn.league].to_list()
         for player_index, league in zip(player_indices, league_values, strict=True):
+            # The first chronological occurrence owns only the cold-start
+            # prior. A later transfer must retain the contributor's existing
+            # state instead of resetting it or requiring a synthetic identity.
+            if player_league_indices[player_index] >= 0:
+                continue
             league_index = league_to_index.get(league)
             if league_index is None:
                 league_index = len(league_names)
                 league_to_index[league] = league_index
                 league_names.append(league)
-            previous_league_index = player_league_indices[player_index]
-            if previous_league_index >= 0:
-                if previous_league_index != league_index:
-                    raise ValueError(
-                        "Compiled rating input requires each player to have one league value"
-                    )
-                continue
             player_league_indices[player_index] = league_index
         return player_league_indices, tuple(league_names)
 

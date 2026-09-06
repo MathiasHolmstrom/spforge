@@ -2796,12 +2796,15 @@ def _staged_linear_entity_coefficient(
 def _apply_staged_side_anchor(
     side: int,
     change: float,
+    day_number: int,
     side_starts: np.ndarray,
     side_lengths: np.ndarray,
     player_indices: np.ndarray,
     update_weight: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
+    off_last_day: np.ndarray,
+    def_last_day: np.ndarray,
 ) -> None:
     start = side_starts[side]
     end = start + side_lengths[side]
@@ -2812,6 +2815,8 @@ def _apply_staged_side_anchor(
             player_change = change * weight
             off_ratings[player_index] += player_change
             def_ratings[player_index] += player_change
+            off_last_day[player_index] = day_number
+            def_last_day[player_index] = day_number
 
 
 @njit(cache=True)
@@ -3109,6 +3114,8 @@ def _run_staged_historical_rating_kernel(
                             player_index = player_indices[position]
                             off_ratings[player_index] += player_change
                             def_ratings[player_index] += player_change
+                            off_last_day[player_index] = day_number
+                            def_last_day[player_index] = day_number
         else:
             target1 = _staged_side_target(
                 side1,
@@ -3171,22 +3178,28 @@ def _run_staged_historical_rating_kernel(
                     _apply_staged_side_anchor(
                         side1,
                         0.5 * difference_change,
+                        day_number,
                         side_starts,
                         side_lengths,
                         player_indices,
                         anchor_update_weight,
                         off_ratings,
                         def_ratings,
+                        off_last_day,
+                        def_last_day,
                     )
                     _apply_staged_side_anchor(
                         side2,
                         -0.5 * difference_change,
+                        day_number,
                         side_starts,
                         side_lengths,
                         player_indices,
                         anchor_update_weight,
                         off_ratings,
                         def_ratings,
+                        off_last_day,
+                        def_last_day,
                     )
                 elif anchor_projection_mode == _STAGED_ANCHOR_LINEAR_TEAM_PAIR:
                     adjusted_target1 = _staged_tolerance_target(
@@ -3212,22 +3225,28 @@ def _run_staged_historical_rating_kernel(
                     _apply_staged_side_anchor(
                         side1,
                         common_change + difference_change,
+                        day_number,
                         side_starts,
                         side_lengths,
                         player_indices,
                         anchor_update_weight,
                         off_ratings,
                         def_ratings,
+                        off_last_day,
+                        def_last_day,
                     )
                     _apply_staged_side_anchor(
                         side2,
                         common_change - difference_change,
+                        day_number,
                         side_starts,
                         side_lengths,
                         player_indices,
                         anchor_update_weight,
                         off_ratings,
                         def_ratings,
+                        off_last_day,
+                        def_last_day,
                     )
 
         side1_rating, _ = _side_team_rating(
