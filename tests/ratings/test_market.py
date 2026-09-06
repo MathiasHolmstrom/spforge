@@ -57,7 +57,11 @@ def test_default_search_space_includes_staged_market_update_rate() -> None:
         anchor_probability_tolerance=0.0,
         post_match_performance_column="post_performance",
         post_match_participation_weight_column="actual",
-        column_names=ColumnNames(),
+        column_names=ColumnNames(
+            team_id="team_id",
+            match_id="match_id",
+            start_date="date",
+        ),
     )
 
     rate = get_default_search_space(generator)["anchor_rating_change_multiplier"]
