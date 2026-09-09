@@ -1768,7 +1768,16 @@ class PlayerRatingGenerator(RatingGenerator):
             if col in df.columns:
                 group_cols.append(col)
 
-        agg_df = df.group_by(group_cols).agg(pl.col(PLAYER_STATS).alias(PLAYER_STATS))
+        # Player order has no sporting meaning, but it must be stable.  The
+        # start-rating generator can consult the already-known population when
+        # it encounters a debutant, so a hash-dependent list order here makes
+        # an otherwise identical chronological replay produce different
+        # fitted states.
+        agg_df = (
+            df.sort([*group_cols, cn.player_id])
+            .group_by(group_cols, maintain_order=True)
+            .agg(pl.col(PLAYER_STATS).alias(PLAYER_STATS))
+        )
 
         team_id_col = cn.team_id
 
@@ -1783,10 +1792,15 @@ class PlayerRatingGenerator(RatingGenerator):
         right_df = agg_df.select(
             match_key_cols + [pl.col(c).alias(f"{c}_opponent") for c in right_cols]
         )
-        match_df = (
-            agg_df.join(right_df, on=match_key_cols, how="inner")
-            .filter(pl.col(team_id_col) != pl.col(f"{team_id_col}_opponent"))
-            .unique(match_key_cols)
+        # The self-join emits both A-v-B and B-v-A.  ``unique(match_key_cols)``
+        # used to retain an arbitrary orientation selected by Polars' hash
+        # table.  Besides changing output order, that changed which group of
+        # same-match debutants was initialized first and therefore changed the
+        # fitted rating state across processes.  Choose one canonical
+        # orientation explicitly instead.
+        opponent_team_id_col = f"{team_id_col}_opponent"
+        match_df = agg_df.join(right_df, on=match_key_cols, how="inner").filter(
+            pl.col(team_id_col).cast(pl.String) < pl.col(opponent_team_id_col).cast(pl.String)
         )
 
         if cn.update_match_id != cn.match_id:

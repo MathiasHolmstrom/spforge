@@ -658,6 +658,32 @@ def test_create_match_df_respects_extra_granularity_in_opponent_pairing(base_cn)
     assert sorted(match_df["scenario_id"].to_list()) == [1, 2]
 
 
+def test_create_match_df_has_canonical_team_orientation_and_player_order(base_cn):
+    df = pl.DataFrame(
+        {
+            "pid": ["P4", "P3", "P2", "P1"],
+            "tid": ["T2", "T2", "T1", "T1"],
+            "mid": ["M1"] * 4,
+            "dt": ["2024-01-01"] * 4,
+            "perf": [0.3, 0.7, 0.4, 0.6],
+            "pw": [1.0] * 4,
+        }
+    )
+    gen = PlayerRatingGenerator(
+        performance_column="perf",
+        column_names=base_cn,
+    )
+
+    forward = gen._create_match_df(df)
+    reverse = gen._create_match_df(df.reverse())
+
+    assert forward["tid"].to_list() == reverse["tid"].to_list() == ["T1"]
+    assert forward["tid_opponent"].to_list() == reverse["tid_opponent"].to_list() == ["T2"]
+    assert [player["pid"] for player in forward["__PLAYER_STATS"][0]] == ["P1", "P2"]
+    assert [player["pid"] for player in forward["__PLAYER_STATS_opponent"][0]] == ["P3", "P4"]
+    assert forward.to_dicts() == reverse.to_dicts()
+
+
 def test_future_transform_with_extra_granularity_preserves_row_count(base_cn, sample_df):
     gen = PlayerRatingGenerator(
         performance_column="perf",
