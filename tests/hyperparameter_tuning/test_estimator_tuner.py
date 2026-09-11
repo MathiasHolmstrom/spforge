@@ -55,6 +55,21 @@ class FakeLGBMClassifier(BaseEstimator):
         return np.array(self.classes_)[idx]
 
 
+class AtomicCompositeEstimator(BaseEstimator):
+    _estimator_tuning_atomic = True
+
+    def __init__(self, estimator, l2: float = 1.0):
+        self.estimator = estimator
+        self.l2 = l2
+
+    def fit(self, X, y):
+        self.estimator.fit(X, y)
+        return self
+
+    def predict(self, X):
+        return self.estimator.predict(X)
+
+
 @pytest.fixture
 def sample_df():
     dates = pd.date_range("2024-01-01", periods=12, freq="D")
@@ -140,6 +155,35 @@ def test_estimator_tuner_custom_search_space(sample_df, scorer):
 
     assert "estimator__C" in result.best_params
     assert isinstance(result.best_value, float)
+
+
+def test_estimator_tuner_targets_atomic_composite_instead_of_inner_estimator(sample_df, scorer):
+    atomic_estimator = AtomicCompositeEstimator(estimator=LogisticRegression())
+    estimator = SkLearnEnhancerEstimator(estimator=atomic_estimator)
+    cv = MatchKFoldCrossValidator(
+        match_id_column_name="mid",
+        date_column_name="date",
+        target_column="y",
+        estimator=estimator,
+        prediction_column_name="y_pred",
+        n_splits=2,
+        features=["x1"],
+    )
+    tuner = EstimatorHyperparameterTuner(
+        estimator=estimator,
+        cross_validator=cv,
+        scorer=scorer,
+        direction="minimize",
+        param_targets={
+            "estimator": {"l2": ParamSpec(param_type="categorical", choices=[0.3, 1.0])}
+        },
+        n_trials=2,
+        show_progress_bar=False,
+    )
+
+    result = tuner.optimize(sample_df)
+
+    assert result.best_params["estimator__l2"] in {0.3, 1.0}
 
 
 def test_estimator_tuner_lgbm_defaults(sample_df, scorer):

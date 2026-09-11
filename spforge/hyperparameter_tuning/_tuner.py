@@ -378,6 +378,8 @@ def _is_estimator(obj: object) -> bool:
 def _get_leaf_estimator_paths(estimator: Any) -> dict[str, Any]:
     if not _is_estimator(estimator):
         raise ValueError("estimator must implement get_params and set_params")
+    if getattr(estimator, "_estimator_tuning_atomic", False):
+        return {"": estimator}
 
     params = estimator.get_params(deep=True)
     estimator_keys = [k for k, v in params.items() if _is_estimator(v)]
@@ -385,9 +387,20 @@ def _get_leaf_estimator_paths(estimator: Any) -> dict[str, Any]:
     if not estimator_keys:
         return {"": estimator}
 
+    atomic_keys = {
+        key for key in estimator_keys if getattr(params[key], "_estimator_tuning_atomic", False)
+    }
+    visible_keys = [
+        key
+        for key in estimator_keys
+        if not any(key.startswith(f"{atomic_key}__") for atomic_key in atomic_keys)
+    ]
+
     leaves: list[str] = []
-    for key in estimator_keys:
-        if not any(other != key and other.startswith(f"{key}__") for other in estimator_keys):
+    for key in visible_keys:
+        if key in atomic_keys or not any(
+            other != key and other.startswith(f"{key}__") for other in visible_keys
+        ):
             leaves.append(key)
 
     return {key: params[key] for key in sorted(leaves)}
