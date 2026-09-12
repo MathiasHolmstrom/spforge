@@ -31,6 +31,7 @@ def _replay_count_choice(
     context: np.ndarray,
     environment: np.ndarray,
     environment_rating: np.ndarray,
+    environment_rating_scale: float,
     rating: np.ndarray,
     last_day: np.ndarray,
     evidence_exposure: np.ndarray,
@@ -89,7 +90,7 @@ def _replay_count_choice(
                         environment_rating[current_environment]
                         - environment_rating[previous_environment]
                     )
-                    applied_multiplier = environment_gap
+                    applied_multiplier = environment_gap * environment_rating_scale
                     value += applied_multiplier
                     entity_environment[entity_index] = current_environment
                 rating[entity_index] = value
@@ -198,6 +199,7 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
         rating_environment_column: str | None = None,
         environment_ratings: Mapping[str, float] | None = None,
         unseen_environment_rating: float | None = None,
+        environment_rating_scale: float = 1.0,
         half_life_days: float | None = None,
         context_coefficients: Mapping[str, float] | None = None,
         output_suffix: str = "count_choice",
@@ -226,6 +228,8 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
             rating_environment_column is None or not math.isfinite(float(unseen_environment_rating))
         ):
             raise ValueError("Unseen environment rating requires configured finite environments")
+        if not math.isfinite(environment_rating_scale) or environment_rating_scale < 0.0:
+            raise ValueError("Environment rating scale must be finite and non-negative")
         resolved_half_life = 0.0 if half_life_days is None else float(half_life_days)
         if half_life_days is not None and (
             not math.isfinite(resolved_half_life) or resolved_half_life <= 0.0
@@ -252,6 +256,7 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
         self.unseen_environment_rating = (
             None if unseen_environment_rating is None else float(unseen_environment_rating)
         )
+        self.environment_rating_scale = float(environment_rating_scale)
         self.half_life_days = resolved_half_life
         self.context_coefficients = coefficients
         self.output_suffix = output_suffix
@@ -560,6 +565,7 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
             prepared["__context"].to_numpy(),
             environment,
             replay_environment_rating,
+            self.environment_rating_scale,
             replay_rating,
             replay_last_day,
             replay_evidence,
@@ -673,6 +679,7 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
             "rating_environment_column": self.rating_environment_column,
             "environment_ratings": dict(sorted(self.environment_ratings.items())),
             "unseen_environment_rating": self.unseen_environment_rating,
+            "environment_rating_scale": self.environment_rating_scale,
             "half_life_days": self.half_life_days,
             "context_coefficients": dict(sorted(self.context_coefficients.items())),
             "output_suffix": self.output_suffix,

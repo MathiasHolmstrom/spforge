@@ -171,6 +171,26 @@ def test_unseen_environment_uses_declared_neutral_prior_without_future_mutation(
     assert generator.state_identity() == before
 
 
+def test_environment_scale_calibrates_log_multiplier_without_breaking_inverse() -> None:
+    generator = _generator(
+        update_rate=0.0,
+        rating_environment_column="league",
+        environment_ratings={"A": 0.0, "B": np.log(0.25)},
+        environment_rating_scale=0.5,
+    )
+    history = pl.DataFrame(_match("old", 1, (0, 0))).with_columns(pl.lit("A").alias("league"))
+    generator.fit_transform(history)
+    move = pl.DataFrame(_match("new", 2, (0, 0))).with_columns(pl.lit("B").alias("league"))
+
+    moved = generator.transform(move)
+    returned = generator.future_transform(
+        pl.DataFrame(_match("return", 3, (0, 0))).with_columns(pl.lit("A").alias("league"))
+    )
+
+    assert moved["environment_multiplier_npg"].to_list() == pytest.approx([0.5, 0.5])
+    assert returned["entity_rating_npg"].to_list() == pytest.approx([0.0, 0.0])
+
+
 def test_positive_baseline_weight_sets_cold_start_level_without_splitting_state() -> None:
     generator = _generator(baseline_weight_column="population_rate")
     frame = pl.DataFrame(_match("m", 1, (0, 0))).with_columns(
