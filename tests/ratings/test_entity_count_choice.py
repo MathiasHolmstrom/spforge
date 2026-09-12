@@ -83,6 +83,59 @@ def test_transfer_changes_group_but_preserves_one_player_state() -> None:
     assert result.filter(pl.col("player_id") == "new-teammate").item(0, "entity_rating_npg") == 0
 
 
+def test_league_switch_applies_fitted_environment_multiplier_exactly_once() -> None:
+    generator = _generator(
+        update_rate=0.0,
+        rating_environment_column="league",
+        environment_ratings={"A": 0.0, "B": np.log(0.5)},
+    )
+    first = pl.DataFrame(_match("old", 1, (0, 0), players=("p", "r"))).with_columns(
+        pl.lit("A").alias("league"),
+    )
+    generator.fit_transform(first)
+    fitted_gap = np.log(0.5)
+    moved = pl.DataFrame(_match("new", 3, (0, 0), players=("r", "s"))).with_columns(
+        pl.when(pl.col("player_id") == "r")
+        .then(pl.lit("B"))
+        .otherwise(pl.lit("A"))
+        .alias("league"),
+    )
+
+    transition = generator.transform(moved)
+    environment_state_before_future = generator.environment_rating_.copy()
+    same_league = generator.future_transform(
+        pl.DataFrame(_match("later", 4, (0, 0), players=("r", "s"))).with_columns(
+            pl.when(pl.col("player_id") == "r")
+            .then(pl.lit("B"))
+            .otherwise(pl.lit("A"))
+            .alias("league"),
+        )
+    )
+    move_back = generator.future_transform(
+        pl.DataFrame(_match("return", 3, (0, 0), players=("r", "s"))).with_columns(
+            pl.lit("A").alias("league"),
+        )
+    )
+
+    assert transition.filter(pl.col("player_id") == "r").item(
+        0, "entity_rating_npg"
+    ) == pytest.approx(fitted_gap)
+    assert transition.filter(pl.col("player_id") == "r").item(
+        0, "environment_multiplier_npg"
+    ) == pytest.approx(0.5)
+    assert same_league.filter(pl.col("player_id") == "r").item(
+        0, "entity_rating_npg"
+    ) == pytest.approx(fitted_gap)
+    assert (
+        same_league.filter(pl.col("player_id") == "r").item(0, "environment_multiplier_npg") == 1.0
+    )
+    assert move_back["entity_rating_npg"].to_list() == pytest.approx([0.0] * 2)
+    assert generator.future_transform(same_league).filter(pl.col("player_id") == "r").item(
+        0, "entity_rating_npg"
+    ) == pytest.approx(fitted_gap)
+    assert generator.environment_rating_ == pytest.approx(environment_state_before_future)
+
+
 def test_historical_prediction_uses_projected_not_realized_exposure() -> None:
     generator = _generator()
     result = generator.fit_transform(
@@ -98,6 +151,24 @@ def test_historical_prediction_uses_projected_not_realized_exposure() -> None:
     )
 
     assert result["entity_probability_npg"].to_list() == pytest.approx([0.5, 0.5])
+
+
+def test_unseen_environment_uses_declared_neutral_prior_without_future_mutation() -> None:
+    generator = _generator(
+        update_rate=0.0,
+        rating_environment_column="league",
+        environment_ratings={"A": 0.0},
+        unseen_environment_rating=0.0,
+    )
+    history = pl.DataFrame(_match("old", 1, (0, 0))).with_columns(pl.lit("A").alias("league"))
+    generator.fit_transform(history)
+    before = generator.state_identity()
+    future = pl.DataFrame(_match("new", 2, (0, 0))).with_columns(pl.lit("B").alias("league"))
+
+    result = generator.future_transform(future)
+
+    assert result["environment_rating_npg"].to_list() == [0.0, 0.0]
+    assert generator.state_identity() == before
 
 
 def test_positive_baseline_weight_sets_cold_start_level_without_splitting_state() -> None:

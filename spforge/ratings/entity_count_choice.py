@@ -29,14 +29,19 @@ def _replay_count_choice(
     auxiliary_available: np.ndarray,
     baseline_weight: np.ndarray,
     context: np.ndarray,
+    environment: np.ndarray,
+    environment_rating: np.ndarray,
     rating: np.ndarray,
     last_day: np.ndarray,
     evidence_exposure: np.ndarray,
+    entity_environment: np.ndarray,
     update_rate: float,
     auxiliary_weight: float,
     half_life_days: float,
     update_state: bool,
 ) -> tuple[
+    np.ndarray,
+    np.ndarray,
     np.ndarray,
     np.ndarray,
     np.ndarray,
@@ -50,6 +55,8 @@ def _replay_count_choice(
     log_weight = np.empty(n_rows, dtype=np.float64)
     probability = np.empty(n_rows, dtype=np.float64)
     pre_evidence_exposure = np.empty(n_rows, dtype=np.float64)
+    pre_environment_rating = np.empty(n_rows, dtype=np.float64)
+    applied_environment_log_multiplier = np.empty(n_rows, dtype=np.float64)
     decay_rate = math.log(2.0) / half_life_days if half_life_days > 0.0 else 0.0
     row = 0
     while row < n_rows:
@@ -72,8 +79,25 @@ def _replay_count_choice(
                 previous_day = last_day[entity_index]
                 if previous_day >= 0 and current_day > previous_day and decay_rate > 0.0:
                     value *= math.exp(-decay_rate * (current_day - previous_day))
+                current_environment = environment[index]
+                previous_environment = entity_environment[entity_index]
+                applied_multiplier = 0.0
+                if previous_environment < 0:
+                    entity_environment[entity_index] = current_environment
+                elif current_environment != previous_environment:
+                    environment_gap = (
+                        environment_rating[current_environment]
+                        - environment_rating[previous_environment]
+                    )
+                    applied_multiplier = environment_gap
+                    value += applied_multiplier
+                    entity_environment[entity_index] = current_environment
+                rating[entity_index] = value
+                last_day[entity_index] = current_day
                 pre_rating[index] = value
                 pre_evidence_exposure[index] = evidence_exposure[entity_index]
+                pre_environment_rating[index] = environment_rating[current_environment]
+                applied_environment_log_multiplier[index] = applied_multiplier
                 projected = (
                     math.log(projected_exposure[index] * baseline_weight[index])
                     + value
@@ -132,12 +156,7 @@ def _replay_count_choice(
         if update_state:
             touched = np.flatnonzero(day_exposure > 0.0)
             for entity_index in touched:
-                value = rating[entity_index]
-                previous_day = last_day[entity_index]
-                if previous_day >= 0 and current_day > previous_day and decay_rate > 0.0:
-                    value *= math.exp(-decay_rate * (current_day - previous_day))
-                rating[entity_index] = value + day_updates[entity_index]
-                last_day[entity_index] = current_day
+                rating[entity_index] += day_updates[entity_index]
                 evidence_exposure[entity_index] += day_exposure[entity_index]
         row = day_end
     return (
@@ -148,6 +167,8 @@ def _replay_count_choice(
         rating,
         last_day,
         evidence_exposure,
+        pre_environment_rating,
+        applied_environment_log_multiplier,
     )
 
 
@@ -174,6 +195,9 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
         auxiliary_available_column: str | None = None,
         auxiliary_weight: float = 0.0,
         baseline_weight_column: str | None = None,
+        rating_environment_column: str | None = None,
+        environment_ratings: Mapping[str, float] | None = None,
+        unseen_environment_rating: float | None = None,
         half_life_days: float | None = None,
         context_coefficients: Mapping[str, float] | None = None,
         output_suffix: str = "count_choice",
@@ -190,6 +214,18 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
             raise ValueError("Auxiliary value and availability columns must be declared together")
         if auxiliary_column is None and auxiliary_weight != 0.0:
             raise ValueError("auxiliary_weight requires auxiliary evidence columns")
+        resolved_environment_ratings = dict(environment_ratings or {})
+        if (rating_environment_column is None) != (environment_ratings is None):
+            raise ValueError("Rating environment column and ratings must be declared together")
+        if any(
+            not name or not math.isfinite(float(value))
+            for name, value in resolved_environment_ratings.items()
+        ):
+            raise ValueError("Environment ratings require named finite values")
+        if unseen_environment_rating is not None and (
+            rating_environment_column is None or not math.isfinite(float(unseen_environment_rating))
+        ):
+            raise ValueError("Unseen environment rating requires configured finite environments")
         resolved_half_life = 0.0 if half_life_days is None else float(half_life_days)
         if half_life_days is not None and (
             not math.isfinite(resolved_half_life) or resolved_half_life <= 0.0
@@ -209,6 +245,13 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
         self.auxiliary_available_column = auxiliary_available_column
         self.auxiliary_weight = float(auxiliary_weight)
         self.baseline_weight_column = baseline_weight_column
+        self.rating_environment_column = rating_environment_column
+        self.environment_ratings = {
+            str(name): float(value) for name, value in resolved_environment_ratings.items()
+        }
+        self.unseen_environment_rating = (
+            None if unseen_environment_rating is None else float(unseen_environment_rating)
+        )
         self.half_life_days = resolved_half_life
         self.context_coefficients = coefficients
         self.output_suffix = output_suffix
@@ -217,6 +260,9 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
         self.weight_column = f"entity_weight_{output_suffix}"
         self.probability_column = f"entity_probability_{output_suffix}"
         self.evidence_exposure_column = f"entity_evidence_exposure_{output_suffix}"
+        self.environment_rating_column = f"environment_rating_{output_suffix}"
+        self.environment_log_multiplier_column = f"environment_log_multiplier_{output_suffix}"
+        self.environment_multiplier_column = f"environment_multiplier_{output_suffix}"
         super().__init__(
             features_out=[
                 self.rating_column,
@@ -224,15 +270,31 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
                 self.weight_column,
                 self.probability_column,
                 self.evidence_exposure_column,
+                self.environment_rating_column,
+                self.environment_log_multiplier_column,
+                self.environment_multiplier_column,
             ]
         )
         self._reset_state()
 
     def _reset_state(self) -> None:
+        replay_environment_ratings = (
+            self.environment_ratings
+            if self.rating_environment_column is not None
+            else {"__ONE_ENVIRONMENT__": 0.0}
+        )
         self.entity_to_index_: dict[str, int] = {}
         self.rating_ = np.empty(0, dtype=np.float64)
         self.last_day_ = np.empty(0, dtype=np.int64)
         self.evidence_exposure_ = np.empty(0, dtype=np.float64)
+        self.environment_to_index_ = {
+            name: index for index, name in enumerate(sorted(replay_environment_ratings))
+        }
+        self.entity_environment_ = np.empty(0, dtype=np.int64)
+        self.environment_rating_ = np.asarray(
+            [replay_environment_ratings[name] for name in sorted(replay_environment_ratings)],
+            dtype=np.float64,
+        )
         self.processed_group_ids_: set[tuple[str, ...]] = set()
         self.history_cursor_day_: int | None = None
 
@@ -264,6 +326,8 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
         }
         if self.baseline_weight_column is not None:
             required.add(self.baseline_weight_column)
+        if self.rating_environment_column is not None:
+            required.add(self.rating_environment_column)
         if update_state:
             required.update({self.count_column, self.actual_exposure_column})
             if self.auxiliary_column is not None:
@@ -289,6 +353,9 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
             ).alias("__context")
             if self.context_coefficients
             else pl.lit(0.0).alias("__context"),
+            pl.col(self.rating_environment_column).cast(pl.Utf8).alias("__rating_environment")
+            if self.rating_environment_column is not None
+            else pl.lit("__ONE_ENVIRONMENT__").alias("__rating_environment"),
         )
         invalid_projected = typed.filter(
             pl.col(self.projected_exposure_column).is_null()
@@ -306,6 +373,9 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
         )
         if not invalid_baseline.is_empty():
             raise ValueError("Count-choice baseline weights must be finite and positive")
+        invalid_environment = typed.filter(pl.col("__rating_environment").is_null())
+        if not invalid_environment.is_empty():
+            raise ValueError("Count-choice rating environments are invalid")
         duplicate = (
             typed.group_by(*self.group_columns, self.entity_column).len().filter(pl.col("len") != 1)
         )
@@ -371,6 +441,7 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
                 self.rating_ = np.append(self.rating_, 0.0)
                 self.last_day_ = np.append(self.last_day_, -1)
                 self.evidence_exposure_ = np.append(self.evidence_exposure_, 0.0)
+                self.entity_environment_ = np.append(self.entity_environment_, -1)
 
     def _transform(self, frame: pl.DataFrame, *, update_state: bool) -> pl.DataFrame:
         prepared = self._prepare(frame, update_state=update_state)
@@ -388,17 +459,20 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
             replay_rating = self.rating_
             replay_last_day = self.last_day_
             replay_evidence = self.evidence_exposure_
+            replay_environment = self.entity_environment_
         else:
             local_mapping = dict(self.entity_to_index_)
             replay_rating = self.rating_.copy()
             replay_last_day = self.last_day_.copy()
             replay_evidence = self.evidence_exposure_.copy()
+            replay_environment = self.entity_environment_.copy()
             for value in unique_entity_values:
                 if value not in local_mapping:
                     local_mapping[value] = len(local_mapping)
                     replay_rating = np.append(replay_rating, 0.0)
                     replay_last_day = np.append(replay_last_day, -1)
                     replay_evidence = np.append(replay_evidence, 0.0)
+                    replay_environment = np.append(replay_environment, -1)
             entity_mapping = local_mapping
         entity = (
             prepared[self.entity_column]
@@ -423,6 +497,32 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
             .astype(np.int64)
         )
         projected = prepared[self.projected_exposure_column].to_numpy()
+        environment_mapping = (
+            self.environment_to_index_ if update_state else dict(self.environment_to_index_)
+        )
+        replay_environment_rating = (
+            self.environment_rating_ if update_state else self.environment_rating_.copy()
+        )
+        environment_values = prepared["__rating_environment"].unique().to_list()
+        unknown_environments = sorted(set(environment_values) - set(environment_mapping))
+        if unknown_environments:
+            if self.unseen_environment_rating is None:
+                raise ValueError(
+                    f"Count-choice rating lacks environment ratings: {unknown_environments}"
+                )
+            for value in unknown_environments:
+                environment_mapping[value] = len(environment_mapping)
+                replay_environment_rating = np.append(
+                    replay_environment_rating,
+                    self.unseen_environment_rating,
+                )
+            if update_state:
+                self.environment_rating_ = replay_environment_rating
+        environment = (
+            prepared["__rating_environment"]
+            .replace_strict(environment_mapping, return_dtype=pl.Int64)
+            .to_numpy()
+        )
         if update_state:
             actual = prepared[self.actual_exposure_column].to_numpy()
             count = prepared[self.count_column].to_numpy()
@@ -445,6 +545,8 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
             rating,
             last_day,
             evidence,
+            pre_environment_rating,
+            applied_environment_log_multiplier,
         ) = _replay_count_choice(
             event_day,
             group_codes,
@@ -456,9 +558,12 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
             auxiliary_available,
             prepared["__baseline_weight"].to_numpy(),
             prepared["__context"].to_numpy(),
+            environment,
+            replay_environment_rating,
             replay_rating,
             replay_last_day,
             replay_evidence,
+            replay_environment,
             self.update_rate,
             self.auxiliary_weight,
             self.half_life_days,
@@ -468,6 +573,7 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
             self.rating_ = rating
             self.last_day_ = last_day
             self.evidence_exposure_ = evidence
+            self.entity_environment_ = replay_environment
             self.processed_group_ids_.update(observation_group_keys)
             self.history_cursor_day_ = int(event_day.max())
         result = (
@@ -480,9 +586,24 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
                     self.evidence_exposure_column,
                     pre_evidence,
                 ),
+                pl.Series(self.environment_rating_column, pre_environment_rating),
+                pl.Series(
+                    self.environment_log_multiplier_column,
+                    applied_environment_log_multiplier,
+                ),
+                pl.Series(
+                    self.environment_multiplier_column,
+                    np.exp(np.clip(applied_environment_log_multiplier, -80.0, 80.0)),
+                ),
             )
             .sort("__original_order")
-            .drop("__original_order", "__event_date", "__baseline_weight", "__context")
+            .drop(
+                "__original_order",
+                "__event_date",
+                "__baseline_weight",
+                "__context",
+                "__rating_environment",
+            )
         )
         return result
 
@@ -504,17 +625,28 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
         """Return a deterministic compact identity for persisted proof binding."""
 
         entities = sorted(self.entity_to_index_.items())
+        environment_by_index = {
+            index: environment for environment, index in self.environment_to_index_.items()
+        }
         state_rows = [
             (
                 entity_id,
                 float(self.rating_[index]),
                 int(self.last_day_[index]),
                 float(self.evidence_exposure_[index]),
+                environment_by_index.get(int(self.entity_environment_[index])),
             )
             for entity_id, index in entities
         ]
         state_payload = {
             "entities": state_rows,
+            "environments": [
+                (
+                    environment,
+                    float(self.environment_rating_[index]),
+                )
+                for environment, index in sorted(self.environment_to_index_.items())
+            ],
             "processed_group_ids": sorted(self.processed_group_ids_),
         }
         state_sha256 = hashlib.sha256(
@@ -538,6 +670,9 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
             "auxiliary_available_column": self.auxiliary_available_column,
             "auxiliary_weight": self.auxiliary_weight,
             "baseline_weight_column": self.baseline_weight_column,
+            "rating_environment_column": self.rating_environment_column,
+            "environment_ratings": dict(sorted(self.environment_ratings.items())),
+            "unseen_environment_rating": self.unseen_environment_rating,
             "half_life_days": self.half_life_days,
             "context_coefficients": dict(sorted(self.context_coefficients.items())),
             "output_suffix": self.output_suffix,
