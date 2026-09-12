@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import copy
+import pickle
+from datetime import date
+
+import numpy as np
+import pandas as pd
+import polars as pl
+import pytest
+
+from spforge.ratings import EntityCountChoiceRatingGenerator
+
+
+def _generator(**overrides) -> EntityCountChoiceRatingGenerator:
+    values = {
+        "entity_column": "player_id",
+        "group_columns": ["match_id", "team_id"],
+        "date_column": "date",
+        "count_column": "goals",
+        "projected_exposure_column": "projected_minutes",
+        "actual_exposure_column": "minutes",
+        "update_rate": 1.0,
+        "half_life_days": None,
+        "output_suffix": "npg",
+    }
+    values.update(overrides)
+    return EntityCountChoiceRatingGenerator(**values)
+
+
+def _match(
+    match_id: str,
+    day: int,
+    goals: tuple[int, int],
+    *,
+    team_id: str = "a",
+    players: tuple[str, str] = ("p1", "p2"),
+    projected: tuple[float, float] = (90.0, 90.0),
+    actual: tuple[float, float] = (90.0, 90.0),
+) -> dict[str, list]:
+    return {
+        "match_id": [match_id, match_id],
+        "team_id": [team_id, team_id],
+        "date": [date(2025, 1, day)] * 2,
+        "player_id": list(players),
+        "projected_minutes": list(projected),
+        "minutes": list(actual),
+        "goals": list(goals),
+    }
+
+
+def test_brace_supplies_twice_one_goal_rating_evidence() -> None:
+    one = _generator()
+    brace = _generator()
+    one.fit_transform(pl.DataFrame(_match("one", 1, (1, 0))))
+    brace.fit_transform(pl.DataFrame(_match("brace", 1, (2, 0))))
+    future = pl.DataFrame(_match("future", 2, (0, 0)))
+
+    one_log_odds = one.future_transform(future)["entity_log_weight_npg"].to_numpy()
+    brace_log_odds = brace.future_transform(future)["entity_log_weight_npg"].to_numpy()
+
+    assert brace_log_odds[0] - brace_log_odds[1] == pytest.approx(
+        2 * (one_log_odds[0] - one_log_odds[1])
+    )
+
+
+def test_transfer_changes_group_but_preserves_one_player_state() -> None:
+    generator = _generator()
+    generator.fit_transform(pl.DataFrame(_match("old", 1, (1, 0), team_id="old-club")))
+    future = pl.DataFrame(
+        _match(
+            "new",
+            2,
+            (0, 0),
+            team_id="new-club",
+            players=("p1", "new-teammate"),
+        )
+    )
+
+    result = generator.future_transform(future)
+
+    assert result.filter(pl.col("player_id") == "p1").item(0, "entity_rating_npg") > 0
+    assert result.filter(pl.col("player_id") == "new-teammate").item(0, "entity_rating_npg") == 0
+
+
+def test_historical_prediction_uses_projected_not_realized_exposure() -> None:
+    generator = _generator()
+    result = generator.fit_transform(
+        pl.DataFrame(
+            _match(
+                "m",
+                1,
+                (0, 0),
+                projected=(60.0, 60.0),
+                actual=(90.0, 15.0),
+            )
+        )
+    )
+
+    assert result["entity_probability_npg"].to_list() == pytest.approx([0.5, 0.5])
+
+
+def test_positive_baseline_weight_sets_cold_start_level_without_splitting_state() -> None:
+    generator = _generator(baseline_weight_column="population_rate")
+    frame = pl.DataFrame(_match("m", 1, (0, 0))).with_columns(
+        pl.Series("population_rate", [4.0, 1.0])
+    )
+
+    result = generator.fit_transform(frame)
+
+    assert result["entity_rating_npg"].to_list() == [0.0, 0.0]
+    assert result["entity_probability_npg"].to_list() == pytest.approx([0.8, 0.2])
+
+
+def test_rejects_nonpositive_baseline_weight() -> None:
+    generator = _generator(baseline_weight_column="population_rate")
+    frame = pl.DataFrame(_match("m", 1, (0, 0))).with_columns(
+        pl.Series("population_rate", [1.0, 0.0])
+    )
+
+    with pytest.raises(ValueError, match="baseline weights"):
+        generator.fit_transform(frame)
+
+
+def test_same_date_groups_are_predicted_before_any_same_date_update() -> None:
+    first = pl.DataFrame(_match("m1", 1, (1, 0)))
+    second = pl.DataFrame(_match("m2", 1, (0, 1)))
+    result = _generator().fit_transform(pl.concat([first, second]))
+
+    assert result.filter(pl.col("match_id") == "m2")[
+        "entity_probability_npg"
+    ].to_list() == pytest.approx([0.5, 0.5])
+
+
+def test_zero_auxiliary_weight_exactly_matches_goal_only_state() -> None:
+    base = _generator()
+    auxiliary = _generator(
+        auxiliary_column="npxg",
+        auxiliary_available_column="npxg_available",
+        auxiliary_weight=0.0,
+    )
+    frame = pl.DataFrame(_match("m", 1, (1, 0)))
+    with_auxiliary = frame.with_columns(
+        pl.Series("npxg", [0.1, 1.4]),
+        pl.lit(True).alias("npxg_available"),
+    )
+    base.fit_transform(frame)
+    auxiliary.fit_transform(with_auxiliary)
+
+    assert auxiliary.rating_ == pytest.approx(base.rating_)
+
+
+def test_future_transform_is_repeatable_and_does_not_add_unseen_entity() -> None:
+    generator = _generator()
+    generator.fit_transform(pl.DataFrame(_match("m", 1, (1, 0))))
+    before = copy.deepcopy(generator.__dict__)
+    future = pl.DataFrame(_match("future", 2, (0, 0), players=("p1", "unseen")))
+
+    first = generator.future_transform(future)
+    second = generator.future_transform(future)
+
+    assert first.equals(second)
+    assert generator.entity_to_index_ == before["entity_to_index_"]
+    assert generator.rating_ == pytest.approx(before["rating_"])
+    assert generator.processed_group_ids_ == before["processed_group_ids_"]
+
+
+def test_state_round_trip_and_pandas_polars_parity() -> None:
+    polars_generator = _generator()
+    pandas_generator = _generator()
+    frame = pl.DataFrame(_match("m", 1, (1, 0)))
+    polars_result = polars_generator.fit_transform(frame)
+    pandas_result = pandas_generator.fit_transform(frame.to_pandas())
+
+    np.testing.assert_allclose(
+        polars_result["entity_probability_npg"].to_numpy(),
+        pandas_result["entity_probability_npg"].to_numpy(),
+    )
+    restored = pickle.loads(pickle.dumps(polars_generator))
+    future = pl.DataFrame(_match("future", 2, (0, 0)))
+    assert restored.future_transform(future).equals(polars_generator.future_transform(future))
+    assert restored.state_identity() == polars_generator.state_identity()
+
+
+def test_state_identity_changes_when_evidence_changes() -> None:
+    first = _generator()
+    second = _generator()
+    first.fit_transform(pl.DataFrame(_match("m", 1, (1, 0))))
+    second.fit_transform(pl.DataFrame(_match("m", 1, (0, 1))))
+
+    assert first.state_identity()["state_sha256"] != second.state_identity()["state_sha256"]
+
+
+def test_rejects_duplicate_or_nonchronological_updates() -> None:
+    generator = _generator()
+    frame = pl.DataFrame(_match("m", 1, (1, 0)))
+    generator.fit_transform(frame)
+    with pytest.raises(ValueError, match="after the state cursor"):
+        generator.transform(frame)
+    duplicate = pl.concat([frame, frame])
+    with pytest.raises(ValueError, match="unique"):
+        _generator().fit_transform(duplicate)

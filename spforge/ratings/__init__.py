@@ -12,6 +12,9 @@ from .calibration import (
     calibrate_reference_rating as calibrate_reference_rating,
     sigmoid as sigmoid,
 )
+from .entity_count_choice import (
+    EntityCountChoiceRatingGenerator as EntityCountChoiceRatingGenerator,
+)
 from .enums import (
     PredictedRatingMethod as PredictedRatingMethod,
     RatingKnownFeatures as RatingKnownFeatures,
