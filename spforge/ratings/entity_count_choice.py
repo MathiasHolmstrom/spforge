@@ -364,14 +364,13 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
                 )
         return typed.sort("__event_date", *self.group_columns, self.entity_column)
 
-    def _ensure_entities(self, values: list[str]) -> np.ndarray:
+    def _ensure_entities(self, values: list[str]) -> None:
         for value in values:
             if value not in self.entity_to_index_:
                 self.entity_to_index_[value] = len(self.entity_to_index_)
                 self.rating_ = np.append(self.rating_, 0.0)
                 self.last_day_ = np.append(self.last_day_, -1)
                 self.evidence_exposure_ = np.append(self.evidence_exposure_, 0.0)
-        return np.asarray([self.entity_to_index_[value] for value in values], dtype=np.int64)
 
     def _transform(self, frame: pl.DataFrame, *, update_state: bool) -> pl.DataFrame:
         prepared = self._prepare(frame, update_state=update_state)
@@ -382,9 +381,10 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
             and event_day.min() <= self.history_cursor_day_
         ):
             raise ValueError("Count-choice updates must start after the state cursor date")
-        entity_values = prepared[self.entity_column].to_list()
+        unique_entity_values = prepared[self.entity_column].unique(maintain_order=True).to_list()
         if update_state:
-            entity = self._ensure_entities(entity_values)
+            self._ensure_entities(unique_entity_values)
+            entity_mapping = self.entity_to_index_
             replay_rating = self.rating_
             replay_last_day = self.last_day_
             replay_evidence = self.evidence_exposure_
@@ -393,27 +393,35 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
             replay_rating = self.rating_.copy()
             replay_last_day = self.last_day_.copy()
             replay_evidence = self.evidence_exposure_.copy()
-            for value in entity_values:
+            for value in unique_entity_values:
                 if value not in local_mapping:
                     local_mapping[value] = len(local_mapping)
                     replay_rating = np.append(replay_rating, 0.0)
                     replay_last_day = np.append(replay_last_day, -1)
                     replay_evidence = np.append(replay_evidence, 0.0)
-            entity = np.asarray([local_mapping[value] for value in entity_values], dtype=np.int64)
-        group_keys = prepared.select(*self.group_columns).rows()
+            entity_mapping = local_mapping
+        entity = (
+            prepared[self.entity_column]
+            .replace_strict(entity_mapping, return_dtype=pl.Int64)
+            .to_numpy()
+        )
+        observation_groups = prepared.select("__event_date", *self.group_columns).unique(
+            maintain_order=True
+        )
         observation_group_keys = [
-            (str(prepared["__event_date"][index]), *group_keys[index])
-            for index in range(len(group_keys))
+            (str(event_date), *group_key)
+            for event_date, *group_key in observation_groups.iter_rows()
         ]
         if update_state:
             duplicated_groups = set(observation_group_keys) & self.processed_group_ids_
             if duplicated_groups:
                 raise ValueError("Count-choice groups were already applied to state")
-        group_codes = np.empty(len(group_keys), dtype=np.int64)
-        code_by_group: dict[tuple[Any, ...], int] = {}
-        for index, key in enumerate(group_keys):
-            code_by_group.setdefault(key, len(code_by_group))
-            group_codes[index] = code_by_group[key]
+        group_codes = (
+            prepared.select(pl.struct(*self.group_columns).rle_id().alias("__group_code"))
+            .get_column("__group_code")
+            .to_numpy()
+            .astype(np.int64)
+        )
         projected = prepared[self.projected_exposure_column].to_numpy()
         if update_state:
             actual = prepared[self.actual_exposure_column].to_numpy()
