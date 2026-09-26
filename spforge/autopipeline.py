@@ -390,15 +390,14 @@ class AutoPipeline(BaseEstimator):
         return deduped
 
     def _compute_granularity_features(self) -> list[str]:
-        if not hasattr(self.estimator, "granularity_features"):
-            return []
-
-        granularity_features = self.estimator.granularity_features
-        if not granularity_features:
-            return []
-
         granularity_set = set(self.granularity)
-        return [col for col in granularity_features if col in granularity_set]
+        explicitly_required = list(getattr(self.estimator, "granularity_features", None) or [])
+        estimator_context = list(getattr(self.estimator, "context_features", None) or [])
+        return [
+            column
+            for column in _dedupe_preserve_order(explicitly_required + estimator_context)
+            if column in granularity_set
+        ]
 
     def _infer_feature_types(self, df: IntoFrameT) -> tuple[list[str], list[str]]:
         feats = list(self.feature_names)

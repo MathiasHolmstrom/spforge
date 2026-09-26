@@ -4,7 +4,7 @@ import polars as pl
 import pytest
 from scipy.stats import nbinom, poisson
 
-from spforge import ColumnNames
+from spforge import AutoPipeline, ColumnNames
 from spforge.distributions import (
     NegativeBinomialEstimator,
     NormalDistributionPredictor,
@@ -285,30 +285,46 @@ def test_negative_binomial_context_features__with_r_specific_granularity():
     assert "game_id" in context  # From column_names.match_id
     assert "game_date" in context  # From column_names.start_date
     assert "team_id" in context  # From column_names.team_id
+    assert "update_game_id" in context  # Used by rolling state updates
     # Deduplication should ensure player_id appears only once
     assert context.count("player_id") == 1
 
 
-def test_negative_binomial_context_features__without_r_specific():
-    """NegativeBinomialEstimator.context_features with only column_names (no r_specific)."""
+def test_negative_binomial_fit_does_not_require_unused_identifier_columns():
+    """Game-level distributions do not require configured player identifiers."""
     column_names = ColumnNames(
         match_id="game_id",
         start_date="game_date",
         team_id="team_id",
+        player_id="player_id",
         update_match_id="update_game_id",
     )
     estimator = NegativeBinomialEstimator(
         point_estimate_pred_column="pred_points",
         max_value=50,
+        predict_granularity=["game_id"],
         r_specific_granularity=None,
         column_names=column_names,
     )
+    frame = pd.DataFrame(
+        {
+            "game_id": ["game-1", "game-1", "game-2", "game-2"],
+            "team_id": ["a", "b", "a", "b"],
+            "game_date": pd.to_datetime(["2025-01-01", "2025-01-01", "2025-01-02", "2025-01-02"]),
+            "pred_points": [5.0, 5.0, 7.0, 7.0],
+        }
+    )
 
-    context = estimator.context_features
-    assert "game_id" in context
-    assert "game_date" in context
-    assert "team_id" in context
-    assert len(context) == 3  # match_id, start_date, and team_id
+    pipeline = AutoPipeline(
+        estimator=estimator,
+        estimator_features=["pred_points"],
+        numeric_features=["pred_points"],
+        categorical_features=[],
+        granularity=["game_id", "team_id"],
+    )
+    pipeline.fit(frame, pd.Series([4, 4, 8, 8], name="actual_points"))
+
+    assert pipeline.predict_proba(frame).shape == (4, 51)
 
 
 def test_negative_binomial_context_features__minimal():

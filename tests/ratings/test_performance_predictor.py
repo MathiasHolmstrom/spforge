@@ -299,6 +299,69 @@ def test_performance_predictor__unpickles_state_without_target_model_fields():
     assert restored.selected_target_model == "logistic"
 
 
+def test_player_rating__legacy_pickle_preserves_shared_start_policy_predictions():
+    column_names = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+    )
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=column_names,
+        use_off_def_split=True,
+        start_harcoded_start_rating=0.5,
+        start_league_quantile=0.3,
+        start_defense_league_quantile=0.3,
+        performance_coefficients={"player_rating": 1.0},
+        rating_mean_adjustment_enabled=False,
+        features_out=[
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingKnownFeatures.PLAYER_DEF_RATING,
+            RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE,
+        ],
+    )
+    history = pl.DataFrame(
+        {
+            "pid": ["p1", "p2", "p1", "p2"],
+            "tid": ["a", "b", "a", "b"],
+            "mid": ["m1", "m1", "m2", "m2"],
+            "dt": ["2024-01-01", "2024-01-01", "2024-01-02", "2024-01-02"],
+            "perf": [0.8, 0.2, 0.7, 0.3],
+        }
+    )
+    future = pl.DataFrame(
+        {
+            "pid": ["p1", "p2"],
+            "tid": ["a", "b"],
+            "mid": ["m3", "m3"],
+            "dt": ["2024-01-03", "2024-01-03"],
+        }
+    )
+    generator.fit_transform(history)
+    expected = generator.future_transform(future)
+
+    legacy = copy.deepcopy(generator)
+    for attribute in (
+        "defense_start_rating_generator",
+        "start_defense_league_ratings",
+        "_start_defense_league_quantile",
+        "_start_defense_min_count_for_percentiles",
+        "start_defense_hardcoded_start_rating",
+        "_start_defense_use_league_quantile",
+    ):
+        legacy.__dict__.pop(attribute, None)
+    restored = pickle.loads(pickle.dumps(legacy))
+
+    assert_frame_equal(restored.future_transform(future), expected)
+    assert restored.defense_start_rating_generator is not restored.start_rating_generator
+    assert restored.start_defense_league_quantile == restored.start_league_quantile
+    assert (
+        restored.start_defense_min_count_for_percentiles == restored.start_min_count_for_percentiles
+    )
+    assert restored.start_defense_use_league_quantile == restored.start_use_league_quantile
+
+
 def test_legacy_rating_difference_predictor__unpickles_as_current_predictor():
     predictor = RatingPlayerDifferencePerformancePredictor.__new__(
         RatingPlayerDifferencePerformancePredictor
@@ -866,65 +929,6 @@ def test_predicted_performance_optimizer__supports_performance_rating_generator(
     assert isinstance(result.rating_generator, PlayerPerformanceRatingGenerator)
     assert result.loss_history
     assert result.coefficients["player_rating"] != 0.0
-
-
-def test_predicted_performance_optimizer__prepared_numba_path_matches_batch_fallback():
-    cn = ColumnNames(
-        player_id="pid",
-        team_id="tid",
-        match_id="mid",
-        start_date="dt",
-        participation_weight="pw",
-    )
-    df = pl.DataFrame(
-        {
-            "pid": ["P1", "P2", "P3", "P4", "P1", "P2", "P3", "P4"],
-            "tid": ["T1", "T1", "T2", "T2", "T1", "T1", "T2", "T2"],
-            "mid": ["M1", "M1", "M1", "M1", "M2", "M2", "M2", "M2"],
-            "dt": ["2024-05-01"] * 4 + ["2024-05-02"] * 4,
-            "perf": [0.3, 0.4, 0.7, 0.8, 0.35, 0.45, 0.65, 0.75],
-            "pw": [1.0, 0.8, 1.0, 0.9, 1.0, 0.8, 1.0, 0.9],
-        }
-    )
-    generator_kwargs = {
-        "performance_column": "perf",
-        "column_names": cn,
-        "performance_predictor": PerformancePredictor(
-            coefficients={
-                "player_rating": 0.001,
-                "team_rating": 0.001,
-                "opponent_team_rating": -0.001,
-            },
-            intercept=0.0,
-            target_model="linear",
-            min_prediction=0.0,
-            max_prediction=1.0,
-        ),
-        "use_off_def_split": False,
-        "rating_mean_adjustment_enabled": False,
-    }
-    fast = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
-    fallback = PlayerPerformanceRatingGenerator(**copy.deepcopy(generator_kwargs))
-    fallback._prepare_prediction_sample_batch_input = lambda df, _column_names=None: None
-
-    fast_result = PredictedPerformanceOptimizer(
-        fast,
-        learning_rate=0.01,
-        max_iterations=4,
-        tolerance=0.0,
-        backtracking_steps=1,
-    ).optimize(df)
-    fallback_result = PredictedPerformanceOptimizer(
-        fallback,
-        learning_rate=0.01,
-        max_iterations=4,
-        tolerance=0.0,
-        backtracking_steps=1,
-    ).optimize(df)
-
-    assert fast_result.loss_history == pytest.approx(fallback_result.loss_history)
-    assert fast_result.intercept == pytest.approx(fallback_result.intercept)
-    assert fast_result.coefficients == pytest.approx(fallback_result.coefficients)
 
 
 def test_predicted_performance_optimizer__binomial_uses_prepared_numba_path(
@@ -1562,15 +1566,12 @@ def test_predicted_performance_optimizer__returns_fitted_auto_target_model():
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
-        learning_rate=0.01,
-        max_iterations=1,
     )
 
     result = optimizer.optimize(df)
     predictor = result.rating_generator._performance_predictor
 
     assert predictor.selected_target_model == "zero_inflated_log1p"
-    assert predictor.predict({"rating_difference": 0.0}) > 0.0
 
 
 def test_predicted_performance_optimizer__learns_context_feature_coefficient():

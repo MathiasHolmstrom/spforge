@@ -108,25 +108,22 @@ class NegativeBinomialEstimator(BaseEstimator):
 
     @property
     def context_features(self) -> list[str]:
-        """Returns columns needed for distribution fitting.
+        """Return only columns consumed by distribution fitting or prediction."""
+        context = list(self.predict_granularity or [])
 
-        Includes r_specific_granularity columns and column_names fields
-        (match_id, start_date, team_id, player_id) if configured.
-        """
-        context = []
+        if self.predict_granularity and self.column_names:
+            context.append(self.column_names.start_date)
 
         if self.r_specific_granularity:
             context.extend(self.r_specific_granularity)
-
-        if self.column_names:
-            if self.column_names.match_id:
-                context.append(self.column_names.match_id)
-            if self.column_names.start_date:
-                context.append(self.column_names.start_date)
-            if self.column_names.team_id:
-                context.append(self.column_names.team_id)
-            if self.column_names.player_id:
-                context.append(self.column_names.player_id)
+            context.extend(
+                [
+                    self.column_names.match_id,
+                    self.column_names.start_date,
+                    self.column_names.team_id,
+                    self.column_names.update_match_id,
+                ]
+            )
 
         seen = set()
         deduped = []

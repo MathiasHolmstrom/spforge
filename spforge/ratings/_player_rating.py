@@ -574,12 +574,21 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         """Migrate persisted generators created before optional defense controls."""
         self.__dict__.update(state)
         if not hasattr(self, "defense_start_rating_generator"):
-            if getattr(self, "use_off_def_split", False):
-                raise ValueError(
-                    "Offense/defense rating artifacts without an independent defense "
-                    "start policy are incompatible and must be retuned"
-                )
+            # Before independent side policies existed, this one fitted object
+            # supplied both offense and defense starts.  Clone its complete
+            # learned state so loading an old pickle preserves that behavior
+            # exactly while allowing the two sides to evolve independently.
             self.defense_start_rating_generator = copy.deepcopy(self.start_rating_generator)
+            self.start_defense_league_ratings = copy.deepcopy(
+                getattr(self, "start_league_ratings", None)
+            )
+            self._start_defense_league_quantile = self.start_league_quantile
+            self._start_defense_min_count_for_percentiles = self.start_min_count_for_percentiles
+            self.start_defense_hardcoded_start_rating = getattr(
+                self,
+                "start_hardcoded_start_rating",
+                None,
+            )
         defaults: dict[str, Any] = {
             "defense_position_group_column": None,
             "defense_participation_weight_multipliers": {},
@@ -1493,6 +1502,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             self.__dict__.update(state)
         else:
             parent_setstate(state)
+        if not hasattr(self, "_start_defense_use_league_quantile"):
+            self._start_defense_use_league_quantile = self.start_use_league_quantile
+            self.defense_start_rating_generator.use_league_quantile = self.start_use_league_quantile
         defaults: dict[str, Any] = {
             "rating_reversion_period_column": None,
             "rating_reversion_count_column": None,

@@ -11,6 +11,12 @@ pandas and Polars through Narwhals.
 - Preserve pandas and Polars support through the existing Narwhals boundaries.
 - Keep sklearn-compatible public interfaces and export public classes and enums
   from the owning module's `__init__.py`.
+- Treat persisted pickle compatibility as a release contract. Any state added
+  to a persisted class must include a deterministic `__setstate__` migration
+  that preserves the prior version's behavior and an owner-boundary regression
+  test that loads state shaped like the older pickle. Never require consumers
+  to discard, retune, or regenerate an otherwise valid artifact solely because
+  a new attribute was introduced.
 - Fail explicitly on broken contracts. Do not introduce silent fallbacks.
 - Prefer capability protocols over concrete implementation-type checks. When a
   protocol requires named properties, check those documented properties rather

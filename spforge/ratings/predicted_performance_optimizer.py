@@ -7,6 +7,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 from narwhals.typing import IntoFrameT
+from scipy.optimize import minimize
 
 from spforge.ratings.player_performance_predictor import (
     PerformancePredictor,
@@ -185,18 +186,15 @@ class PredictedPerformanceOptimizer:
                 raise ValueError(
                     f"fit_features must reference predictor coefficients; missing: {missing}"
                 )
-        prepared_sample_input = None
-        if isinstance(working_generator, PreparedPredictionSampleBatchCollector):
-            prepared_sample_input = working_generator._prepare_prediction_sample_batch_input(df)
+        if not isinstance(working_generator, PreparedPredictionSampleBatchCollector):
+            raise TypeError(
+                "PredictedPerformanceOptimizer requires compiled prepared-array support"
+            )
+        prepared_sample_input = working_generator._prepare_prediction_sample_batch_input(df)
+        if prepared_sample_input is None:
+            raise ValueError("PredictedPerformanceOptimizer requires compiled prepared-array input")
         if self.fit_features == [] and not self.fit_intercept:
-            if (
-                self.loss == "weighted_mse"
-                and prepared_sample_input is not None
-                and isinstance(
-                    working_generator,
-                    PreparedPredictionSampleBatchCollector,
-                )
-            ):
+            if self.loss == "weighted_mse":
                 feature_names = tuple(coefficients)
                 coefficient_values = np.asarray(
                     [coefficients[feature] for feature in feature_names],
@@ -233,11 +231,7 @@ class PredictedPerformanceOptimizer:
                 n_iterations=1,
                 rating_generator=result_generator,
             )
-        if (
-            self.loss == "weighted_mse"
-            and prepared_sample_input is not None
-            and isinstance(working_generator, PreparedPredictionSampleBatchCollector)
-        ):
+        if self.loss == "weighted_mse":
             return self._optimize_prepared_weighted_mse(
                 working_generator=working_generator,
                 prepared_sample_input=prepared_sample_input,
@@ -357,68 +351,67 @@ class PredictedPerformanceOptimizer:
             if self.fit_features is not None
             else np.empty(0, dtype=np.int64)
         )
-        loss_history: list[float] = []
-        best_loss = math.inf
-        best_coefficients = coefficient_values.copy()
-        best_intercept = float(intercept)
         best_predictor_state = self._copy_predictor_state(predictor)
-        previous_loss: float | None = None
-        no_improvement_count = 0
+        free_coefficient_indices = np.asarray(
+            [index for index in range(len(feature_names)) if index not in set(frozen_indices)],
+            dtype=np.int64,
+        )
+        initial_values = coefficient_values[free_coefficient_indices]
+        if self.fit_intercept:
+            initial_values = np.append(initial_values, intercept)
 
-        for iteration in range(self.max_iterations):
+        def unpack(values: np.ndarray) -> tuple[np.ndarray, float]:
+            resolved_coefficients = coefficient_values.copy()
+            resolved_coefficients[free_coefficient_indices] = values[
+                : free_coefficient_indices.size
+            ]
+            resolved_intercept = float(values[-1]) if self.fit_intercept else float(intercept)
+            return resolved_coefficients, resolved_intercept
+
+        loss_history: list[float] = []
+
+        def objective(values: np.ndarray) -> tuple[float, np.ndarray]:
+            resolved_coefficients, resolved_intercept = unpack(values)
             loss, coefficient_gradients, intercept_gradient = self._evaluate_prepared_weighted_mse(
                 working_generator=working_generator,
                 prepared_sample_input=prepared_sample_input,
-                coefficient_values=coefficient_values,
-                intercept=intercept,
+                coefficient_values=resolved_coefficients,
+                intercept=resolved_intercept,
             )
-            loss_history.append(loss)
-
-            if loss < best_loss - self.tolerance:
-                best_loss = loss
-                best_coefficients = coefficient_values.copy()
-                best_intercept = float(intercept)
-                no_improvement_count = 0
-            elif iteration > 0:
-                no_improvement_count += 1
-
-            if previous_loss is not None and abs(previous_loss - loss) <= self.tolerance:
-                break
-            previous_loss = loss
-            if self.patience and no_improvement_count >= self.patience:
-                break
-
-            if frozen_indices.size:
-                coefficient_gradients[frozen_indices] = 0.0
-            if not self.fit_intercept:
-                intercept_gradient = 0.0
-
-            coefficient_gradients, intercept_gradient = self._clip_gradient_arrays(
-                coefficient_gradients,
-                intercept_gradient,
-            )
-
-            accepted = False
-            for step in range(self.backtracking_steps + 1):
-                step_learning_rate = self.learning_rate * (self.backtracking_factor**step)
-                candidate_coefficients = coefficient_values - (
-                    step_learning_rate * coefficient_gradients
+            if self.l2_penalty:
+                loss += self.l2_penalty * float(
+                    np.dot(resolved_coefficients, resolved_coefficients)
                 )
-                candidate_intercept = intercept - (step_learning_rate * intercept_gradient)
-                candidate_loss = self._evaluate_prepared_weighted_mse_loss(
-                    working_generator=working_generator,
-                    prepared_sample_input=prepared_sample_input,
-                    coefficient_values=candidate_coefficients,
-                    intercept=candidate_intercept,
-                )
-                if candidate_loss <= loss - self.tolerance:
-                    coefficient_values = candidate_coefficients
-                    intercept = candidate_intercept
-                    accepted = True
-                    break
+            gradients = coefficient_gradients[free_coefficient_indices]
+            if self.fit_intercept:
+                gradients = np.append(gradients, intercept_gradient)
+            return float(loss), gradients
 
-            if not accepted:
-                break
+        initial_loss, _ = objective(initial_values)
+        loss_history.append(initial_loss)
+
+        def record_accepted(values: np.ndarray) -> None:
+            accepted_loss, _ = objective(values)
+            loss_history.append(accepted_loss)
+
+        result = minimize(
+            objective,
+            initial_values,
+            method="L-BFGS-B",
+            jac=True,
+            callback=record_accepted,
+            options={
+                "maxiter": self.max_iterations,
+                "gtol": self.tolerance,
+                "ftol": 1e-12,
+                "maxls": max(20, self.backtracking_steps + 1),
+            },
+        )
+        best_coefficients, best_intercept = unpack(result.x)
+        if not loss_history or not math.isclose(
+            loss_history[-1], float(result.fun), rel_tol=1e-12, abs_tol=1e-12
+        ):
+            loss_history.append(float(result.fun))
 
         best_coefficients_dict = {
             feature: float(value)
@@ -436,7 +429,7 @@ class PredictedPerformanceOptimizer:
             coefficients=best_coefficients_dict,
             intercept=best_intercept,
             loss_history=loss_history,
-            n_iterations=len(loss_history),
+            n_iterations=int(result.nit),
             rating_generator=result_generator,
         )
 
@@ -527,57 +520,28 @@ class PredictedPerformanceOptimizer:
         PredictionSamples,
         PerformancePredictor,
     ]:
-        if prepared_sample_input is not None and isinstance(
-            working_generator,
-            PreparedPredictionSampleBatchCollector,
+        if prepared_sample_input is None or not isinstance(
+            working_generator, PreparedPredictionSampleBatchCollector
         ):
-            pass_generator = working_generator
-            pass_predictor = self._ensure_performance_predictor(pass_generator)
-            pass_predictor.coefficients = dict(coefficients)
-            pass_predictor.intercept = float(intercept)
-            pass_predictor.fit_features = []
-            pass_predictor._target_model_explicit = False
-            pass_generator.enable_prediction_sample_batch_collection(
-                True,
-                sample_target=self.sample_target,
-            )
-            sample_batch = (
-                pass_generator._collect_prediction_sample_batch_with_fixed_performance_predictor(
-                    prepared_sample_input
-                )
-            )
-            if sample_batch.targets.size:
-                return self._loss(sample_batch), sample_batch, pass_predictor
-            raise ValueError("No predicted performance samples were collected")
-
-        pass_generator = self._ensure_sample_collector(copy.deepcopy(working_generator))
+            raise ValueError("Compiled prepared-array input is required")
+        pass_generator = working_generator
         pass_predictor = self._ensure_performance_predictor(pass_generator)
         pass_predictor.coefficients = dict(coefficients)
         pass_predictor.intercept = float(intercept)
         pass_predictor.fit_features = []
         pass_predictor._target_model_explicit = False
-        if isinstance(pass_generator, PredictionSampleBatchCollector):
-            pass_generator.enable_prediction_sample_batch_collection(
-                True,
-                sample_target=self.sample_target,
+        pass_generator.enable_prediction_sample_batch_collection(
+            True,
+            sample_target=self.sample_target,
+        )
+        sample_batch = (
+            pass_generator._collect_prediction_sample_batch_with_fixed_performance_predictor(
+                prepared_sample_input
             )
-            pass_generator._fit_transform_with_fixed_performance_predictor(df)
-            sample_batch = pass_generator.prediction_sample_batch
-            if sample_batch is not None and sample_batch.targets.size:
-                return self._loss(sample_batch), sample_batch, pass_predictor
-            samples = pass_generator.prediction_samples
-            if samples:
-                return self._loss(samples), samples, pass_predictor
+        )
+        if not sample_batch.targets.size:
             raise ValueError("No predicted performance samples were collected")
-
-        pass_generator.enable_prediction_sample_collection(True, sample_target=self.sample_target)
-        pass_generator._fit_transform_with_fixed_performance_predictor(df)
-
-        samples = pass_generator.prediction_samples
-        if not samples:
-            raise ValueError("No predicted performance samples were collected")
-
-        return self._loss(samples), samples, pass_predictor
+        return self._loss(sample_batch), sample_batch, pass_predictor
 
     @staticmethod
     def _ensure_sample_collector(rating_generator: Any) -> PredictionSampleCollector:
