@@ -126,6 +126,8 @@ class TestPlayerRatingsProperty:
         assert isinstance(rating.defense_games_played, float)
         assert isinstance(rating.offense_confidence_sum, float)
         assert isinstance(rating.defense_confidence_sum, float)
+        assert isinstance(rating.offense_last_match_day_number, int)
+        assert isinstance(rating.defense_last_match_day_number, int)
         # most_recent_team_id can be str or None
         assert rating.most_recent_team_id is None or isinstance(rating.most_recent_team_id, str)
         assert rating.offense_games_played == 1.0

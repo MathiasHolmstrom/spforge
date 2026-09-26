@@ -42,6 +42,7 @@ _RATING_UPDATE_RELATION_MODE_SCHEDULE_OVERLAP = 1
 _STAGED_ANCHOR_PROBABILITY_DIFFERENCE = 0
 _STAGED_ANCHOR_LINEAR_TEAM_PAIR = 1
 _STAGED_ANCHOR_LINEAR_ENTITY = 2
+_STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR = 3
 
 
 @dataclass(slots=True)
@@ -182,6 +183,7 @@ def run_staged_historical_rating_kernel(
     post_match_performance_valid: np.ndarray,
     post_match_participation_weight: np.ndarray,
     post_match_rating_change_multiplier: float,
+    post_match_rating_change_multiplier_defense: float,
     **kwargs: object,
 ) -> HistoricalRatingKernelResult:
     """Run a pre-match anchor followed by a post-match performance update.
@@ -198,9 +200,12 @@ def run_staged_historical_rating_kernel(
             )
         if not 0.0 <= anchor_tolerance < 1.0:
             raise ValueError("Probability anchor tolerance must be in [0, 1)")
-    elif anchor_projection_mode == _STAGED_ANCHOR_LINEAR_TEAM_PAIR:
+    elif anchor_projection_mode in {
+        _STAGED_ANCHOR_LINEAR_TEAM_PAIR,
+        _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR,
+    }:
         if compiled_predictor.target_model_id != _TARGET_MODEL_IDS["linear"]:
-            raise ValueError("Linear-team-pair staged anchors require a linear target model")
+            raise ValueError("Linear paired staged anchors require a linear target model")
         if anchor_tolerance < 0.0:
             raise ValueError("Linear anchor tolerance must be non-negative")
         allowed_rating_feature_ids = {2, 4, 6, 10, 11}
@@ -212,7 +217,7 @@ def run_staged_historical_rating_kernel(
         }
         if unsupported:
             raise ValueError(
-                "Linear-team-pair staged anchors only support team, opponent, "
+                "Linear paired staged anchors only support team, opponent, "
                 f"and team-difference rating terms; got feature ids {sorted(unsupported)}"
             )
     elif anchor_projection_mode == _STAGED_ANCHOR_LINEAR_ENTITY:
@@ -282,8 +287,13 @@ def run_staged_historical_rating_kernel(
     missing = sorted(required - set(kwargs))
     if missing:
         raise TypeError(f"Missing staged rating-kernel arguments: {missing}")
-    if bool(kwargs.get("use_off_def_split", False)):
-        raise ValueError("Staged rating observations currently require use_off_def_split=False")
+    use_off_def_split = bool(kwargs.get("use_off_def_split", False))
+    if use_off_def_split != (anchor_projection_mode == _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR):
+        raise ValueError(
+            "Offense/defense staged ratings require "
+            "anchor_projection='linear_offense_defense_pair', and that projection "
+            "requires use_off_def_split=True"
+        )
 
     result = _run_staged_historical_rating_kernel(
         compiled_predictor.feature_ids,
@@ -328,11 +338,13 @@ def run_staged_historical_rating_kernel(
         np.asarray(kwargs["def_games"], dtype=np.float64),
         np.asarray(kwargs["off_last_day"], dtype=np.int64),
         np.asarray(kwargs["def_last_day"], dtype=np.int64),
+        use_off_def_split,
         bool(kwargs["use_projected_participation_weight"]),
         float(anchor_tolerance),
         int(anchor_projection_mode),
         bool(anchor_updates_enabled),
         float(post_match_rating_change_multiplier),
+        float(post_match_rating_change_multiplier_defense),
         float(kwargs["min_rating_change_multiplier_ratio"]),
         float(kwargs["confidence_value_denom"]),
         float(kwargs["confidence_weight"]),
@@ -2824,6 +2836,36 @@ def _apply_staged_side_anchor(
 
 
 @njit(cache=True)
+def _apply_staged_side_anchor_component(
+    side: int,
+    change: float,
+    day_number: int,
+    update_offense: bool,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    player_indices: np.ndarray,
+    update_weight: np.ndarray,
+    off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
+    off_last_day: np.ndarray,
+    def_last_day: np.ndarray,
+) -> None:
+    start = side_starts[side]
+    end = start + side_lengths[side]
+    for position in range(start, end):
+        weight = update_weight[position]
+        if math.isfinite(weight) and weight > 0.0:
+            player_index = player_indices[position]
+            player_change = change * weight
+            if update_offense:
+                off_ratings[player_index] += player_change
+                off_last_day[player_index] = day_number
+            else:
+                def_ratings[player_index] += player_change
+                def_last_day[player_index] = day_number
+
+
+@njit(cache=True)
 def _staged_tolerance_target(
     prediction: float,
     target: float,
@@ -2880,11 +2922,13 @@ def _run_staged_historical_rating_kernel(
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
+    use_off_def_split: bool,
     use_projected_participation_weight: bool,
     anchor_tolerance: float,
     anchor_projection_mode: int,
     anchor_updates_enabled: bool,
     post_rating_change_multiplier: float,
+    post_rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
     confidence_value_denom: float,
     confidence_weight: float,
@@ -2913,10 +2957,11 @@ def _run_staged_historical_rating_kernel(
 
     pending_indices = np.empty(n_occurrences, dtype=np.int64)
     pending_pre_off = np.empty(n_occurrences, dtype=np.float64)
-    pending_changes = np.empty(n_occurrences, dtype=np.float64)
-    pending_confidence = np.empty(n_occurrences, dtype=np.float64)
+    pending_off_changes = np.empty(n_occurrences, dtype=np.float64)
+    pending_def_changes = np.empty(n_occurrences, dtype=np.float64)
+    pending_off_confidence = np.empty(n_occurrences, dtype=np.float64)
+    pending_def_confidence = np.empty(n_occurrences, dtype=np.float64)
     pending_days = np.empty(n_occurrences, dtype=np.int64)
-    zero_changes = np.zeros(n_occurrences, dtype=np.float64)
     pending_position = 0
     output_position = 0
     last_update_index = -1
@@ -2944,10 +2989,10 @@ def _run_staged_historical_rating_kernel(
                 def_last_day,
                 pending_indices[:pending_position],
                 pending_pre_off[:pending_position],
-                pending_changes[:pending_position],
-                zero_changes[:pending_position],
-                pending_confidence[:pending_position],
-                zero_changes[:pending_position],
+                pending_off_changes[:pending_position],
+                pending_def_changes[:pending_position],
+                pending_off_confidence[:pending_position],
+                pending_def_confidence[:pending_position],
                 pending_days[:pending_position],
                 confidence_max_days,
                 confidence_days_ago_multiplier,
@@ -2995,7 +3040,7 @@ def _run_staged_historical_rating_kernel(
                 cached_league_start_ratings,
             )
 
-        side1_rating, _ = _side_team_rating(
+        side1_rating, side1_def_rating = _side_team_rating(
             side1,
             side_starts,
             side_lengths,
@@ -3003,10 +3048,10 @@ def _run_staged_historical_rating_kernel(
             projected_participation_weight,
             off_ratings,
             def_ratings,
-            False,
+            use_off_def_split,
             use_projected_participation_weight,
         )
-        side2_rating, _ = _side_team_rating(
+        side2_rating, side2_def_rating = _side_team_rating(
             side2,
             side_starts,
             side_lengths,
@@ -3014,7 +3059,7 @@ def _run_staged_historical_rating_kernel(
             projected_participation_weight,
             off_ratings,
             def_ratings,
-            False,
+            use_off_def_split,
             use_projected_participation_weight,
         )
         side1_prediction = math.nan
@@ -3036,7 +3081,7 @@ def _run_staged_historical_rating_kernel(
                 extra_values,
                 off_ratings,
                 side1_rating,
-                side2_rating,
+                side2_def_rating,
             )
             side2_prediction = _staged_side_prediction(
                 side2,
@@ -3054,12 +3099,12 @@ def _run_staged_historical_rating_kernel(
                 extra_values,
                 off_ratings,
                 side2_rating,
-                side1_rating,
+                side1_def_rating,
             )
 
         for side, prediction, team_rating, opponent_rating in (
-            (side1, side1_prediction, side1_rating, side2_rating),
-            (side2, side2_prediction, side2_rating, side1_rating),
+            (side1, side1_prediction, side1_rating, side2_def_rating),
+            (side2, side2_prediction, side2_rating, side1_def_rating),
         ):
             start = side_starts[side]
             end = start + side_lengths[side]
@@ -3252,8 +3297,82 @@ def _run_staged_historical_rating_kernel(
                         off_last_day,
                         def_last_day,
                     )
+                elif anchor_projection_mode == _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR:
+                    adjusted_target1 = _staged_tolerance_target(
+                        side1_prediction,
+                        target1,
+                        anchor_tolerance,
+                    )
+                    adjusted_target2 = _staged_tolerance_target(
+                        side2_prediction,
+                        target2,
+                        anchor_tolerance,
+                    )
+                    residual1 = adjusted_target1 - side1_prediction
+                    residual2 = adjusted_target2 - side2_prediction
+                    denominator = (
+                        linear_team_coefficient * linear_team_coefficient
+                        + linear_opponent_coefficient * linear_opponent_coefficient
+                    )
+                    if denominator > 1.0e-24:
+                        _apply_staged_side_anchor_component(
+                            side1,
+                            residual1 * linear_team_coefficient / denominator,
+                            day_number,
+                            True,
+                            side_starts,
+                            side_lengths,
+                            player_indices,
+                            anchor_update_weight,
+                            off_ratings,
+                            def_ratings,
+                            off_last_day,
+                            def_last_day,
+                        )
+                        _apply_staged_side_anchor_component(
+                            side2,
+                            residual1 * linear_opponent_coefficient / denominator,
+                            day_number,
+                            False,
+                            side_starts,
+                            side_lengths,
+                            player_indices,
+                            anchor_update_weight,
+                            off_ratings,
+                            def_ratings,
+                            off_last_day,
+                            def_last_day,
+                        )
+                        _apply_staged_side_anchor_component(
+                            side2,
+                            residual2 * linear_team_coefficient / denominator,
+                            day_number,
+                            True,
+                            side_starts,
+                            side_lengths,
+                            player_indices,
+                            anchor_update_weight,
+                            off_ratings,
+                            def_ratings,
+                            off_last_day,
+                            def_last_day,
+                        )
+                        _apply_staged_side_anchor_component(
+                            side1,
+                            residual2 * linear_opponent_coefficient / denominator,
+                            day_number,
+                            False,
+                            side_starts,
+                            side_lengths,
+                            player_indices,
+                            anchor_update_weight,
+                            off_ratings,
+                            def_ratings,
+                            off_last_day,
+                            def_last_day,
+                        )
 
-        side1_rating, _ = _side_team_rating(
+        side1_rating, side1_def_rating = _side_team_rating(
             side1,
             side_starts,
             side_lengths,
@@ -3261,10 +3380,10 @@ def _run_staged_historical_rating_kernel(
             projected_participation_weight,
             off_ratings,
             def_ratings,
-            False,
+            use_off_def_split,
             use_projected_participation_weight,
         )
-        side2_rating, _ = _side_team_rating(
+        side2_rating, side2_def_rating = _side_team_rating(
             side2,
             side_starts,
             side_lengths,
@@ -3272,30 +3391,111 @@ def _run_staged_historical_rating_kernel(
             projected_participation_weight,
             off_ratings,
             def_ratings,
-            False,
+            use_off_def_split,
             use_projected_participation_weight,
         )
-        for side, opponent_rating in ((side1, side2_rating), (side2, side1_rating)):
+        post_prediction1 = _staged_side_prediction(
+            side1,
+            post_feature_ids,
+            post_coefficients,
+            post_intercept,
+            post_reference_rating,
+            post_target_model_id,
+            post_min_prediction,
+            post_max_prediction,
+            post_zero_inflated_probability,
+            side_starts,
+            side_lengths,
+            player_indices,
+            extra_values,
+            off_ratings,
+            side1_rating,
+            side2_def_rating,
+        )
+        post_prediction2 = _staged_side_prediction(
+            side2,
+            post_feature_ids,
+            post_coefficients,
+            post_intercept,
+            post_reference_rating,
+            post_target_model_id,
+            post_min_prediction,
+            post_max_prediction,
+            post_zero_inflated_probability,
+            side_starts,
+            side_lengths,
+            player_indices,
+            extra_values,
+            off_ratings,
+            side2_rating,
+            side1_def_rating,
+        )
+        post_target1 = _staged_side_target(
+            side1,
+            side_starts,
+            side_lengths,
+            post_match_performance,
+            post_match_performance_valid,
+        )
+        post_target2 = _staged_side_target(
+            side2,
+            side_starts,
+            side_lengths,
+            post_match_performance,
+            post_match_performance_valid,
+        )
+        for (
+            side,
+            opponent_rating,
+            post_prediction,
+            post_target,
+            defense_prediction,
+            defense_target,
+        ) in (
+            (
+                side1,
+                side2_def_rating,
+                post_prediction1,
+                post_target1,
+                post_prediction2,
+                post_target2,
+            ),
+            (
+                side2,
+                side1_def_rating,
+                post_prediction2,
+                post_target2,
+                post_prediction1,
+                post_target1,
+            ),
+        ):
             start = side_starts[side]
             end = start + side_lengths[side]
             for position in range(start, end):
                 player_index = player_indices[position]
-                predicted = _predict_compiled_performance(
-                    post_feature_ids,
-                    post_coefficients,
-                    off_ratings[player_index],
-                    side1_rating if side == side1 else side2_rating,
-                    opponent_rating,
-                    extra_values[position],
-                    post_intercept,
-                    post_reference_rating,
-                    post_target_model_id,
-                    post_min_prediction,
-                    post_max_prediction,
-                    post_zero_inflated_probability,
-                )
-                change = 0.0
-                confidence_value = 0.0
+                if anchor_projection_mode == _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR:
+                    predicted = post_prediction
+                    target = post_target
+                else:
+                    predicted = _predict_compiled_performance(
+                        post_feature_ids,
+                        post_coefficients,
+                        off_ratings[player_index],
+                        side1_rating if side == side1 else side2_rating,
+                        opponent_rating,
+                        extra_values[position],
+                        post_intercept,
+                        post_reference_rating,
+                        post_target_model_id,
+                        post_min_prediction,
+                        post_max_prediction,
+                        post_zero_inflated_probability,
+                    )
+                    target = post_match_performance[position]
+                off_change = 0.0
+                def_change = 0.0
+                off_confidence_value = 0.0
+                def_confidence_value = 0.0
                 if post_match_performance_valid[position]:
                     multiplier = _applied_multiplier_numba(
                         off_confidence[player_index],
@@ -3304,16 +3504,28 @@ def _run_staged_historical_rating_kernel(
                         confidence_value_denom,
                         confidence_weight,
                     )
-                    confidence_value = post_match_participation_weight[position]
-                    change = (
-                        (post_match_performance[position] - predicted)
-                        * multiplier
-                        * confidence_value
-                    )
+                    off_confidence_value = post_match_participation_weight[position]
+                    off_change = (target - predicted) * multiplier * off_confidence_value
+                    if use_off_def_split and math.isfinite(defense_target):
+                        defense_multiplier = _applied_multiplier_numba(
+                            def_confidence[player_index],
+                            post_rating_change_multiplier_defense,
+                            min_rating_change_multiplier_ratio,
+                            confidence_value_denom,
+                            confidence_weight,
+                        )
+                        def_confidence_value = post_match_participation_weight[position]
+                        def_change = (
+                            (defense_target - defense_prediction)
+                            * defense_multiplier
+                            * def_confidence_value
+                        )
                 pending_indices[pending_position] = player_index
                 pending_pre_off[pending_position] = off_ratings[player_index]
-                pending_changes[pending_position] = change
-                pending_confidence[pending_position] = confidence_value
+                pending_off_changes[pending_position] = off_change
+                pending_def_changes[pending_position] = def_change
+                pending_off_confidence[pending_position] = off_confidence_value
+                pending_def_confidence[pending_position] = def_confidence_value
                 pending_days[pending_position] = day_number
                 pending_position += 1
 
@@ -3329,10 +3541,10 @@ def _run_staged_historical_rating_kernel(
             def_last_day,
             pending_indices[:pending_position],
             pending_pre_off[:pending_position],
-            pending_changes[:pending_position],
-            zero_changes[:pending_position],
-            pending_confidence[:pending_position],
-            zero_changes[:pending_position],
+            pending_off_changes[:pending_position],
+            pending_def_changes[:pending_position],
+            pending_off_confidence[:pending_position],
+            pending_def_confidence[:pending_position],
             pending_days[:pending_position],
             confidence_max_days,
             confidence_days_ago_multiplier,

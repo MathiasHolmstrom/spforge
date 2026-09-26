@@ -132,6 +132,8 @@ class PlayerRatingsResult:
     defense_games_played: float = 0.0
     offense_confidence_sum: float = 0.0
     defense_confidence_sum: float = 0.0
+    offense_last_match_day_number: int | None = None
+    defense_last_match_day_number: int | None = None
     most_recent_team_id: str | None = None
 
 

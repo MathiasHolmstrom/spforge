@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -44,6 +45,7 @@ _FORBIDDEN_OPTIMIZER_KWARGS = (
 
 ObjectiveLevel = Literal["player", "team", "game"]
 GroupWeightStrategy = Literal["sum_target_weight", "equal"]
+PerformanceRatingValidationScorer = Callable[[pl.DataFrame, Any], float]
 
 
 @dataclass
@@ -135,6 +137,8 @@ class PerformanceRatingTuner:
         | dict[str, Any]
         | str
         | None = None,
+        validation_scorer: PerformanceRatingValidationScorer | None = None,
+        validation_scorer_name: str | None = None,
         param_search_space: dict[str, ParamSpec] | None = None,
         param_ranges: dict[str, tuple[float | int, float | int]] | None = None,
         exclude_params: list[str] | None = None,
@@ -152,6 +156,12 @@ class PerformanceRatingTuner:
             raise ValueError("validation_loss must be 'weighted_mse' or 'binomial'")
         if storage is not None and study_name is None:
             raise ValueError("study_name is required when using storage")
+        if (validation_scorer is None) != (validation_scorer_name is None):
+            raise ValueError(
+                "validation_scorer and validation_scorer_name must be configured together"
+            )
+        if validation_scorer_name is not None and not validation_scorer_name.strip():
+            raise ValueError("validation_scorer_name must be non-empty")
 
         opt_kwargs = dict(optimizer_kwargs or {})
         for forbidden in _FORBIDDEN_OPTIMIZER_KWARGS:
@@ -167,6 +177,8 @@ class PerformanceRatingTuner:
         self.validation_objective = PerformanceRatingValidationObjective.from_config(
             validation_objective
         )
+        self.validation_scorer = validation_scorer
+        self.validation_scorer_name = validation_scorer_name
         self.sample_target = str(opt_kwargs.pop("sample_target", "offense"))
         if self.sample_target not in {"offense", "defense", "both"}:
             raise ValueError(
@@ -277,14 +289,14 @@ class PerformanceRatingTuner:
             opt_result = optimizer.optimize(train)
             train_loss = float(opt_result.loss_history[-1]) if opt_result.loss_history else math.inf
 
+            trial.set_user_attr("train_loss", train_loss)
+            trial.set_user_attr("coefficients", dict(opt_result.coefficients))
+            trial.set_user_attr("intercept", float(opt_result.intercept))
+
             validation_loss = self._evaluate_on_prepared_validation(
                 opt_result.rating_generator,
                 validation_data,
             )
-
-            trial.set_user_attr("train_loss", train_loss)
-            trial.set_user_attr("coefficients", dict(opt_result.coefficients))
-            trial.set_user_attr("intercept", float(opt_result.intercept))
 
             if math.isnan(validation_loss) or math.isinf(validation_loss):
                 logger.warning(
@@ -340,6 +352,8 @@ class PerformanceRatingTuner:
             else validation_data.combined
         )
         val_rows = combined_with_predictions.filter(pl.col(_VALIDATION_MARKER))
+        if self.validation_scorer is not None:
+            return float(self.validation_scorer(val_rows, optimized_generator))
         predictions, targets, weights = self._validation_arrays(optimized_generator, val_rows)
         return _validation_loss(self.validation_loss, predictions, targets, weights)
 

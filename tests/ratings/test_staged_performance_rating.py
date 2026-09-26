@@ -597,6 +597,89 @@ def test_linear_team_pair_anchor_rejects_player_rating_terms() -> None:
         generator.fit_transform(frame)
 
 
+def test_linear_offense_defense_pair_anchor_projects_both_goal_expectations() -> None:
+    rows = []
+    for game_id, day in ((1, "2025-01-01"), (2, "2025-01-02")):
+        for team_id, market_rate, player_ids in (
+            ("home", 2.0, ("h1", "h2")),
+            ("away", 0.5, ("a1", "a2")),
+        ):
+            for player_id in player_ids:
+                rows.append(
+                    {
+                        "game_id": game_id,
+                        "date": day,
+                        "team_id": team_id,
+                        "player_id": player_id,
+                        "market_rate": market_rate,
+                        "actual_rate": market_rate,
+                        "projected": 0.5,
+                        "update": 1.0,
+                        "actual_weight": 0.0,
+                    }
+                )
+
+    generator = StagedPlayerPerformanceRatingGenerator(
+        performance_column="actual_rate",
+        defense_performance_column="actual_rate",
+        performance_coefficients={"team_rating": 0.7, "opponent_rating": 0.3},
+        target_model="linear",
+        fit_intercept=False,
+        use_off_def_split=True,
+        scale_participation_weights=False,
+        auto_scale_participation_weights=False,
+        rating_change_multiplier_offense=0.0,
+        rating_change_multiplier_defense=0.0,
+        confidence_weight=0.0,
+        start_harcoded_start_rating=1.0,
+        anchor_performance_column="market_rate",
+        anchor_update_weight_column="update",
+        anchor_tolerance=0.0,
+        anchor_projection="linear_offense_defense_pair",
+        post_match_performance_column="actual_rate",
+        post_match_participation_weight_column="actual_weight",
+        post_match_performance_coefficients={
+            "team_rating": 0.7,
+            "opponent_rating": 0.3,
+        },
+        column_names=ColumnNames(
+            match_id="game_id",
+            team_id="team_id",
+            player_id="player_id",
+            start_date="date",
+            participation_weight="actual_weight",
+            defense_participation_weight="actual_weight",
+            projected_participation_weight="projected",
+        ),
+        output_suffix="market",
+        features_out=[
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingKnownFeatures.PLAYER_DEF_RATING,
+        ],
+        non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+    )
+
+    transformed = generator.fit_transform(pl.DataFrame(rows))
+    second = transformed.filter(pl.col("game_id") == 2)
+    predictions = (
+        second.group_by("team_id")
+        .agg(pl.col("player_predicted_performance_market").mean())
+        .sort("team_id")
+    )
+    ratings = second.group_by("team_id").agg(
+        pl.col("player_off_rating_market").mean().alias("offense"),
+        pl.col("player_def_rating_market").mean().alias("defense"),
+    )
+
+    assert dict(predictions.iter_rows()) == pytest.approx({"away": 0.5, "home": 2.0})
+    home = ratings.filter(pl.col("team_id") == "home").row(0, named=True)
+    away = ratings.filter(pl.col("team_id") == "away").row(0, named=True)
+    assert home["offense"] > 1.0
+    assert home["defense"] < 1.0
+    assert away["offense"] < 1.0
+    assert away["defense"] > 1.0
+
+
 @pytest.mark.parametrize("frame_type", ["pandas", "polars"])
 def test_linear_entity_anchor_projects_each_player_independently(
     frame_type: str,

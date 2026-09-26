@@ -773,6 +773,40 @@ def test_performance_rating_tuner__deep_copies_generator_per_trial(player_perf_g
     assert player_perf_generator._performance_predictor.coefficients == snapshot
 
 
+def test_performance_rating_tuner__uses_registered_frame_scorer(player_perf_generator):
+    train, validation = _split(
+        _build_synthetic_frame().with_columns(pl.lit(2.5).alias("market_total"))
+    )
+    captured: dict[str, object] = {}
+
+    def score_frame(rows: pl.DataFrame, generator: object) -> float:
+        captured["rows"] = rows
+        captured["generator"] = generator
+        return 0.123
+
+    tuner = PerformanceRatingTuner(
+        player_perf_generator,
+        validation_scorer=score_frame,
+        validation_scorer_name="market_close_logloss_v1",
+        n_trials=1,
+        show_progress_bar=False,
+    )
+    validation_data = tuner._prepare_validation_data(train, validation)
+
+    score = tuner._evaluate_on_prepared_validation(
+        player_perf_generator,
+        validation_data,
+    )
+
+    assert score == pytest.approx(0.123)
+    assert captured["generator"] is player_perf_generator
+    scored_rows = captured["rows"]
+    assert isinstance(scored_rows, pl.DataFrame)
+    assert scored_rows.height == validation.height
+    assert "market_total" in scored_rows.columns
+    assert player_perf_generator.PLAYER_PRED_PERF_COL in scored_rows.columns
+
+
 def test_performance_rating_tuner__tunes_nested_mapping_parameter(column_names):
     df = _build_synthetic_frame().with_columns(
         pl.when(pl.col("pid").is_in(["P0", "P2"]))

@@ -12,6 +12,7 @@ from spforge.hyperparameter_tuning._performance_rating_tuner import (
     PerformanceRatingTuner,
     PerformanceRatingTunerResult,
     PerformanceRatingValidationObjective,
+    PerformanceRatingValidationScorer,
 )
 from spforge.hyperparameter_tuning._tuner import (
     BoostingStageConfig,
@@ -26,6 +27,7 @@ __all__ = [
     "PerformanceRatingTuner",
     "PerformanceRatingTunerResult",
     "PerformanceRatingValidationObjective",
+    "PerformanceRatingValidationScorer",
     "EstimatorHyperparameterTuner",
     "BoostingStageConfig",
     "ParamSpec",

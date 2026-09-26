@@ -1179,6 +1179,12 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 defense_games_played=def_state.games_played if def_state else 0.0,
                 offense_confidence_sum=off_state.confidence_sum if off_state else 0.0,
                 defense_confidence_sum=def_state.confidence_sum if def_state else 0.0,
+                offense_last_match_day_number=(
+                    off_state.last_match_day_number if off_state else None
+                ),
+                defense_last_match_day_number=(
+                    def_state.last_match_day_number if def_state else None
+                ),
                 most_recent_team_id=off_state.most_recent_team_id if off_state else None,
             )
 
@@ -3396,7 +3402,10 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         anchor_probability_tolerance: float | None = None,
         anchor_tolerance: float | None = None,
         anchor_projection: Literal[
-            "probability_difference", "linear_team_pair", "linear_entity"
+            "probability_difference",
+            "linear_team_pair",
+            "linear_entity",
+            "linear_offense_defense_pair",
         ] = "probability_difference",
         post_match_performance_column: str,
         post_match_participation_weight_column: str,
@@ -3408,6 +3417,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         post_match_reference_rating: float = 0.5,
         post_match_target_model: str = "linear",
         post_match_sigmoid: bool = False,
+        post_match_share_primary_predictor: bool = False,
         **kwargs: Any,
     ):
         if not anchor_performance_column:
@@ -3446,6 +3456,13 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
                 raise ValueError("Linear anchor tolerance must be non-negative")
             resolved_anchor_tolerance = float(anchor_tolerance)
             anchor_projection_mode = 2
+        elif anchor_projection == "linear_offense_defense_pair":
+            if anchor_tolerance is None:
+                raise ValueError("linear_offense_defense_pair anchors require anchor_tolerance")
+            if anchor_tolerance < 0.0:
+                raise ValueError("anchor_tolerance must be non-negative")
+            resolved_anchor_tolerance = float(anchor_tolerance)
+            anchor_projection_mode = 3
         else:
             raise ValueError(f"Unsupported anchor_projection: {anchor_projection!r}")
         if not post_match_performance_column:
@@ -3462,6 +3479,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         self._anchor_updates_enabled = True
         self.post_match_performance_column = post_match_performance_column
         self.post_match_participation_weight_column = post_match_participation_weight_column
+        self.post_match_share_primary_predictor = bool(post_match_share_primary_predictor)
         self._post_match_performance_predictor = create_performance_predictor(
             post_match_performance_predictor,
             performance_coefficients=post_match_performance_coefficients,
@@ -3519,6 +3537,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         if hasattr(self, "_post_match_performance_predictor") and not getattr(
             self, "_initializing_staged_predictor", False
         ):
+            if self.post_match_share_primary_predictor:
+                self._post_match_performance_predictor = copy.deepcopy(self._performance_predictor)
             self._compiled_post_match_performance_predictor = (
                 CompiledPerformancePredictor.from_predictor(
                     self._post_match_performance_predictor,
@@ -3583,5 +3603,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             post_match_performance_valid=np.isfinite(post_performance),
             post_match_participation_weight=post_weight,
             post_match_rating_change_multiplier=float(self.rating_change_multiplier_offense),
+            post_match_rating_change_multiplier_defense=float(
+                self.rating_change_multiplier_defense
+            ),
             **kwargs,
         )
