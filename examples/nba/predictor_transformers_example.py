@@ -20,7 +20,7 @@ from examples import get_sub_sample_nba_data
 from spforge import AutoPipeline, FeatureGeneratorPipeline
 from spforge.data_structures import ColumnNames
 from spforge.feature_generator import LagTransformer
-from spforge.ratings import PlayerRatingGenerator, RatingKnownFeatures
+from spforge.ratings import PlayerPerformanceRatingGenerator, RatingKnownFeatures
 from spforge.transformers import EstimatorTransformer
 
 # Load sample NBA data
@@ -75,9 +75,11 @@ print()
 # ====================================================================
 
 # Player rating based on historical performance
-player_rating_generator = PlayerRatingGenerator(
+player_rating_generator = PlayerPerformanceRatingGenerator(
     performance_column="points",
-    auto_scale_performance=True,
+    performance_coefficients={"player_rating": 1.0, "opponent_team_rating": 0.0},
+    target_model="log1p",
+    requires_centered_target_mean=False,
     column_names=column_names,
     features_out=[RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED],
 )

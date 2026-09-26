@@ -60,7 +60,7 @@ from sklearn.linear_model import LogisticRegression
 from examples import get_sub_sample_nba_data
 from spforge.autopipeline import AutoPipeline
 from spforge.data_structures import ColumnNames
-from spforge.ratings import PlayerRatingGenerator, RatingKnownFeatures
+from spforge.ratings import PlayerPerformanceRatingGenerator, RatingKnownFeatures
 
 df = get_sub_sample_nba_data(as_pandas=True, as_polars=False)
 
@@ -101,9 +101,12 @@ future_df = df[df[column_names.match_id].isin(most_recent_10_games)].drop(column
 # Step 5: Generate player ratings based on win/loss history
 # Each player gets a rating that updates after each game
 # Unlike traditional team Elo, ratings follow individual players
-rating_generator = PlayerRatingGenerator(
+rating_generator = PlayerPerformanceRatingGenerator(
     performance_column="won",  # Update ratings based on wins/losses
-    rating_change_multiplier=30,  # How quickly ratings adjust (higher = more volatile)
+    performance_coefficients={"player_rating": 1.0, "opponent_team_rating": 0.0},
+    target_model="logistic",
+    rating_change_multiplier_offense=0.05,
+    rating_change_multiplier_defense=0.05,
     column_names=column_names,
     non_predictor_features_out=[RatingKnownFeatures.PLAYER_RATING],
 )
@@ -180,9 +183,7 @@ spforge provides stateful feature generators that create rich features from hist
 
 ### Feature types available
 
-- **Ratings**: Elo-style player/team ratings that evolve based on performance (separate offense/defense ratings)
-  - Can combine multiple stats into a composite performance metric using `performance_weights` (e.g., 60% kills + 40% assists)
-  - Auto-normalizes raw stats to 0-1 range with `auto_scale_performance=True`
+- **Ratings**: Player/team performance ratings with learned expected-performance coefficients and separate offense/defense state
 - **Lags**: Previous match statistics, automatically shifted to prevent leakage
 - **Rolling windows**: Averages/sums over the last N matches
 - **FeatureGeneratorPipeline**: Chain multiple generators together sequentially
@@ -192,27 +193,17 @@ spforge provides stateful feature generators that create rich features from hist
 ```python
 from spforge import FeatureGeneratorPipeline
 from spforge.feature_generator import LagTransformer, RollingWindowTransformer
-from spforge.ratings import PlayerRatingGenerator, RatingKnownFeatures
-from spforge.performance_transformers import ColumnWeight
+from spforge.ratings import PlayerPerformanceRatingGenerator, RatingKnownFeatures
 
 # Create individual feature generators
-player_rating_generator = PlayerRatingGenerator(
+player_rating_generator = PlayerPerformanceRatingGenerator(
     performance_column="points",
-    auto_scale_performance=True,  # Normalizes points to 0-1 range
+    performance_coefficients={"player_rating": 1.0, "opponent_team_rating": 0.0},
+    target_model="log1p",
+    requires_centered_target_mean=False,
     column_names=column_names,
     features_out=[RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED],
 )
-
-# Alternative: Combine multiple stats into a composite performance metric
-# player_rating_generator = PlayerRatingGenerator(
-#     performance_column="weighted_performance",  # Name for the composite metric
-#     performance_weights=[
-#         ColumnWeight(name="kills", weight=0.6),
-#         ColumnWeight(name="assists", weight=0.4),
-#     ],
-#     column_names=column_names,
-#     features_out=[RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED],
-# )
 
 lag_transformer = LagTransformer(
     features=["points"],

@@ -6,7 +6,7 @@ showing how to create rich features from historical sports data while
 maintaining temporal ordering to prevent data leakage.
 
 Key concepts covered:
-- PlayerRatingGenerator: Elo-style player ratings
+- PlayerPerformanceRatingGenerator: Elo-style player ratings
 - LagTransformer: Previous match statistics
 - RollingWindowTransformer: Rolling averages over recent matches
 - FeatureGeneratorPipeline: Chaining feature generators
@@ -19,7 +19,7 @@ from examples import get_sub_sample_nba_data
 from spforge import FeatureGeneratorPipeline
 from spforge.data_structures import ColumnNames
 from spforge.feature_generator import LagTransformer, RollingWindowTransformer
-from spforge.ratings import PlayerRatingGenerator, RatingKnownFeatures
+from spforge.ratings import PlayerPerformanceRatingGenerator, RatingKnownFeatures
 
 # Load sample NBA data
 df = get_sub_sample_nba_data(as_pandas=False, as_polars=True)
@@ -69,11 +69,13 @@ print()
 # - Separate offense and defense ratings
 # - Ratings increase after strong performances, decrease after weak ones
 # - The "rating difference" feature compares a player's rating vs their opponent's
-player_rating_generator = PlayerRatingGenerator(
+player_rating_generator = PlayerPerformanceRatingGenerator(
     performance_column="points",  # Use points scored to update ratings
-    auto_scale_performance=True,  # Normalize points to 0-1 range automatically
-    rating_change_multiplier_offense=50,  # How quickly offense ratings change (higher = more volatile)
-    rating_change_multiplier_defense=50,  # How quickly defense ratings change
+    performance_coefficients={"player_rating": 1.0, "opponent_team_rating": 0.0},
+    target_model="log1p",
+    requires_centered_target_mean=False,
+    rating_change_multiplier_offense=0.05,
+    rating_change_multiplier_defense=0.05,
     column_names=column_names,
     features_out=[
         RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED  # Output pre-match rating difference

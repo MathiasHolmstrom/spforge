@@ -4,7 +4,7 @@ Unit tests for TeamRatingGenerator.
 These tests follow the pattern: "when X is the input then we should expect to see Y because of XXX reasons"
 """
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -12,6 +12,7 @@ import polars as pl
 import pytest
 
 from spforge.data_structures import ColumnNames, GameColumnNames
+from spforge.performance_transformers._performance_manager import ColumnWeight
 from spforge.ratings import PerformancePredictor, TeamRatingGenerator
 from spforge.ratings.enums import RatingKnownFeatures, RatingUnknownFeatures
 
@@ -41,59 +42,6 @@ def basic_rating_generator(column_names):
             RatingKnownFeatures.OPPONENT_DEF_RATING_PROJECTED,
         ],
     )
-
-
-def test_init_when_default_params_are_used_then_generator_initializes_with_expected_values(
-    column_names,
-):
-    """
-    When default parameters are used, then we should expect to see:
-    - start_team_rating = 1000.0 (default)
-    - rating_center = 1000.0 (same as start_team_rating when not specified)
-    - performance_predictor keeps the legacy preset name
-    - rating_change_multiplier_offense = 50 (default)
-    - rating_change_multiplier_defense = 50 (default)
-    because these are the standard defaults for team rating generation.
-    """
-    generator = TeamRatingGenerator(
-        performance_column="won",
-        column_names=column_names,
-    )
-
-    assert generator.start_rating_generator is not None
-    assert generator.performance_predictor == "difference"
-    assert generator.rating_change_multiplier_offense == 50.0
-    assert generator.rating_change_multiplier_defense == 50.0
-
-
-def test_init_when_performance_predictor_is_set_then_it_is_stored_correctly(column_names):
-    generator = TeamRatingGenerator(
-        performance_column="won",
-        column_names=column_names,
-        performance_predictor="mean",
-    )
-
-    assert generator.performance_predictor == "mean"
-
-
-@pytest.mark.parametrize("off_mult,def_mult", [(25.0, 50.0), (50.0, 25.0), (100.0, 100.0)])
-def test_init_when_different_multipliers_are_set_then_they_are_stored_correctly(
-    column_names, off_mult, def_mult
-):
-    """
-    When different offense and defense multipliers are set, then we should expect to see
-    they are stored separately because offense and defense ratings can have different
-    sensitivity to performance changes.
-    """
-    generator = TeamRatingGenerator(
-        performance_column="won",
-        column_names=column_names,
-        rating_change_multiplier_offense=off_mult,
-        rating_change_multiplier_defense=def_mult,
-    )
-
-    assert generator.rating_change_multiplier_offense == off_mult
-    assert generator.rating_change_multiplier_defense == def_mult
 
 
 @pytest.mark.parametrize("suffix", ["", "_custom", "_test"])
@@ -1931,8 +1879,6 @@ def _create_date_column(date_format: str, dates: list) -> pl.Series:
         date_strings = [f"2024-01-{d:02d}T12:00:00" if isinstance(d, int) else d for d in dates]
         return pl.Series("start_date", date_strings)
     elif date_format == "date_type":
-        from datetime import date
-
         date_objs = [date(2024, 1, d) if isinstance(d, int) else d for d in dates]
         return pl.Series("start_date", date_objs, dtype=pl.Date)
     elif date_format == "datetime_type":
@@ -2679,8 +2625,6 @@ def test_TeamRatingGenerator__with_GameColumnNames_multiple_performance_columns(
     are provided, then we should expect the weighted performance to be used for rating
     updates because the PerformanceWeightsManager combines multiple metrics.
     """
-    from spforge.performance_transformers._performance_manager import ColumnWeight
-
     game_df = df_type(
         {
             "match_id": [1, 2, 3],
@@ -2754,8 +2698,6 @@ def test_TeamRatingGenerator__with_GameColumnNames_verifies_weighted_performance
     This test verifies that the weighting is actually being applied by showing that
     changing the weights changes which team ends up with higher rating.
     """
-    from spforge.performance_transformers._performance_manager import ColumnWeight
-
     # Scenario: Team A dominates points, Team B dominates assists
     # Match: Team A (high points, low assists) vs Team B (low points, high assists)
     game_df = df_type(

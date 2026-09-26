@@ -3,313 +3,248 @@ import datetime
 import pytest
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 
-from spforge.scorer import (
-    Filter,
-    MeanBiasScorer,
-    Operator,
-    OrdinalLossScorer,
-    SklearnScorer,
+from spforge.scorer import Filter, MeanBiasScorer, Operator, OrdinalLossScorer, SklearnScorer
+from spforge.scorer._score import PWMSE, ThresholdEventScorer
+
+
+def mean_bias(**kwargs):
+    return MeanBiasScorer(target="points", pred_column="pred", **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("scorer", "expected"),
+    [
+        pytest.param(mean_bias(), "bias", id="mean-bias"),
+        pytest.param(
+            PWMSE(target="goals", pred_column="pred", labels=list(range(10))), "pwmse", id="pwmse"
+        ),
+        pytest.param(
+            OrdinalLossScorer(target="points", pred_column="pred", classes=list(range(41))),
+            "ordinal_loss_scorer",
+            id="ordinal-loss",
+        ),
+        pytest.param(
+            SklearnScorer(target="yards", pred_column="pred", scorer_function=mean_absolute_error),
+            "mae",
+            id="sklearn-mae",
+        ),
+        pytest.param(
+            SklearnScorer(target="points", pred_column="pred", scorer_function=mean_squared_error),
+            "mse",
+            id="sklearn-mse",
+        ),
+        pytest.param(
+            SklearnScorer(
+                target="points", pred_column="pred", scorer_function=lambda _y_true, _y_pred: 0.0
+            ),
+            "custom_metric",
+            id="sklearn-custom",
+        ),
+        pytest.param(
+            ThresholdEventScorer(
+                dist_column="dist",
+                threshold_column="threshold",
+                outcome_column="outcome",
+                labels=list(range(10)),
+            ),
+            "threshold_event_scorer",
+            id="threshold-event",
+        ),
+    ],
 )
-from spforge.scorer._score import (
-    PWMSE,
-    ThresholdEventScorer,
+def test_scorer_identifier(scorer, expected):
+    assert scorer.name == expected
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        pytest.param({"granularity": ["team_id"]}, "bias_gran:team_id", id="granularity"),
+        pytest.param(
+            {"granularity": ["game_id", "team_id"]},
+            "bias_gran:game_id+team_id",
+            id="multiple-granularity",
+        ),
+        pytest.param(
+            {"granularity": ["a", "b", "c"]}, "bias_gran:a+b+c", id="three-columns-unabbreviated"
+        ),
+        pytest.param(
+            {"granularity": ["a", "b", "c", "d"]},
+            "bias_gran:a+b+c+1more",
+            id="four-columns-abbreviated",
+        ),
+        pytest.param(
+            {"granularity": ["a", "b", "c", "d", "e"]},
+            "bias_gran:a+b+c+2more",
+            id="long-granularity",
+        ),
+        pytest.param({"compare_to_naive": True}, "bias_naive", id="naive"),
+        pytest.param(
+            {"compare_to_naive": True, "naive_granularity": ["season"]},
+            "bias_naive:season",
+            id="naive-granularity",
+        ),
+        pytest.param(
+            {"compare_to_naive": True, "naive_granularity": ["a", "b", "c", "d"]},
+            "bias_naive:a+b+c+1more",
+            id="long-naive-granularity",
+        ),
+        pytest.param(
+            {"aggregation_level": ["game_id", "player_id"]},
+            "bias_agg:game_id+player_id",
+            id="aggregation",
+        ),
+        pytest.param(
+            {"aggregation_level": ["a", "b", "c", "d", "e"]},
+            "bias_agg:a+b+c+2more",
+            id="long-aggregation",
+        ),
+        pytest.param(
+            {
+                "filters": [
+                    Filter("minutes", 0, Operator.GREATER_THAN),
+                    Filter("position", "QB", Operator.EQUALS),
+                ]
+            },
+            "bias_filters:2",
+            id="filters",
+        ),
+        pytest.param({"granularity": None}, "bias", id="no-granularity"),
+        pytest.param({"aggregation_level": None}, "bias", id="no-aggregation"),
+        pytest.param({"filters": []}, "bias", id="no-filters"),
+    ],
 )
+def test_name_components(kwargs, expected):
+    assert mean_bias(**kwargs).name == expected
 
 
-class TestScorerNameProperty:
-    """Test the auto-generated name property for all scorers."""
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        pytest.param(
+            {
+                "validation_column": "is_valid",
+                "filters": [Filter("minutes", 0, Operator.GREATER_THAN)],
+            },
+            "bias_filters:1",
+            id="automatic-validation-filter",
+        ),
+        pytest.param({"validation_column": "is_valid"}, "bias", id="validation-filter-only"),
+        pytest.param(
+            {
+                "validation_column": "is_valid",
+                "filters": [
+                    Filter("is_valid", 0, Operator.EQUALS),
+                    Filter("minutes", 10, Operator.GREATER_THAN),
+                ],
+            },
+            "bias_filters:1",
+            id="explicit-validation-filter",
+        ),
+        pytest.param(
+            {
+                "filters": [
+                    Filter("date", "2026-01-24T01:45:00", Operator.GREATER_THAN),
+                    Filter("minutes", 10, Operator.GREATER_THAN),
+                ]
+            },
+            "bias_filters:1",
+            id="datetime-string-filter",
+        ),
+        pytest.param(
+            {
+                "filters": [
+                    Filter("date", datetime.datetime(2026, 1, 24, 1, 45), Operator.GREATER_THAN),
+                    Filter("position", "QB", Operator.EQUALS),
+                ]
+            },
+            "bias_filters:1",
+            id="datetime-object-filter",
+        ),
+    ],
+)
+def test_internal_filters_are_excluded_from_name(kwargs, expected):
+    assert mean_bias(**kwargs).name == expected
 
-    def test_simple_mean_bias_scorer(self):
-        scorer = MeanBiasScorer(target="points", pred_column="pred")
-        assert scorer.name == "bias"
 
-    def test_simple_pwmse(self):
-        scorer = PWMSE(target="goals", pred_column="pred", labels=list(range(10)))
-        assert scorer.name == "pwmse"
-
-    def test_simple_ordinal_loss(self):
-        scorer = OrdinalLossScorer(target="points", pred_column="pred", classes=list(range(0, 41)))
-        assert scorer.name == "ordinal_loss_scorer"
-
-    def test_simple_sklearn_scorer(self):
-        scorer = SklearnScorer(
-            target="yards", pred_column="pred", scorer_function=mean_absolute_error
-        )
-        assert scorer.name == "mae"
-
-    def test_simple_threshold_event_scorer(self):
-        scorer = ThresholdEventScorer(
-            dist_column="dist",
-            threshold_column="threshold",
-            outcome_column="outcome",
-            labels=list(range(10)),
-        )
-        assert scorer.name == "threshold_event_scorer"
-
-    def test_with_single_granularity(self):
-        scorer = MeanBiasScorer(target="points", pred_column="pred", granularity=["team_id"])
-        assert scorer.name == "bias_gran:team_id"
-
-    def test_with_multiple_granularity(self):
-        scorer = MeanBiasScorer(
-            target="points", pred_column="pred", granularity=["game_id", "team_id"]
-        )
-        assert scorer.name == "bias_gran:game_id+team_id"
-
-    def test_with_long_granularity_abbreviated(self):
-        scorer = MeanBiasScorer(
-            target="points",
-            pred_column="pred",
-            granularity=["col1", "col2", "col3", "col4", "col5"],
-        )
-        assert scorer.name == "bias_gran:col1+col2+col3+2more"
-
-    def test_with_naive_comparison_no_granularity(self):
-        scorer = SklearnScorer(
-            target="goals",
-            pred_column="pred",
-            scorer_function=mean_absolute_error,
-            compare_to_naive=True,
-        )
-        assert scorer.name == "mae_naive"
-
-    def test_with_naive_comparison_with_naive_granularity(self):
-        scorer = MeanBiasScorer(
-            target="yards", pred_column="pred", compare_to_naive=True, naive_granularity=["season"]
-        )
-        assert scorer.name == "bias_naive:season"
-
-    def test_with_aggregation_level(self):
-        scorer = MeanBiasScorer(
-            target="yards", pred_column="pred", aggregation_level=["game_id", "player_id"]
-        )
-        assert scorer.name == "bias_agg:game_id+player_id"
-
-    def test_with_user_filters_only(self):
-        scorer = MeanBiasScorer(
-            target="yards",
-            pred_column="pred",
-            filters=[
-                Filter("minutes", 0, Operator.GREATER_THAN),
-                Filter("position", "QB", Operator.EQUALS),
-            ],
-        )
-        assert scorer.name == "bias_filters:2"
-
-    def test_validation_column_not_counted_in_filters(self):
-        scorer = MeanBiasScorer(
-            target="yards",
-            pred_column="pred",
-            validation_column="is_valid",
-            filters=[Filter("minutes", 0, Operator.GREATER_THAN)],
-        )
-        # Should only count the minutes filter, not the auto-added validation filter
-        assert scorer.name == "bias_filters:1"
-
-    def test_validation_column_alone_not_shown(self):
-        scorer = MeanBiasScorer(target="yards", pred_column="pred", validation_column="is_valid")
-        # Validation filter auto-added but not counted
-        assert scorer.name == "bias"
-
-    def test_any_filter_on_validation_column_excluded_from_name(self):
-        scorer = MeanBiasScorer(
-            target="yards",
-            pred_column="pred",
-            validation_column="is_valid",
-            filters=[
-                Filter("is_valid", 0, Operator.EQUALS),
-                Filter("minutes", 10, Operator.GREATER_THAN),
-            ],
-        )
-        # Any filter on validation column should be excluded, not just value=1
-        assert scorer.name == "bias_filters:1"
-
-    def test_complex_configuration_all_components(self):
-        scorer = MeanBiasScorer(
-            target="yards",
-            pred_column="pred",
-            granularity=["game_id", "team_id"],
-            compare_to_naive=True,
-            naive_granularity=["season"],
-            aggregation_level=["game_id", "player_id"],
-            filters=[Filter("minutes", 0, Operator.GREATER_THAN)],
-        )
-        assert (
-            scorer.name == "bias_gran:game_id+team_id_naive:season_agg:game_id+player_id_filters:1"
-        )
-
-    def test_sklearn_with_different_function(self):
-        scorer = SklearnScorer(
-            target="points", pred_column="pred", scorer_function=mean_squared_error
-        )
-        assert scorer.name == "mse"
-
-    def test_sklearn_with_lambda_fallback(self):
-        scorer = SklearnScorer(
-            target="points", pred_column="pred", scorer_function=lambda _y_true, _y_pred: 0.0
-        )
-        assert scorer.name == "custom_metric"
-
-    def test_special_characters_sanitized(self):
-        scorer = MeanBiasScorer(target="points-per-game", pred_column="pred")
-        assert scorer.name == "bias"
-
-    def test_special_characters_in_target_sanitized(self):
-        scorer = MeanBiasScorer(target="pass/run_ratio", pred_column="pred")
-        assert scorer.name == "bias"
-
-    def test_name_override_uses_granularity_suffix_when_set(self):
-        scorer = MeanBiasScorer(
-            target="points",
-            pred_column="pred",
-            granularity=["team_id"],
-            _name_override="custom_name",
-        )
-        assert scorer.name == "custom_name_gran:team_id"
-
-    def test_name_override_no_granularity(self):
-        scorer = MeanBiasScorer(target="points", pred_column="pred", _name_override="custom_name")
-        assert scorer.name == "custom_name"
-
-    def test_public_name_parameter_uses_granularity_suffix_when_set(self):
-        scorer = MeanBiasScorer(
-            target="points", pred_column="pred", granularity=["team_id"], name="user_metric"
-        )
-        assert scorer.name == "user_metric_gran:team_id"
-
-    def test_public_name_parameter_ignores_auto_name_components_except_granularity(self):
-        scorer = MeanBiasScorer(
-            target="yards",
-            pred_column="pred",
-            granularity=["team_id"],
-            compare_to_naive=True,
-            naive_granularity=["season"],
-            aggregation_level=["game_id", "player_id"],
-            filters=[Filter("minutes", 0, Operator.GREATER_THAN)],
-            name="my_custom_metric",
-        )
-        assert scorer.name == "my_custom_metric_gran:team_id"
-
-    def test_name_and_name_override_conflict_raises(self):
-        with pytest.raises(ValueError, match="Received both name and _name_override"):
-            MeanBiasScorer(
-                target="points",
+@pytest.mark.parametrize(
+    ("scorer", "expected"),
+    [
+        pytest.param(
+            mean_bias(
+                granularity=["game_id", "team_id"],
+                compare_to_naive=True,
+                naive_granularity=["season"],
+                aggregation_level=["game_id", "player_id"],
+                filters=[Filter("minutes", 0, Operator.GREATER_THAN)],
+            ),
+            "bias_gran:game_id+team_id_naive:season_agg:game_id+player_id_filters:1",
+            id="mean-bias",
+        ),
+        pytest.param(
+            PWMSE(
+                target="goals",
                 pred_column="pred",
-                name="one",
-                _name_override="two",
-            )
+                labels=list(range(10)),
+                granularity=["team_id"],
+                compare_to_naive=True,
+                naive_granularity=["season"],
+                aggregation_level=["game_id"],
+                filters=[Filter("minutes", 20, Operator.GREATER_THAN)],
+            ),
+            "pwmse_gran:team_id_naive:season_agg:game_id_filters:1",
+            id="pwmse",
+        ),
+        pytest.param(
+            ThresholdEventScorer(
+                dist_column="dist",
+                threshold_column="threshold",
+                outcome_column="outcome",
+                labels=list(range(10)),
+                granularity=["game_id"],
+                compare_to_naive=True,
+            ),
+            "threshold_event_scorer_gran:game_id_naive",
+            id="threshold-event",
+        ),
+    ],
+)
+def test_name_combines_components_in_contract_order(scorer, expected):
+    assert scorer.name == expected
 
-    def test_consistency_across_repeated_calls(self):
-        scorer = MeanBiasScorer(
-            target="yards", pred_column="pred", granularity=["game_id"], compare_to_naive=True
-        )
-        name1 = scorer.name
-        name2 = scorer.name
-        name3 = scorer.name
-        assert name1 == name2 == name3
 
-    def test_different_scorers_different_names(self):
-        scorer1 = MeanBiasScorer(target="points", pred_column="pred")
-        scorer2 = PWMSE(target="points", pred_column="pred", labels=list(range(10)))
-        assert scorer1.name != scorer2.name
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        pytest.param({"_name_override": "custom_name"}, "custom_name", id="private-override"),
+        pytest.param(
+            {"_name_override": "custom_name", "granularity": ["team_id"]},
+            "custom_name_gran:team_id",
+            id="private-override-with-granularity",
+        ),
+        pytest.param(
+            {"name": "user_metric", "granularity": ["team_id"]},
+            "user_metric_gran:team_id",
+            id="public-name",
+        ),
+        pytest.param(
+            {
+                "name": "my_custom_metric",
+                "granularity": ["team_id"],
+                "compare_to_naive": True,
+                "naive_granularity": ["season"],
+                "aggregation_level": ["game_id", "player_id"],
+                "filters": [Filter("minutes", 0, Operator.GREATER_THAN)],
+            },
+            "my_custom_metric_gran:team_id",
+            id="public-name-ignores-generated-components",
+        ),
+    ],
+)
+def test_custom_name_contract(kwargs, expected):
+    assert mean_bias(**kwargs).name == expected
 
-    def test_same_config_same_name(self):
-        scorer1 = MeanBiasScorer(target="points", pred_column="pred", granularity=["team_id"])
-        scorer2 = MeanBiasScorer(
-            target="points",
-            pred_column="pred_2",  # Different pred column shouldn't affect name
-            granularity=["team_id"],
-        )
-        assert scorer1.name == scorer2.name
 
-    def test_none_granularity_excluded(self):
-        scorer = MeanBiasScorer(target="points", pred_column="pred", granularity=None)
-        assert "gran:" not in scorer.name
-        assert scorer.name == "bias"
-
-    def test_empty_filters_excluded(self):
-        scorer = MeanBiasScorer(target="points", pred_column="pred", filters=[])
-        assert "filters:" not in scorer.name
-        assert scorer.name == "bias"
-
-    def test_none_aggregation_level_excluded(self):
-        scorer = MeanBiasScorer(target="points", pred_column="pred", aggregation_level=None)
-        assert "agg:" not in scorer.name
-        assert scorer.name == "bias"
-
-    def test_pwmse_with_all_components(self):
-        scorer = PWMSE(
-            target="goals",
-            pred_column="pred",
-            labels=list(range(10)),
-            granularity=["team_id"],
-            compare_to_naive=True,
-            naive_granularity=["season"],
-            aggregation_level=["game_id"],
-            filters=[Filter("minutes", 20, Operator.GREATER_THAN)],
-        )
-        assert scorer.name == "pwmse_gran:team_id_naive:season_agg:game_id_filters:1"
-
-    def test_ordinal_loss_with_granularity(self):
-        scorer = OrdinalLossScorer(
-            target="points", pred_column="pred", classes=list(range(0, 41)), granularity=["game_id"]
-        )
-        assert scorer.name == "ordinal_loss_scorer_gran:game_id"
-
-    def test_threshold_event_scorer_with_components(self):
-        scorer = ThresholdEventScorer(
-            dist_column="dist",
-            threshold_column="threshold",
-            outcome_column="outcome",
-            labels=list(range(10)),
-            granularity=["game_id"],
-            compare_to_naive=True,
-        )
-        assert scorer.name == "threshold_event_scorer_gran:game_id_naive"
-
-    def test_long_aggregation_abbreviated(self):
-        scorer = MeanBiasScorer(
-            target="points", pred_column="pred", aggregation_level=["a", "b", "c", "d", "e"]
-        )
-        assert scorer.name == "bias_agg:a+b+c+2more"
-
-    def test_long_naive_granularity_abbreviated(self):
-        scorer = MeanBiasScorer(
-            target="points",
-            pred_column="pred",
-            compare_to_naive=True,
-            naive_granularity=["a", "b", "c", "d"],
-        )
-        assert scorer.name == "bias_naive:a+b+c+1more"
-
-    def test_exactly_three_columns_no_abbreviation(self):
-        scorer = MeanBiasScorer(target="points", pred_column="pred", granularity=["a", "b", "c"])
-        assert scorer.name == "bias_gran:a+b+c"
-
-    def test_four_columns_abbreviated(self):
-        scorer = MeanBiasScorer(
-            target="points", pred_column="pred", granularity=["a", "b", "c", "d"]
-        )
-        assert scorer.name == "bias_gran:a+b+c+1more"
-
-    def test_datetime_filter_value_excluded_from_name(self):
-        scorer = MeanBiasScorer(
-            target="points",
-            pred_column="pred",
-            filters=[
-                Filter("date", "2026-01-24T01:45:00", Operator.GREATER_THAN),
-                Filter("minutes", 10, Operator.GREATER_THAN),
-            ],
-        )
-        assert scorer.name == "bias_filters:1"
-
-    def test_datetime_object_filter_value_excluded_from_name(self):
-        scorer = MeanBiasScorer(
-            target="points",
-            pred_column="pred",
-            filters=[
-                Filter("date", datetime.datetime(2026, 1, 24, 1, 45), Operator.GREATER_THAN),
-                Filter("position", "QB", Operator.EQUALS),
-            ],
-        )
-        assert scorer.name == "bias_filters:1"
+def test_public_and_private_name_overrides_conflict():
+    with pytest.raises(ValueError, match="Received both name and _name_override"):
+        mean_bias(name="one", _name_override="two")

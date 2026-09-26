@@ -1,6 +1,7 @@
 import copy
 
 import numpy as np
+import optuna
 import pandas as pd
 import polars as pl
 import pytest
@@ -9,16 +10,17 @@ from sklearn.dummy import DummyClassifier
 from spforge import (
     AutoPipeline,
     ColumnNames,
+    GameColumnNames,
     ParamSpec,
     RatingHyperparameterTuner,
 )
 from spforge.cross_validator import MatchKFoldCrossValidator
+from spforge.hyperparameter_tuning._default_search_spaces import get_default_search_space
 from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
-    PlayerRatingGenerator,
     TeamRatingGenerator,
 )
-from spforge.scorer import OrdinalLossScorer
+from spforge.scorer import MeanBiasScorer, OrdinalLossScorer
 
 
 @pytest.fixture
@@ -66,10 +68,9 @@ def sample_player_df_pl(sample_player_df_pd):
 
 @pytest.fixture
 def player_rating_generator(player_column_names):
-    return PlayerRatingGenerator(
+    return PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=player_column_names,
-        auto_scale_performance=True,
     )
 
 
@@ -199,8 +200,6 @@ def test_direction_maximize__returns_higher_score(
     player_rating_generator, cross_validator, sample_player_df_pd
 ):
     """Test that maximize direction attempts to find higher scores."""
-    from spforge.scorer import MeanBiasScorer
-
     scorer_max = MeanBiasScorer(
         pred_column="perf_pred",
         target="perf",
@@ -243,8 +242,6 @@ def test_deep_copy_isolation__trials_independent(
 
 def test_param_spec__suggests_float_correctly():
     """Test that ParamSpec suggests float parameters correctly."""
-    import optuna
-
     spec = ParamSpec(param_type="float", low=1.0, high=10.0, log=False)
 
     study = optuna.create_study()
@@ -257,8 +254,6 @@ def test_param_spec__suggests_float_correctly():
 
 def test_param_spec__suggests_int_correctly():
     """Test that ParamSpec suggests int parameters correctly."""
-    import optuna
-
     spec = ParamSpec(param_type="int", low=1, high=10, step=2)
 
     study = optuna.create_study()
@@ -271,8 +266,6 @@ def test_param_spec__suggests_int_correctly():
 
 def test_param_spec__suggests_categorical_correctly():
     """Test that ParamSpec suggests categorical parameters correctly."""
-    import optuna
-
     choices = ["option_a", "option_b", "option_c"]
     spec = ParamSpec(param_type="categorical", choices=choices)
 
@@ -285,8 +278,6 @@ def test_param_spec__suggests_categorical_correctly():
 
 def test_param_spec__suggests_bool_correctly():
     """Test that ParamSpec suggests bool parameters correctly."""
-    import optuna
-
     spec = ParamSpec(param_type="bool")
 
     study = optuna.create_study()
@@ -298,8 +289,6 @@ def test_param_spec__suggests_bool_correctly():
 
 def test_scorer_dict__aggregates_to_mean(player_rating_generator, sample_player_df_pd):
     """Test that dict scores from granular scorers are aggregated to mean."""
-    from spforge.scorer import OrdinalLossScorer
-
     scorer_granular = OrdinalLossScorer(
         pred_column="perf_pred",
         target="perf",
@@ -365,8 +354,6 @@ def test_storage_without_study_name__raises_error(player_rating_generator, cross
 
 def test_team_rating_generator__works_correctly():
     """Test that TeamRatingGenerator works with tuner."""
-    from spforge import GameColumnNames
-
     dates = pd.date_range("2024-01-01", periods=8, freq="D")
     rows = []
     for i, date in enumerate(dates):
@@ -435,8 +422,6 @@ def test_team_rating_generator__works_correctly():
 
 def test_param_spec__float_requires_bounds():
     """Test that float ParamSpec requires low and high bounds."""
-    import optuna
-
     spec = ParamSpec(param_type="float", low=None, high=None)
 
     study = optuna.create_study()
@@ -448,8 +433,6 @@ def test_param_spec__float_requires_bounds():
 
 def test_param_spec__categorical_requires_choices():
     """Test that categorical ParamSpec requires choices."""
-    import optuna
-
     spec = ParamSpec(param_type="categorical", choices=None)
 
     study = optuna.create_study()
@@ -588,10 +571,6 @@ def test_default_search_space__excludes_performance_predictor_and_team_start(
     player_rating_generator,
 ):
     """Test that performance_predictor and team start params are not in default search space."""
-    from spforge.hyperparameter_tuning._default_search_spaces import (
-        get_default_search_space,
-    )
-
     defaults = get_default_search_space(player_rating_generator)
 
     assert "performance_predictor" not in defaults
@@ -601,10 +580,6 @@ def test_default_search_space__excludes_performance_predictor_and_team_start(
 
 
 def test_default_search_space__uses_performance_scale_ranges(player_column_names):
-    from spforge.hyperparameter_tuning._default_search_spaces import (
-        get_default_search_space,
-    )
-
     generator = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=player_column_names,
@@ -620,56 +595,3 @@ def test_default_search_space__uses_performance_scale_ranges(player_column_names
     assert defaults["confidence_weight"].high == pytest.approx(0.3)
     assert "start_league_quantile" not in defaults
     assert "start_min_count_for_percentiles" not in defaults
-
-
-def test_full_player_rating_search_space__includes_all_params():
-    """Test that full search space includes performance coefficients and team start params."""
-    from spforge.hyperparameter_tuning._default_search_spaces import (
-        get_full_player_rating_search_space,
-    )
-
-    full = get_full_player_rating_search_space()
-
-    assert "performance_predictor" not in full
-    assert "rating_diff_coef" in full
-    assert "rating_diff_team_from_entity_coef" in full
-    assert "team_rating_diff_coef" in full
-    assert "start_team_rating_subtract" in full
-    assert "start_team_weight" in full
-    assert "start_min_match_count_team_rating" in full
-    assert "rating_change_multiplier_offense" in full
-    assert "confidence_weight" in full
-
-
-def test_rating_tuner__filters_difference_coefficients_for_mean_predictor(
-    player_column_names,
-    cross_validator,
-    scorer,
-):
-    from spforge.hyperparameter_tuning._default_search_spaces import (
-        get_full_player_rating_search_space,
-    )
-
-    generator = PlayerRatingGenerator(
-        performance_column="perf",
-        column_names=player_column_names,
-        performance_predictor="mean",
-        auto_scale_performance=True,
-    )
-    tuner = RatingHyperparameterTuner(
-        rating_generator=generator,
-        cross_validator=cross_validator,
-        scorer=scorer,
-        direction="minimize",
-        n_trials=1,
-        show_progress_bar=False,
-    )
-
-    filtered = tuner._filter_performance_coefficient_search_space(
-        get_full_player_rating_search_space()
-    )
-
-    assert "rating_diff_coef" not in filtered
-    assert "rating_diff_team_from_entity_coef" not in filtered
-    assert "team_rating_diff_coef" not in filtered
-    assert "coef" in filtered

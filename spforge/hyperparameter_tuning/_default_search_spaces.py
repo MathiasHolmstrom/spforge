@@ -6,7 +6,6 @@ from spforge.distributions import (
 from spforge.hyperparameter_tuning._param_spec import ParamSpec
 from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
-    PlayerRatingGenerator,
     StagedPlayerPerformanceRatingGenerator,
     TeamRatingGenerator,
 )
@@ -128,57 +127,6 @@ def get_default_student_t_search_space() -> dict[str, ParamSpec]:
     }
 
 
-def get_default_player_rating_search_space() -> dict[str, ParamSpec]:
-    """
-    Default search space for PlayerRatingGenerator.
-
-    Focuses on core parameters that have the most impact on performance.
-    Excludes performance_predictor and team-based start rating params.
-
-    Returns:
-        Dictionary mapping parameter names to ParamSpec objects
-    """
-    return {
-        "rating_change_multiplier_offense": ParamSpec(
-            param_type="float",
-            low=20.0,
-            high=100.0,
-            log=True,
-        ),
-        "rating_change_multiplier_defense": ParamSpec(
-            param_type="float",
-            low=20.0,
-            high=100.0,
-            log=True,
-        ),
-        "confidence_weight": ParamSpec(
-            param_type="float",
-            low=0.5,
-            high=1.0,
-        ),
-        "confidence_value_denom": ParamSpec(
-            param_type="float",
-            low=50.0,
-            high=300.0,
-        ),
-        "confidence_max_sum": ParamSpec(
-            param_type="float",
-            low=50.0,
-            high=300.0,
-        ),
-        "start_league_quantile": ParamSpec(
-            param_type="float",
-            low=0.05,
-            high=0.5,
-        ),
-        "start_min_count_for_percentiles": ParamSpec(
-            param_type="int",
-            low=40,
-            high=500,
-        ),
-    }
-
-
 def get_default_player_performance_rating_search_space() -> dict[str, ParamSpec]:
     return {
         "rating_change_multiplier_offense": ParamSpec(
@@ -209,55 +157,6 @@ def get_default_player_performance_rating_search_space() -> dict[str, ParamSpec]
             high=150.0,
         ),
     }
-
-
-def get_full_player_rating_search_space() -> dict[str, ParamSpec]:
-    """
-    Full search space for PlayerRatingGenerator including all tunable parameters.
-
-    Includes performance predictor coefficients and team-based start rating parameters.
-    Use this when you want to tune all parameters.
-
-    Returns:
-        Dictionary mapping parameter names to ParamSpec objects
-    """
-    base = get_default_player_rating_search_space()
-    base.update(
-        {
-            "rating_diff_coef": ParamSpec(
-                param_type="float",
-                low=0.0005,
-                high=0.02,
-                log=True,
-            ),
-            "rating_diff_team_from_entity_coef": ParamSpec(
-                param_type="float",
-                low=-0.01,
-                high=0.01,
-            ),
-            "team_rating_diff_coef": ParamSpec(
-                param_type="float",
-                low=-0.01,
-                high=0.01,
-            ),
-            "start_team_rating_subtract": ParamSpec(
-                param_type="float",
-                low=0.0,
-                high=200.0,
-            ),
-            "start_team_weight": ParamSpec(
-                param_type="float",
-                low=0.0,
-                high=1.0,
-            ),
-            "start_min_match_count_team_rating": ParamSpec(
-                param_type="int",
-                low=1,
-                high=10,
-            ),
-        }
-    )
-    return base
 
 
 def get_default_team_rating_search_space() -> dict[str, ParamSpec]:
@@ -301,7 +200,7 @@ def get_default_team_rating_search_space() -> dict[str, ParamSpec]:
 
 
 def get_default_search_space(
-    rating_generator: PlayerRatingGenerator | TeamRatingGenerator,
+    rating_generator: PlayerPerformanceRatingGenerator | TeamRatingGenerator,
 ) -> dict[str, ParamSpec]:
     """
     Auto-detect rating generator type and return appropriate defaults.
@@ -324,14 +223,12 @@ def get_default_search_space(
                 high=1.0,
             )
         return result
-    elif isinstance(rating_generator, PlayerRatingGenerator):
-        return get_default_player_rating_search_space()
-    elif isinstance(rating_generator, TeamRatingGenerator):
+    if isinstance(rating_generator, TeamRatingGenerator):
         return get_default_team_rating_search_space()
     else:
         raise TypeError(
             f"Unsupported rating generator type: {type(rating_generator)}. "
-            "Expected PlayerRatingGenerator or TeamRatingGenerator."
+            "Expected PlayerPerformanceRatingGenerator or TeamRatingGenerator."
         )
 
 

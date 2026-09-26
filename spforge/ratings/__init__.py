@@ -1,6 +1,5 @@
 from ._player_rating import (
     PlayerPerformanceRatingGenerator as PlayerPerformanceRatingGenerator,
-    PlayerRatingGenerator as PlayerRatingGenerator,
     StagedPlayerPerformanceRatingGenerator as StagedPlayerPerformanceRatingGenerator,
 )
 from ._team_rating import (

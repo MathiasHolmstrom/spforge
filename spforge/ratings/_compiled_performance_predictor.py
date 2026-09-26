@@ -383,7 +383,10 @@ def build_match_side_spans(
     match_codes: np.ndarray,
     team_codes: np.ndarray,
     day_numbers: np.ndarray,
+    update_codes: np.ndarray | None = None,
 ) -> MatchSideSpans:
+    if update_codes is None:
+        update_codes = match_codes
     (
         side_starts,
         side_lengths,
@@ -392,7 +395,7 @@ def build_match_side_spans(
         match_day_numbers,
         match_update_indices,
         invalid_match_index,
-    ) = _build_match_side_spans(match_codes, team_codes, day_numbers)
+    ) = _build_match_side_spans(match_codes, team_codes, day_numbers, update_codes)
     if invalid_match_index >= 0:
         raise ValueError("df needs exactly two different team ids per match")
     return MatchSideSpans(
@@ -2145,6 +2148,7 @@ def _build_match_side_spans(
     match_codes: np.ndarray,
     team_codes: np.ndarray,
     day_numbers: np.ndarray,
+    update_codes: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
     n_rows = match_codes.shape[0]
     side_starts = np.empty(n_rows, dtype=np.int64)
@@ -2167,7 +2171,7 @@ def _build_match_side_spans(
         match_end = row_pos
 
         match_day_numbers[match_index] = day_numbers[match_start]
-        match_update_indices[match_index] = match_index
+        match_update_indices[match_index] = update_codes[match_start]
 
         team_start = match_start
         side_count = 0

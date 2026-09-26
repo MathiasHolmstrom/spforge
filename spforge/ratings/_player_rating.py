@@ -17,10 +17,8 @@ from narwhals.stable.v2.typing import IntoFrameT
 
 from spforge.data_structures import (
     ColumnNames,
-    MatchPlayer,
     PlayerRating,
     PlayerRatingsResult,
-    PreMatchPlayersCollection,
 )
 from spforge.feature_generator._utils import to_polars
 from spforge.performance_transformers._performance_manager import (
@@ -32,15 +30,11 @@ from spforge.ratings._base import RatingGenerator, RatingKnownFeatures, RatingUn
 from spforge.ratings._compiled_performance_predictor import (
     CompiledPerformancePredictor,
     HistoricalRatingKernelResult,
-    MatchPredictionResult,
     MatchSideSpans,
-    apply_player_rating_updates,
     build_match_side_spans,
     build_prediction_sample_arrays,
     compiled_predictor_signature,
     densify_nonnegative_indices,
-    is_sorted_by_day_match_team,
-    predict_match_player_changes,
     run_historical_rating_kernel,
     run_staged_historical_rating_kernel,
     run_weighted_mse_gradient_kernel,
@@ -48,7 +42,6 @@ from spforge.ratings._compiled_performance_predictor import (
     scatter_historical_outputs,
 )
 from spforge.ratings._player_rating_state import ArrayPlayerRatingState, ArrayRatingMapping
-from spforge.ratings.calibration import calibrate_reference_rating
 from spforge.ratings.league_identifier import LeagueIdentifer2
 from spforge.ratings.player_performance_predictor import (
     PerformancePredictor,
@@ -92,9 +85,6 @@ _BUILT_IN_PERFORMANCE_FEATURES = {
     "rating_over_reference",
     "rating_mean_over_reference",
 }
-_HistoricalTransformMode = Literal["sample_collection", "direct_encoded", "match_df"]
-_RatingCalculationMode = Literal["sample_collection", "encoded_kernel", "array_fallback"]
-
 _RATING_UPDATE_RELATION_MODE_IDS = {
     "provenance": 0,
     "schedule_overlap": 1,
@@ -188,7 +178,7 @@ class _PreMatchTeamView:
     rating_value: float
 
 
-class PlayerRatingGenerator(RatingGenerator):
+class _PlayerPerformanceRatingCore(RatingGenerator):
     """
     Offense/Defense version:
 
@@ -554,43 +544,6 @@ class PlayerRatingGenerator(RatingGenerator):
 
         return None
 
-    @to_polars
-    @nw.narwhalify
-    def fit_transform(
-        self,
-        df: IntoFrameT,
-        column_names: ColumnNames | None = None,
-    ) -> DataFrame | IntoFrameT:
-        pl_df, was_lazy = self._to_polars_eager(df)
-        df = nw.from_native(pl_df)
-
-        self.column_names = column_names if column_names else self.column_names
-        self._maybe_enable_participation_weight_scaling(df)
-        self._set_participation_weight_max(df)
-
-        if self._defense_performance_manager:
-            df = nw.from_native(self._defense_performance_manager.fit_transform(df))
-            if self.defense_lower_is_better:
-                df = df.with_columns(
-                    (1.0 - nw.col(self.defense_performance_column)).alias(
-                        self.defense_performance_column
-                    )
-                )
-
-        # Calibration pass for ignore_opponent predictor
-        if self.performance_predictor == "ignore_opponent":
-            self._calibrate_reference_rating(df)
-
-        # super().fit_transform already handles was_lazy via _to_polars_eager,
-        # but df is guaranteed eager here so it won't double-collect
-        result = super().fit_transform(df, column_names)
-        native_result = (
-            result if isinstance(result, (pl.DataFrame, pl.LazyFrame)) else nw.to_native(result)
-        )
-        if was_lazy and isinstance(native_result, pl.DataFrame):
-            return native_result.lazy()
-        return result
-
     def _reset_rating_state(self) -> None:
         """Clear all accumulated rating state for re-processing."""
         self._player_off_ratings = {}
@@ -598,81 +551,6 @@ class PlayerRatingGenerator(RatingGenerator):
         self._matches_since_last_adjustment_check = 0
         self.start_rating_generator.reset()
         self._performance_predictor.reset()
-
-    def _apply_rating_mean_adjustment(self, current_day_number: int) -> None:
-        """Adjust active player ratings to maintain target mean."""
-        if not self._rating_mean_adjustment_enabled:
-            return
-
-        active_ids: list[str] = []
-        total_rating = 0.0
-
-        for player_id, off_state in self._player_off_ratings.items():
-            if off_state.last_match_day_number is None:
-                continue
-            days_since = current_day_number - off_state.last_match_day_number
-            if days_since <= self._rating_mean_adjustment_active_days:
-                active_ids.append(player_id)
-                def_state = self._player_def_ratings[player_id]
-                total_rating += (off_state.rating_value + def_state.rating_value) / 2
-
-        if not active_ids:
-            return
-
-        current_mean = total_rating / len(active_ids)
-        adjustment = self._rating_mean_adjustment_target - current_mean
-
-        for player_id in active_ids:
-            self._player_off_ratings[player_id].rating_value += adjustment
-            self._player_def_ratings[player_id].rating_value += adjustment
-
-    def _run_ratings_pass(self, df: pl.DataFrame) -> None:
-        """Run rating computation pass without assembling output DataFrame.
-
-        After this method completes, self._player_off_ratings and
-        self._player_def_ratings contain the final computed ratings.
-        """
-        self._validate_playing_time_columns(df)
-        scaled_df = self._scale_participation_weight_columns(df)
-        match_df = self._create_match_df(scaled_df)
-        self._calculate_ratings(match_df)  # Side effect: populates rating dicts
-
-    def _calibrate_reference_rating(self, df: DataFrame) -> None:
-        """Run calibration pass and set reference rating for ignore_opponent predictor."""
-        # Convert to polars for internal processing
-        pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
-
-        # First pass: compute ratings
-        self._run_ratings_pass(pl_df)
-
-        # Extract ratings for calibration
-        ratings = [r.rating_value for r in self._player_off_ratings.values()]
-
-        # Skip calibration on small datasets
-        if len(ratings) < _MIN_CALIBRATION_SAMPLES:
-            self._reset_rating_state()
-            return
-
-        coef = self._performance_predictor.coef
-
-        # Compute bounds from actual rating distribution
-        min_r, max_r = min(ratings), max(ratings)
-        margin = (max_r - min_r) * 0.5 or 200.0
-
-        try:
-            anchor = calibrate_reference_rating(
-                ratings=ratings,
-                coef=coef,
-                target_mean=0.5,
-                lo=min_r - margin,
-                hi=max_r + margin,
-            )
-            self._performance_predictor._reference_rating = anchor
-        except ValueError:
-            pass  # Keep existing reference if calibration fails
-
-        # Reset state for second pass
-        self._reset_rating_state()
 
     def _maybe_enable_participation_weight_scaling(self, df: DataFrame) -> None:
         if self.scale_participation_weights or not self.auto_scale_participation_weights:
@@ -705,32 +583,6 @@ class PlayerRatingGenerator(RatingGenerator):
                 "Auto-scaling participation weights because values exceed [0, 1]. "
                 "Set scale_participation_weights=True explicitly to silence this warning."
             )
-
-    def _ensure_player_off(self, player_id: str) -> PlayerRating:
-        if player_id not in self._player_off_ratings:
-            # create with start generator later; initialize to 0 now; overwritten when needed
-            self._player_off_ratings[player_id] = PlayerRating(id=player_id, rating_value=0.0)
-        return self._player_off_ratings[player_id]
-
-    def _ensure_player_def(self, player_id: str) -> PlayerRating:
-        if player_id not in self._player_def_ratings:
-            self._player_def_ratings[player_id] = PlayerRating(id=player_id, rating_value=0.0)
-        return self._player_def_ratings[player_id]
-
-    def _applied_multiplier_off(self, state: PlayerRating) -> float:
-        return self._applied_multiplier(state, self.rating_change_multiplier_offense)
-
-    def _applied_multiplier_def(self, state: PlayerRating) -> float:
-        return self._applied_multiplier(state, self.rating_change_multiplier_defense)
-
-    def _calculate_post_match_confidence_sum(
-        self, entity_rating: PlayerRating, day_number: int, particpation_weight: float
-    ) -> float:
-        return self._post_match_confidence_sum(
-            state=entity_rating,
-            day_number=day_number,
-            participation_weight=particpation_weight,
-        )
 
     def _set_participation_weight_max(self, df: DataFrame) -> None:
         if not self.scale_participation_weights:
@@ -913,20 +765,6 @@ class PlayerRatingGenerator(RatingGenerator):
             * float(self.defense_event_credit_multiplier)
         )
 
-    def _get_participation_weight_col(self) -> str:
-        """Get the column name to use for participation weight (scaled if available)."""
-        cn = self.column_names
-        if self.scale_participation_weights and cn and cn.participation_weight:
-            return _SCALED_PW
-        return cn.participation_weight if cn else ""
-
-    def _get_projected_participation_weight_col(self) -> str:
-        """Get the column name to use for projected participation weight (scaled if available)."""
-        cn = self.column_names
-        if self.scale_participation_weights and cn and cn.projected_participation_weight:
-            return _SCALED_PPW
-        return cn.projected_participation_weight if cn else ""
-
     def _remove_internal_scaled_columns(self, df: pl.DataFrame) -> pl.DataFrame:
         """Remove internal scaled columns before returning."""
         cols_to_drop = [
@@ -935,54 +773,6 @@ class PlayerRatingGenerator(RatingGenerator):
         if cols_to_drop:
             df = df.drop(cols_to_drop)
         return df
-
-    def _validate_playing_time_columns(self, df: pl.DataFrame) -> None:
-        cn = self.column_names
-        if cn.team_players_playing_time and cn.team_players_playing_time not in df.columns:
-            raise ValueError(
-                f"team_players_playing_time column '{cn.team_players_playing_time}' "
-                f"not found in DataFrame. Available columns: {list(df.columns)}"
-            )
-        if cn.opponent_players_playing_time and cn.opponent_players_playing_time not in df.columns:
-            raise ValueError(
-                f"opponent_players_playing_time column '{cn.opponent_players_playing_time}' "
-                f"not found in DataFrame. Available columns: {list(df.columns)}"
-            )
-
-    def _historical_transform(self, df: pl.DataFrame) -> pl.DataFrame:
-        self._validate_playing_time_columns(df)
-        df = self._scale_participation_weight_columns(df)
-        match_df = self._create_match_df(df)
-        ratings = self._calculate_ratings(match_df)
-
-        # Keep scaled columns for now - they're needed by _add_rating_features
-        cols = [
-            c
-            for c in df.columns
-            if c
-            not in (
-                self.PLAYER_OFF_RATING_COL,
-                self.PLAYER_DEF_RATING_COL,
-                self.PLAYER_PRED_OFF_PERF_COL,
-                self.PLAYER_PRED_DEF_PERF_COL,
-                self.PLAYER_RATING_COL,
-                self.PLAYER_PRED_PERF_COL,
-            )
-        ]
-
-        join_on = [
-            self.column_names.player_id,
-            self.column_names.match_id,
-            self.column_names.team_id,
-        ]
-        for col in getattr(self, "extra_granularity", []):
-            if col in df.columns and col in ratings.columns:
-                join_on.append(col)
-
-        df = df.select(cols).join(ratings, on=join_on)
-
-        result = self._add_rating_features(df)
-        return self._remove_internal_scaled_columns(result)
 
     def _future_transform(self, df: pl.DataFrame) -> pl.DataFrame:
         if (
@@ -994,12 +784,9 @@ class PlayerRatingGenerator(RatingGenerator):
             )
         df = self._scale_participation_weight_columns(df)
         match_df = self._create_match_df(df)
-        if getattr(self, "rating_reversion_enabled", False):
-            future_generator = copy.deepcopy(self)
-            future_generator._rating_reversion_future_inference = True
-            ratings = future_generator._calculate_ratings_encoded(match_df)
-        else:
-            ratings = self._calculate_future_ratings(match_df)
+        future_generator = copy.deepcopy(self)
+        future_generator._rating_reversion_future_inference = True
+        ratings = future_generator._calculate_ratings_encoded(match_df)
 
         # Keep scaled columns for now - they're needed by _add_rating_features
         cols = [
@@ -1029,481 +816,6 @@ class PlayerRatingGenerator(RatingGenerator):
 
         result = self._add_rating_features(df_with_ratings)
         return self._remove_internal_scaled_columns(result)
-
-    def _team_individual_def_mean(self, collection: PreMatchPlayersCollection) -> float | None:
-        """Weighted mean of individual defense stats for players in a team."""
-        wsum = 0.0
-        psum = 0.0
-        for p in collection.pre_match_player_ratings:
-            val = p.match_performance.defense_performance_value
-            if val is not None and math.isfinite(val):
-                w = p.match_performance.defense_participation_weight or 1.0
-                psum += val * w
-                wsum += w
-        return psum / wsum if wsum > 0 else None
-
-    def _team_has_complete_individual_defense(
-        self,
-        collection: PreMatchPlayersCollection,
-    ) -> bool:
-        players = collection.pre_match_player_ratings
-        if not players:
-            return False
-        for player in players:
-            val = player.match_performance.defense_performance_value
-            if val is None or not math.isfinite(val):
-                return False
-        return True
-
-    def _calculate_ratings(self, match_df: pl.DataFrame) -> pl.DataFrame:
-        cn = self.column_names
-
-        pending_team_updates: list[
-            tuple[str, str, float, float, float, float, float, int, str | None]
-        ] = []
-
-        last_update_id = None
-
-        out = {
-            cn.player_id: [],
-            cn.match_id: [],
-            cn.team_id: [],
-            self.PLAYER_OFF_RATING_COL: [],
-            self.PLAYER_DEF_RATING_COL: [],
-            self.PLAYER_PRED_OFF_PERF_COL: [],
-            self.PLAYER_PRED_DEF_PERF_COL: [],
-            self.PLAYER_RATING_COL: [],
-            self.PLAYER_PRED_PERF_COL: [],
-        }
-        extra_out_cols = [
-            col for col in getattr(self, "extra_granularity", []) if col in match_df.columns
-        ]
-        for col in extra_out_cols:
-            out[col] = []
-
-        for r in match_df.iter_rows(named=True):
-            update_id = r[cn.update_match_id]
-
-            if last_update_id is not None and update_id != last_update_id:
-                if pending_team_updates:
-                    self._apply_player_updates(pending_team_updates)
-                    pending_team_updates = []
-                last_update_id = update_id
-            day_number = int(r["__day_number"])
-
-            team1 = r[cn.team_id]
-            team2 = r[f"{cn.team_id}_opponent"]
-
-            c1 = self._create_pre_match_players_collection(
-                r=r, stats_col=PLAYER_STATS, day_number=day_number, team_id=team1
-            )
-            c2 = self._create_pre_match_players_collection(
-                r=r, stats_col=f"{PLAYER_STATS}_opponent", day_number=day_number, team_id=team2
-            )
-
-            team1_off_perf = self._team_off_perf_from_collection(c1)
-            team2_off_perf = self._team_off_perf_from_collection(c2)
-
-            team1_mean_def = self._team_individual_def_mean(c1) if self.use_off_def_split else None
-            team2_mean_def = self._team_individual_def_mean(c2) if self.use_off_def_split else None
-            team1_complete_def = (
-                self._team_has_complete_individual_defense(c1) if self.use_off_def_split else False
-            )
-            team2_complete_def = (
-                self._team_has_complete_individual_defense(c2) if self.use_off_def_split else False
-            )
-
-            team1_def_perf: float | None = None
-            team2_def_perf: float | None = None
-
-            if self.use_off_def_split:
-                team1_def_perf = (
-                    team1_mean_def
-                    if team1_complete_def and team1_mean_def is not None
-                    else (1.0 - team2_off_perf if team2_off_perf is not None else None)
-                )
-                team2_def_perf = (
-                    team2_mean_def
-                    if team2_complete_def and team2_mean_def is not None
-                    else (1.0 - team1_off_perf if team1_off_perf is not None else None)
-                )
-            else:
-                team1_def_perf = team1_off_perf
-                team2_def_perf = team2_off_perf
-
-            team1_off_rating, team1_def_rating = self._team_off_def_rating_from_collection(c1)
-            team2_off_rating, team2_def_rating = self._team_off_def_rating_from_collection(c2)
-
-            team1_off_team = _PreMatchTeamView(
-                id=team1,
-                players=c1.pre_match_player_ratings,
-                rating_value=team1_off_rating,
-            )
-            team2_off_team = _PreMatchTeamView(
-                id=team2,
-                players=c2.pre_match_player_ratings,
-                rating_value=team2_off_rating,
-            )
-            team1_def_team = _PreMatchTeamView(
-                id=team1,
-                players=c1.pre_match_def_player_ratings or c1.pre_match_player_ratings,
-                rating_value=team1_def_rating,
-            )
-            team2_def_team = _PreMatchTeamView(
-                id=team2,
-                players=c2.pre_match_def_player_ratings or c2.pre_match_player_ratings,
-                rating_value=team2_def_rating,
-            )
-
-            player_updates: list[
-                tuple[
-                    str,
-                    str,
-                    float,
-                    float,
-                    float,
-                    float,
-                    float,
-                    float,
-                    float,
-                    float,
-                    int,
-                    str | None,
-                ]
-            ] = []
-
-            for pre_player in c1.pre_match_player_ratings:
-                pid = pre_player.id
-
-                off_state = self._player_off_ratings[pid]
-                def_state = self._player_def_ratings[pid]
-
-                off_pre = float(off_state.rating_value)
-                def_pre = float(def_state.rating_value)
-
-                pred_off = self._predict_performance_for_view(
-                    player=pre_player,
-                    player_rating_value=off_pre,
-                    opponent_team=team2_def_team,
-                    team=team1_off_team,
-                    record_sample=True,
-                )
-
-                pred_def = self._predict_performance_for_view(
-                    player=pre_player,
-                    player_rating_value=def_pre,
-                    opponent_team=team2_off_team,
-                    team=team1_def_team,
-                )
-
-                perf_value = pre_player.match_performance.performance_value
-                perf_is_valid = perf_value is not None and math.isfinite(float(perf_value))
-                participation_weight = pre_player.match_performance.participation_weight
-                off_confidence_weight = (
-                    float(participation_weight)
-                    if perf_is_valid
-                    and participation_weight is not None
-                    and math.isfinite(participation_weight)
-                    and participation_weight > 0.0
-                    else 0.0
-                )
-
-                if not perf_is_valid:
-                    off_change = 0.0
-                else:
-                    off_perf = float(perf_value)
-                    mult_off = self._applied_multiplier_off(off_state)
-                    off_change = (
-                        (off_perf - float(pred_off)) * mult_off * float(participation_weight)
-                    )
-
-                def_confidence_weight = 0.0
-                if team1_def_perf is None or (not self.use_off_def_split and not perf_is_valid):
-                    def_change = 0.0
-                else:
-                    def_weight = pre_player.match_performance.defense_participation_weight
-                    def_weight_is_valid = def_weight is not None and math.isfinite(
-                        float(def_weight)
-                    )
-                    if not def_weight_is_valid:
-                        def_change = 0.0
-                    else:
-                        if float(def_weight) > 0.0:
-                            def_confidence_weight = float(def_weight)
-                        individual_def = pre_player.match_performance.defense_performance_value
-                        if (
-                            individual_def is not None
-                            and math.isfinite(individual_def)
-                            and team1_mean_def is not None
-                        ):
-                            deviation = individual_def - team1_mean_def
-                            def_perf = float(team1_def_perf) + deviation
-                        else:
-                            def_perf = float(team1_def_perf)
-
-                        if not self.use_off_def_split:
-                            pred_def = pred_off
-                            def_perf = float(perf_value)
-
-                        mult_def = self._applied_multiplier_def(def_state)
-                        def_change = (def_perf - float(pred_def)) * mult_def * float(def_weight)
-
-                if math.isnan(off_change) or math.isnan(def_change):
-                    raise ValueError(
-                        f"NaN player rating change for player_id={pid}, match_id={r[cn.match_id]}"
-                    )
-
-                player_updates.append(
-                    (
-                        pid,
-                        team1,
-                        off_pre,
-                        def_pre,
-                        float(pred_off),
-                        float(pred_def),
-                        float(off_change),
-                        float(def_change),
-                        off_confidence_weight,
-                        def_confidence_weight,
-                        day_number,  # noqa: B023
-                        pre_player.league,
-                    )
-                )
-
-            for pre_player in c2.pre_match_player_ratings:
-                pid = pre_player.id
-
-                off_state = self._player_off_ratings[pid]
-                def_state = self._player_def_ratings[pid]
-
-                off_pre = float(off_state.rating_value)
-                def_pre = float(def_state.rating_value)
-
-                pred_off = self._predict_performance_for_view(
-                    player=pre_player,
-                    player_rating_value=off_pre,
-                    opponent_team=team1_def_team,
-                    team=team2_off_team,
-                    record_sample=True,
-                )
-
-                pred_def = self._predict_performance_for_view(
-                    player=pre_player,
-                    player_rating_value=def_pre,
-                    opponent_team=team1_off_team,
-                    team=team2_def_team,
-                )
-
-                perf_value = pre_player.match_performance.performance_value
-                perf_is_valid = perf_value is not None and math.isfinite(float(perf_value))
-                participation_weight = pre_player.match_performance.participation_weight
-                off_confidence_weight = (
-                    float(participation_weight)
-                    if perf_is_valid
-                    and participation_weight is not None
-                    and math.isfinite(participation_weight)
-                    and participation_weight > 0.0
-                    else 0.0
-                )
-
-                if not perf_is_valid:
-                    off_change = 0.0
-                else:
-                    off_perf = float(perf_value)
-                    mult_off = self._applied_multiplier_off(off_state)
-                    off_change = (
-                        (off_perf - float(pred_off)) * mult_off * float(participation_weight)
-                    )
-
-                def_confidence_weight = 0.0
-                if team2_def_perf is None or (not self.use_off_def_split and not perf_is_valid):
-                    def_change = 0.0
-                else:
-                    def_weight = pre_player.match_performance.defense_participation_weight
-                    def_weight_is_valid = def_weight is not None and math.isfinite(
-                        float(def_weight)
-                    )
-                    if not def_weight_is_valid:
-                        def_change = 0.0
-                    else:
-                        if float(def_weight) > 0.0:
-                            def_confidence_weight = float(def_weight)
-                        individual_def = pre_player.match_performance.defense_performance_value
-                        if (
-                            individual_def is not None
-                            and math.isfinite(individual_def)
-                            and team2_mean_def is not None
-                        ):
-                            deviation = individual_def - team2_mean_def
-                            def_perf = float(team2_def_perf) + deviation
-                        else:
-                            def_perf = float(team2_def_perf)
-
-                        if not self.use_off_def_split:
-                            pred_def = pred_off
-                            def_perf = float(perf_value)
-
-                        mult_def = self._applied_multiplier_def(def_state)
-                        def_change = (def_perf - float(pred_def)) * mult_def * float(def_weight)
-
-                if math.isnan(off_change) or math.isnan(def_change):
-                    raise ValueError(
-                        f"NaN player rating change for player_id={pid}, match_id={r[cn.match_id]}"
-                    )
-
-                player_updates.append(
-                    (
-                        pid,
-                        team2,
-                        off_pre,
-                        def_pre,
-                        float(pred_off),
-                        float(pred_def),
-                        float(off_change),
-                        float(def_change),
-                        off_confidence_weight,
-                        def_confidence_weight,
-                        day_number,  # noqa: B023
-                        pre_player.league,
-                    )
-                )
-
-            match_id = r[cn.match_id]
-            for (
-                pid,
-                team_id,
-                off_pre,
-                def_pre,
-                pred_off,
-                pred_def,
-                _off_change,
-                _def_change,
-                _off_confidence_weight,
-                _def_confidence_weight,
-                _dn,
-                _league,
-            ) in player_updates:
-                out[cn.player_id].append(pid)
-                out[cn.match_id].append(match_id)
-                out[cn.team_id].append(team_id)
-                for col in extra_out_cols:
-                    out[col].append(r[col])
-
-                out[self.PLAYER_OFF_RATING_COL].append(off_pre)
-                out[self.PLAYER_DEF_RATING_COL].append(def_pre)
-                out[self.PLAYER_PRED_OFF_PERF_COL].append(pred_off)
-                out[self.PLAYER_PRED_DEF_PERF_COL].append(pred_def)
-
-                out[self.PLAYER_RATING_COL].append(off_pre)
-                out[self.PLAYER_PRED_PERF_COL].append(pred_off)
-
-            for (
-                pid,
-                team_id,
-                off_pre,
-                _def_pre,
-                _pred_off,
-                _pred_def,
-                off_change,
-                def_change,
-                off_confidence_weight,
-                def_confidence_weight,
-                dn,
-                league,
-            ) in player_updates:
-                pending_team_updates.append(
-                    (
-                        pid,
-                        team_id,
-                        off_pre,
-                        off_change,
-                        def_change,
-                        off_confidence_weight,
-                        def_confidence_weight,
-                        dn,
-                        league,
-                    )
-                )
-
-            if last_update_id is None:
-                last_update_id = update_id
-
-        if pending_team_updates:
-            self._apply_player_updates(pending_team_updates)
-
-        return pl.DataFrame(out, strict=False)
-
-    def _apply_player_updates(
-        self,
-        updates: list[tuple[str, str, float, float, float, float, float, int, str | None]],
-    ) -> None:
-        max_days = self.confidence_max_days
-        days_multiplier = self.confidence_days_ago_multiplier
-        confidence_max_sum = self.confidence_max_sum
-        start_rating_generator = self.start_rating_generator
-
-        for (
-            player_id,
-            team_id,
-            pre_rating,
-            off_change,
-            def_change,
-            off_confidence_weight,
-            def_confidence_weight,
-            day_number,
-            league,
-        ) in updates:
-            off_state = self._player_off_ratings[player_id]
-            if off_confidence_weight > 0.0:
-                if off_state.last_match_day_number is None:
-                    off_days_ago = 0.0
-                else:
-                    off_days_ago = float(day_number - off_state.last_match_day_number)
-                off_confidence = (
-                    -min(off_days_ago, max_days) * days_multiplier
-                    + off_state.confidence_sum
-                    + off_confidence_weight
-                )
-                off_state.confidence_sum = max(0.0, min(float(off_confidence), confidence_max_sum))
-                off_state.last_match_day_number = int(day_number)
-            off_state.rating_value += float(off_change)
-            off_state.games_played += 1.0
-            off_state.most_recent_team_id = team_id
-
-            def_state = self._player_def_ratings[player_id]
-            if def_confidence_weight > 0.0:
-                if def_state.last_match_day_number is None:
-                    def_days_ago = 0.0
-                else:
-                    def_days_ago = float(day_number - def_state.last_match_day_number)
-                def_confidence = (
-                    -min(def_days_ago, max_days) * days_multiplier
-                    + def_state.confidence_sum
-                    + def_confidence_weight
-                )
-                def_state.confidence_sum = max(0.0, min(float(def_confidence), confidence_max_sum))
-                def_state.last_match_day_number = int(day_number)
-            def_state.rating_value += float(def_change)
-            def_state.games_played += 1.0
-            def_state.most_recent_team_id = team_id
-
-            start_rating_generator.update_player_rating(
-                player_id=player_id,
-                day_number=day_number,
-                league=league,
-                pre_match_rating_value=pre_rating,
-                rating_change_value=off_change,
-            )
-
-        self._matches_since_last_adjustment_check += 1
-        if (
-            self._rating_mean_adjustment_enabled
-            and self._matches_since_last_adjustment_check
-            >= self._rating_mean_adjustment_check_frequency
-        ):
-            last_day_number = updates[-1][5] if updates else 0
-            self._apply_rating_mean_adjustment(last_day_number)
-            self._matches_since_last_adjustment_check = 0
 
     def _predict_performance_for_view(
         self,
@@ -1849,606 +1161,6 @@ class PlayerRatingGenerator(RatingGenerator):
 
         return None
 
-    def _create_pre_match_players_collection(
-        self, r: dict, stats_col: str, day_number: int, team_id: str
-    ) -> PreMatchPlayersCollection:
-        cn = self.column_names
-
-        pre_match_player_ratings: list[_PreMatchPlayerView] = []
-        pre_match_def_player_ratings: list[_PreMatchPlayerView] = []
-        new_players: list[MatchPlayer] = []
-        player_ids: list[str] = []
-        player_off_rating_values: list[float] = []
-        projected_participation_weights: list[float] = []
-
-        for team_player in r[stats_col]:
-            player_id = team_player[cn.player_id]
-            player_ids.append(player_id)
-
-            position = team_player.get(cn.position)
-            player_league = team_player.get(cn.league, None)
-
-            # Use scaled participation weight if available, otherwise use original
-            if _SCALED_PW in team_player:
-                participation_weight = team_player.get(_SCALED_PW, 1.0)
-            elif cn.participation_weight:
-                participation_weight = team_player.get(cn.participation_weight, 1.0)
-            else:
-                participation_weight = 1.0
-
-            # Use scaled projected participation weight if available, otherwise use original
-            if _SCALED_PPW in team_player:
-                projected_participation_weight = team_player.get(_SCALED_PPW, participation_weight)
-            elif cn.projected_participation_weight:
-                projected_participation_weight = team_player.get(
-                    cn.projected_participation_weight, participation_weight
-                )
-            else:
-                projected_participation_weight = participation_weight
-            projected_participation_weights.append(projected_participation_weight)
-
-            # Use scaled defense participation weight if available, otherwise default to participation_weight
-            if _SCALED_DPW in team_player:
-                defense_participation_weight = team_player.get(_SCALED_DPW, participation_weight)
-            elif cn.defense_participation_weight:
-                defense_participation_weight = team_player.get(
-                    cn.defense_participation_weight, participation_weight
-                )
-            else:
-                defense_participation_weight = participation_weight
-
-            # Use scaled projected defense participation weight if available
-            if _SCALED_PDPW in team_player:
-                projected_defense_participation_weight = team_player.get(
-                    _SCALED_PDPW, defense_participation_weight
-                )
-            elif cn.projected_defense_participation_weight:
-                projected_defense_participation_weight = team_player.get(
-                    cn.projected_defense_participation_weight, defense_participation_weight
-                )
-            else:
-                projected_defense_participation_weight = defense_participation_weight
-
-            perf_val = (
-                float(team_player[self.performance_column])
-                if (
-                    self.performance_column in team_player
-                    and team_player[self.performance_column] is not None
-                )
-                else None
-            )
-
-            def_perf_val = (
-                float(team_player[self.defense_performance_column])
-                if (
-                    self.defense_performance_column
-                    and self.defense_performance_column in team_player
-                    and team_player[self.defense_performance_column] is not None
-                )
-                else None
-            )
-
-            team_playing_time = self._get_players_playing_time(
-                team_player, cn.team_players_playing_time
-            )
-            opponent_playing_time = self._get_players_playing_time(
-                team_player, cn.opponent_players_playing_time
-            )
-
-            mp = _MatchPerformanceView(
-                performance_value=perf_val,
-                projected_participation_weight=projected_participation_weight,
-                participation_weight=participation_weight,
-                defense_participation_weight=defense_participation_weight,
-                projected_defense_participation_weight=projected_defense_participation_weight,
-                defense_performance_value=def_perf_val,
-                team_players_playing_time=team_playing_time,
-                opponent_players_playing_time=opponent_playing_time,
-            )
-
-            if player_id in self._player_off_ratings and player_id in self._player_def_ratings:
-                off_state = self._player_off_ratings[player_id]
-                def_state = self._player_def_ratings[player_id]
-                pre = _PreMatchPlayerView(
-                    id=player_id,
-                    rating_value=off_state.rating_value,
-                    match_performance=mp,
-                    games_played=off_state.games_played,
-                    league=player_league,
-                    position=position,
-                    other=team_player,
-                )
-                pre_match_player_ratings.append(pre)
-                player_off_rating_values.append(float(off_state.rating_value))
-
-                # Also create DEF player rating for use in opponent predictions
-                pre_def = _PreMatchPlayerView(
-                    id=player_id,
-                    rating_value=def_state.rating_value,
-                    match_performance=mp,
-                    games_played=def_state.games_played,
-                    league=player_league,
-                    position=position,
-                    other=team_player,
-                )
-                pre_match_def_player_ratings.append(pre_def)
-            else:
-                # unseen player -> create start rating (OFF + DEF)
-                new_players.append(
-                    MatchPlayer(
-                        id=player_id,
-                        performance=mp,
-                        league=player_league,
-                        position=position,
-                        others=team_player,
-                    )
-                )
-
-        if new_players:
-            new_pre, new_def_pre, new_vals = self._generate_new_player_pre_match_ratings(
-                day_number=day_number,
-                new_players=new_players,
-                team_pre_match_player_ratings=pre_match_player_ratings,
-            )
-            pre_match_player_ratings.extend(new_pre)
-            pre_match_def_player_ratings.extend(new_def_pre)
-            player_off_rating_values.extend(new_vals)
-
-        return PreMatchPlayersCollection(
-            pre_match_player_ratings=pre_match_player_ratings,
-            new_players=[],  # already handled
-            player_ids=player_ids,
-            player_rating_values=player_off_rating_values,  # OFF values
-            projected_particiation_weights=projected_participation_weights,
-            pre_match_def_player_ratings=pre_match_def_player_ratings,
-        )
-
-    def _generate_new_player_pre_match_ratings(
-        self,
-        day_number: int,
-        new_players: list[MatchPlayer],
-        team_pre_match_player_ratings: list[_PreMatchPlayerView],
-    ) -> tuple[list[_PreMatchPlayerView], list[_PreMatchPlayerView], list[float]]:
-        """
-        Creates BOTH off+def states for new players using the same start rating.
-        Returns (off_ratings, def_ratings, off_values).
-        """
-        pre_match_player_ratings: list[_PreMatchPlayerView] = []
-        pre_match_def_player_ratings: list[_PreMatchPlayerView] = []
-        pre_match_player_off_values: list[float] = []
-
-        for match_player in new_players:
-            pid = match_player.id
-
-            start_val = self.start_rating_generator.generate_rating_value(
-                day_number=day_number,
-                match_player=match_player,
-                team_pre_match_player_ratings=team_pre_match_player_ratings,
-            )
-
-            self._player_off_ratings[pid] = PlayerRating(id=pid, rating_value=start_val)
-            self._player_def_ratings[pid] = PlayerRating(id=pid, rating_value=start_val)
-
-            pre_match_player_off_values.append(float(start_val))
-
-            pre = _PreMatchPlayerView(
-                id=pid,
-                rating_value=float(start_val),  # OFF rating value for predictor
-                match_performance=match_player.performance,
-                games_played=self._player_off_ratings[pid].games_played,
-                league=match_player.league,
-                position=match_player.position,
-                other=match_player.others,
-            )
-            pre_match_player_ratings.append(pre)
-
-            # For new players, DEF rating starts same as OFF rating
-            pre_def = _PreMatchPlayerView(
-                id=pid,
-                rating_value=float(start_val),  # DEF rating (same as OFF for new players)
-                match_performance=match_player.performance,
-                games_played=self._player_def_ratings[pid].games_played,
-                league=match_player.league,
-                position=match_player.position,
-                other=match_player.others,
-            )
-            pre_match_def_player_ratings.append(pre_def)
-
-        return pre_match_player_ratings, pre_match_def_player_ratings, pre_match_player_off_values
-
-    def _team_off_perf_from_collection(self, c: PreMatchPlayersCollection) -> float | None:
-        # observed offense perf = weighted mean of player performance_value using participation_weight if present
-        # skip players with null/non-finite performance
-        cn = self.column_names
-        if not c.pre_match_player_ratings:
-            return None
-        wsum = 0.0
-        psum = 0.0
-        for pre in c.pre_match_player_ratings:
-            perf_val = pre.match_performance.performance_value
-            if perf_val is None:
-                continue
-            perf_float = float(perf_val)
-            if not math.isfinite(perf_float):
-                continue
-            w = (
-                float(pre.match_performance.participation_weight)
-                if cn.participation_weight
-                else 1.0
-            )
-            psum += perf_float * w
-            wsum += w
-        return psum / wsum if wsum else None
-
-    def _team_off_def_rating_from_collection(
-        self, c: PreMatchPlayersCollection
-    ) -> tuple[float, float]:
-        cn = self.column_names
-        if not c.player_ids:
-            return 0.0, 0.0
-
-        off_vals = [
-            float(self._player_off_ratings[pid].rating_value)
-            for pid in c.player_ids
-            if pid in self._player_off_ratings
-        ]
-        def_vals = (
-            off_vals
-            if not self.use_off_def_split
-            else [
-                float(self._player_def_ratings[pid].rating_value)
-                for pid in c.player_ids
-                if pid in self._player_def_ratings
-            ]
-        )
-        if not off_vals or not def_vals:
-            return 0.0, 0.0
-
-        if cn.projected_participation_weight and c.projected_particiation_weights:
-            w = [float(x) for x in c.projected_particiation_weights]
-            wsum = sum(w) if w else 0.0
-            off = (
-                (sum(v * ww for v, ww in zip(off_vals, w, strict=False)) / wsum)
-                if wsum
-                else (sum(off_vals) / len(off_vals))
-            )
-            dff = (
-                (sum(v * ww for v, ww in zip(def_vals, w, strict=False)) / wsum)
-                if wsum
-                else (sum(def_vals) / len(def_vals))
-            )
-            return float(off), float(dff)
-
-        return float(sum(off_vals) / len(off_vals)), float(sum(def_vals) / len(def_vals))
-
-    def _calculate_future_ratings(self, match_df: pl.DataFrame) -> pl.DataFrame:
-        """
-        Same as historical, but:
-        - do NOT mutate self._player_*_ratings
-        - create local-only start ratings for unseen players
-        """
-        cn = self.column_names
-
-        base_off = self._player_off_ratings
-        base_def = self._player_def_ratings
-        # Shallow dict copy is sufficient: existing PlayerRating objects are only
-        # read here, never mutated. New entries are added for unseen players, so
-        # we still need a new dict to avoid polluting the persistent state.
-        local_off: dict[str, PlayerRating] = dict(base_off)
-        local_def: dict[str, PlayerRating] = dict(base_def)
-
-        out = {
-            cn.player_id: [],
-            cn.match_id: [],
-            cn.team_id: [],
-            self.PLAYER_OFF_RATING_COL: [],
-            self.PLAYER_DEF_RATING_COL: [],
-            self.PLAYER_PRED_OFF_PERF_COL: [],
-            self.PLAYER_PRED_DEF_PERF_COL: [],
-            # back-compat
-            self.PLAYER_RATING_COL: [],
-            self.PLAYER_PRED_PERF_COL: [],
-        }
-        extra_out_cols = [
-            col for col in getattr(self, "extra_granularity", []) if col in match_df.columns
-        ]
-        for col in extra_out_cols:
-            out[col] = []
-
-        def get_perf_value(team_player: dict) -> float | None:
-            if (
-                self.performance_column in team_player
-                and team_player[self.performance_column] is not None
-            ):
-                val = float(team_player[self.performance_column])
-                if math.isfinite(val):
-                    return val
-            return None
-
-        def ensure_new_player(
-            pid: str,
-            day_number: int,
-            mp: _MatchPerformanceView,
-            league,
-            position,
-            team_pre: list[_PreMatchPlayerView],
-            other: dict[str, Any] | None = None,
-        ) -> None:
-            if pid in local_off and pid in local_def:
-                return
-            start_val = self.start_rating_generator.generate_rating_value(
-                day_number=day_number,
-                match_player=MatchPlayer(
-                    id=pid,
-                    performance=mp,
-                    league=league,
-                    position=position,
-                    others=other,
-                ),
-                team_pre_match_player_ratings=team_pre,
-            )
-            local_off[pid] = PlayerRating(id=pid, rating_value=start_val)
-            local_def[pid] = PlayerRating(id=pid, rating_value=start_val)
-
-        for r in match_df.iter_rows(named=True):
-            match_id = r[cn.match_id]
-            day_number = int(r["__day_number"])
-
-            team1 = r[cn.team_id]
-            team2 = r[f"{cn.team_id}_opponent"]
-
-            def build_local_team(
-                stats_col: str,
-            ) -> tuple[
-                list[_PreMatchPlayerView],
-                list[_PreMatchPlayerView],
-                list[str],
-                list[float],
-                list[float],
-                float,
-            ]:
-                pre_list: list[_PreMatchPlayerView] = []
-                def_pre_list: list[_PreMatchPlayerView] = []
-                player_ids: list[str] = []
-                proj_w: list[float] = []
-                off_vals: list[float] = []
-                psum, wsum = 0.0, 0.0
-
-                for tp in r[stats_col]:  # noqa: B023
-                    pid = tp[cn.player_id]
-                    player_ids.append(pid)
-
-                    position = tp.get(cn.position)
-                    league = tp.get(cn.league, None)
-
-                    # Use scaled participation weight if available, otherwise use original
-                    if _SCALED_PW in tp:
-                        pw = tp.get(_SCALED_PW, 1.0)
-                    elif cn.participation_weight:
-                        pw = tp.get(cn.participation_weight, 1.0)
-                    else:
-                        pw = 1.0
-
-                    # Use scaled projected participation weight if available, otherwise use original
-                    if _SCALED_PPW in tp:
-                        ppw = tp.get(_SCALED_PPW, pw)
-                    elif cn.projected_participation_weight:
-                        ppw = tp.get(cn.projected_participation_weight, pw)
-                    else:
-                        ppw = pw
-                    proj_w.append(float(ppw))
-
-                    # Use scaled defense participation weight if available
-                    if _SCALED_DPW in tp:
-                        dpw = tp.get(_SCALED_DPW, pw)
-                    elif cn.defense_participation_weight:
-                        dpw = tp.get(cn.defense_participation_weight, pw)
-                    else:
-                        dpw = pw
-
-                    # Use scaled projected defense participation weight if available
-                    if _SCALED_PDPW in tp:
-                        pdpw = tp.get(_SCALED_PDPW, dpw)
-                    elif cn.projected_defense_participation_weight:
-                        pdpw = tp.get(cn.projected_defense_participation_weight, dpw)
-                    else:
-                        pdpw = dpw
-
-                    def_perf_val = (
-                        float(tp[self.defense_performance_column])  # noqa: B023
-                        if (
-                            self.defense_performance_column  # noqa: B023
-                            and self.defense_performance_column in tp  # noqa: B023
-                            and tp[self.defense_performance_column] is not None  # noqa: B023
-                        )
-                        else None
-                    )
-
-                    team_playing_time = self._get_players_playing_time(
-                        tp, cn.team_players_playing_time
-                    )
-                    opponent_playing_time = self._get_players_playing_time(
-                        tp, cn.opponent_players_playing_time
-                    )
-
-                    mp = _MatchPerformanceView(
-                        performance_value=get_perf_value(tp),
-                        projected_participation_weight=ppw,
-                        participation_weight=pw,
-                        defense_participation_weight=dpw,
-                        projected_defense_participation_weight=pdpw,
-                        defense_performance_value=def_perf_val,
-                        team_players_playing_time=team_playing_time,
-                        opponent_players_playing_time=opponent_playing_time,
-                    )
-
-                    ensure_new_player(
-                        pid,
-                        day_number,  # noqa: B023
-                        mp,
-                        league,
-                        position,
-                        pre_list,
-                        tp,
-                    )
-
-                    pre_list.append(
-                        _PreMatchPlayerView(
-                            id=pid,
-                            rating_value=float(local_off[pid].rating_value),
-                            match_performance=mp,
-                            games_played=float(local_off[pid].games_played),
-                            league=league,
-                            position=position,
-                            other=tp,
-                        )
-                    )
-                    # Also build DEF player ratings for opponent weighting
-                    def_pre_list.append(
-                        _PreMatchPlayerView(
-                            id=pid,
-                            rating_value=float(local_def[pid].rating_value),
-                            match_performance=mp,
-                            games_played=float(local_def[pid].games_played),
-                            league=league,
-                            position=position,
-                            other=tp,
-                        )
-                    )
-                    off_vals.append(float(local_off[pid].rating_value))
-
-                    if mp.performance_value is not None:
-                        psum += float(mp.performance_value) * float(pw)
-                        wsum += float(pw)
-
-                team_off_perf = psum / wsum if wsum else 0.0
-                return pre_list, def_pre_list, player_ids, off_vals, proj_w, team_off_perf
-
-            t1_pre, t1_def_pre, t1_ids, t1_off_vals, t1_proj_w, t1_off_perf = build_local_team(
-                PLAYER_STATS
-            )
-            t2_pre, t2_def_pre, t2_ids, t2_off_vals, t2_proj_w, t2_off_perf = build_local_team(
-                f"{PLAYER_STATS}_opponent"
-            )
-
-            def team_off_def_rating(ids: list[str], w: list[float]) -> tuple[float, float]:
-                if not ids:
-                    return 0.0, 0.0
-                off = [float(local_off[pid].rating_value) for pid in ids]
-                dff = [float(local_def[pid].rating_value) for pid in ids]
-                if cn.projected_participation_weight and w and sum(w):
-                    ws = sum(w)
-                    return (
-                        sum(v * ww for v, ww in zip(off, w, strict=False)) / ws,
-                        sum(v * ww for v, ww in zip(dff, w, strict=False)) / ws,
-                    )
-                return sum(off) / len(off), sum(dff) / len(dff)
-
-            t1_off_rating, t1_def_rating = team_off_def_rating(t1_ids, t1_proj_w)
-            t2_off_rating, t2_def_rating = team_off_def_rating(t2_ids, t2_proj_w)
-
-            t1_off_team = _PreMatchTeamView(id=team1, players=t1_pre, rating_value=t1_off_rating)
-            t2_off_team = _PreMatchTeamView(id=team2, players=t2_pre, rating_value=t2_off_rating)
-            if self.use_off_def_split:
-                t1_def_team = _PreMatchTeamView(
-                    id=team1, players=t1_def_pre, rating_value=t1_def_rating
-                )
-                t2_def_team = _PreMatchTeamView(
-                    id=team2, players=t2_def_pre, rating_value=t2_def_rating
-                )
-            else:
-                t1_def_team = t1_off_team
-                t2_def_team = t2_off_team
-
-            for pre in t1_pre:
-                pid = pre.id
-                off_pre = float(local_off[pid].rating_value)
-                def_pre = (
-                    off_pre if not self.use_off_def_split else float(local_def[pid].rating_value)
-                )
-
-                pred_off = self._predict_performance_for_view(
-                    player=pre,
-                    player_rating_value=off_pre,
-                    opponent_team=t2_def_team,
-                    team=t1_off_team,
-                )
-
-                pred_def = self._predict_performance_for_view(
-                    player=pre,
-                    player_rating_value=def_pre,
-                    opponent_team=t2_off_team,
-                    team=t1_def_team,
-                )
-
-                if not self.use_off_def_split:
-                    pred_def = pred_off
-
-                out[cn.player_id].append(pid)
-                out[cn.match_id].append(match_id)
-                out[cn.team_id].append(team1)
-                for col in extra_out_cols:
-                    out[col].append(r[col])
-                out[self.PLAYER_OFF_RATING_COL].append(off_pre)
-                out[self.PLAYER_DEF_RATING_COL].append(def_pre)
-                out[self.PLAYER_PRED_OFF_PERF_COL].append(float(pred_off))
-                out[self.PLAYER_PRED_DEF_PERF_COL].append(float(pred_def))
-                out[self.PLAYER_RATING_COL].append(off_pre)
-                out[self.PLAYER_PRED_PERF_COL].append(float(pred_off))
-
-            for pre in t2_pre:
-                pid = pre.id
-                off_pre = float(local_off[pid].rating_value)
-                def_pre = (
-                    off_pre if not self.use_off_def_split else float(local_def[pid].rating_value)
-                )
-
-                pred_off = self._predict_performance_for_view(
-                    player=pre,
-                    player_rating_value=off_pre,
-                    opponent_team=t1_def_team,
-                    team=t2_off_team,
-                )
-
-                pred_def = self._predict_performance_for_view(
-                    player=pre,
-                    player_rating_value=def_pre,
-                    opponent_team=t1_off_team,
-                    team=t2_def_team,
-                )
-
-                if not self.use_off_def_split:
-                    pred_def = pred_off
-
-                out[cn.player_id].append(pid)
-                out[cn.match_id].append(match_id)
-                out[cn.team_id].append(team2)
-                for col in extra_out_cols:
-                    out[col].append(r[col])
-                out[self.PLAYER_OFF_RATING_COL].append(off_pre)
-                out[self.PLAYER_DEF_RATING_COL].append(def_pre)
-                out[self.PLAYER_PRED_OFF_PERF_COL].append(float(pred_off))
-                out[self.PLAYER_PRED_DEF_PERF_COL].append(float(pred_def))
-                out[self.PLAYER_RATING_COL].append(off_pre)
-                out[self.PLAYER_PRED_PERF_COL].append(float(pred_off))
-
-        if not out[cn.player_id]:
-            return pl.DataFrame(
-                {
-                    cn.player_id: pl.Series([], dtype=pl.Utf8),
-                    cn.match_id: pl.Series([], dtype=pl.Utf8),
-                    cn.team_id: pl.Series([], dtype=pl.Utf8),
-                    self.PLAYER_OFF_RATING_COL: pl.Series([], dtype=pl.Float64),
-                    self.PLAYER_DEF_RATING_COL: pl.Series([], dtype=pl.Float64),
-                    self.PLAYER_PRED_OFF_PERF_COL: pl.Series([], dtype=pl.Float64),
-                    self.PLAYER_PRED_DEF_PERF_COL: pl.Series([], dtype=pl.Float64),
-                    self.PLAYER_RATING_COL: pl.Series([], dtype=pl.Float64),
-                    self.PLAYER_PRED_PERF_COL: pl.Series([], dtype=pl.Float64),
-                }
-            )
-
-        return pl.DataFrame(out, strict=False)
-
     @property
     def player_ratings(self) -> dict[str, PlayerRatingsResult]:
         """Return combined offense and defense ratings for all players."""
@@ -2473,7 +1185,7 @@ class PlayerRatingGenerator(RatingGenerator):
         return result
 
 
-class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
+class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def __init__(
         self,
         performance_column: str,
@@ -2532,13 +1244,9 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         rating_reversion_lookback_periods: int = 3,
         rating_reversion_min_periods: int = 2,
         rating_reversion_min_count: float = 0.0,
-        require_direct_encoded_historical_transform: bool = False,
         **kwargs: Any,
     ):
         self._performance_rating_mean_target_explicit = rating_mean_adjustment_target is not None
-        self.require_direct_encoded_historical_transform = bool(
-            require_direct_encoded_historical_transform
-        )
         unsupported_transform_args = {
             "auto_scale_performance",
             "performance_weights",
@@ -2809,14 +1517,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             "rating_reversion_min_count": self.rating_reversion_min_count,
         }
 
-    def _historical_transform_mode(self, df: pl.DataFrame) -> _HistoricalTransformMode:
-        mode = super()._historical_transform_mode(df)
-        if self.require_direct_encoded_historical_transform and mode != "direct_encoded":
-            raise ValueError(
-                "Player performance rating requires the direct encoded historical path"
-            )
-        return mode
-
     def clear_prediction_samples(self) -> None:
         self._prediction_samples = []
         self._prediction_sample_batch = None
@@ -2913,23 +1613,19 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         self,
         df: IntoFrameT,
         column_names: ColumnNames | None = None,
-    ) -> EncodedPredictionSampleInput | None:
+    ) -> EncodedPredictionSampleInput:
         pl_df, _ = self._to_polars_eager(df)
         df = nw.from_native(pl_df)
         self.column_names = column_names if column_names else self.column_names
-        if self.column_names.league and self.start_rating_generator.team_weight > 0.0:
-            return None
         self._maybe_enable_participation_weight_scaling(df)
         self._set_participation_weight_max(df)
         self._validate_performance_features(pl_df)
         self._validate_predictor_target(df)
         self._prepare_rating_start_values(df)
         pl_df = self._scale_participation_weight_columns(pl_df)
-        if (
-            not self._can_use_direct_encoded_historical_transform(pl_df)
-            or self._array_player_state.ids
-        ):
-            return None
+        self._validate_compiled_historical_transform(pl_df)
+        if self._array_player_state.ids:
+            raise ValueError("Prediction batch preparation requires a fresh rating state")
         return self._build_encoded_prediction_sample_input(pl_df)
 
     def _collect_prediction_sample_batch_with_fixed_performance_predictor(
@@ -3176,267 +1872,37 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             self.start_rating_generator.use_league_quantile = enabled
 
     def _historical_transform(self, df: pl.DataFrame) -> pl.DataFrame:
-        mode = self._historical_transform_mode(df)
-        if mode == "sample_collection":
-            return super()._historical_transform(df)
+        self._validate_compiled_historical_transform(df)
         df = self._scale_participation_weight_columns(df)
-        if mode == "direct_encoded":
-            return self._historical_transform_encoded_direct(df)
-        match_df = self._create_match_df(df)
-        ratings = self._calculate_ratings(match_df)
+        return self._historical_transform_encoded_direct(df)
 
-        cols = [
-            c
-            for c in df.columns
-            if c
-            not in (
-                self.PLAYER_OFF_RATING_COL,
-                self.PLAYER_DEF_RATING_COL,
-                self.PLAYER_PRED_OFF_PERF_COL,
-                self.PLAYER_PRED_DEF_PERF_COL,
-                self.PLAYER_RATING_COL,
-                self.PLAYER_PRED_PERF_COL,
-            )
-        ]
-
-        join_on = [
-            self.column_names.player_id,
-            self.column_names.match_id,
-            self.column_names.team_id,
-        ]
-        for col in getattr(self, "extra_granularity", []):
-            if col in df.columns and col in ratings.columns:
-                join_on.append(col)
-
-        df = df.select(cols).join(ratings, on=join_on)
-
-        result = self._add_rating_features(df)
-        return self._remove_internal_scaled_columns(result)
-
-    def _calculate_ratings(self, match_df: pl.DataFrame) -> pl.DataFrame:
-        mode = self._rating_calculation_mode()
-        if mode == "sample_collection":
-            return super()._calculate_ratings(match_df)
-
-        if mode == "encoded_kernel":
-            return self._calculate_ratings_encoded(match_df)
-
-        if self._player_off_ratings and not self._array_player_state.ids:
-            self._array_player_state.sync_from_rating_dicts(
-                self._player_off_ratings,
-                self._player_def_ratings,
-            )
-        self._ensure_compiled_performance_predictor()
-
-        cn = self.column_names
-
-        pending_indices: list[int] = []
-        pending_team_ids: list[str] = []
-        pending_pre_off: list[float] = []
-        pending_off_changes: list[float] = []
-        pending_def_changes: list[float] = []
-        pending_off_confidence_weights: list[float] = []
-        pending_def_confidence_weights: list[float] = []
-        pending_days: list[int] = []
-        pending_leagues: list[str | None] = []
-        last_update_id = None
-
-        out = {
-            cn.player_id: [],
-            cn.match_id: [],
-            cn.team_id: [],
-            self.PLAYER_OFF_RATING_COL: [],
-            self.PLAYER_DEF_RATING_COL: [],
-            self.PLAYER_PRED_OFF_PERF_COL: [],
-            self.PLAYER_PRED_DEF_PERF_COL: [],
-            self.PLAYER_RATING_COL: [],
-            self.PLAYER_PRED_PERF_COL: [],
-        }
-        extra_out_cols = [
-            col for col in getattr(self, "extra_granularity", []) if col in match_df.columns
-        ]
-        for col in extra_out_cols:
-            out[col] = []
-
-        for r in match_df.iter_rows(named=True):
-            update_id = r[cn.update_match_id]
-
-            if last_update_id is not None and update_id != last_update_id:
-                self._apply_array_pending_updates(
-                    pending_indices,
-                    pending_team_ids,
-                    pending_pre_off,
-                    pending_off_changes,
-                    pending_def_changes,
-                    pending_off_confidence_weights,
-                    pending_def_confidence_weights,
-                    pending_days,
-                    pending_leagues,
-                )
-                pending_indices.clear()
-                pending_team_ids.clear()
-                pending_pre_off.clear()
-                pending_off_changes.clear()
-                pending_def_changes.clear()
-                pending_off_confidence_weights.clear()
-                pending_def_confidence_weights.clear()
-                pending_days.clear()
-                pending_leagues.clear()
-                last_update_id = update_id
-            day_number = int(r["__day_number"])
-
-            team1 = r[cn.team_id]
-            team2 = r[f"{cn.team_id}_opponent"]
-
-            t1 = self._array_team_from_stats(r[PLAYER_STATS], day_number)
-            t2 = self._array_team_from_stats(r[f"{PLAYER_STATS}_opponent"], day_number)
-
-            team1_off_perf = t1["team_off_perf"]
-            team2_off_perf = t2["team_off_perf"]
-            team1_mean_def = t1["team_mean_def"] if self.use_off_def_split else None
-            team2_mean_def = t2["team_mean_def"] if self.use_off_def_split else None
-            team1_complete_def = bool(t1["team_def_all_valid"]) if self.use_off_def_split else False
-            team2_complete_def = bool(t2["team_def_all_valid"]) if self.use_off_def_split else False
-
-            if self.use_off_def_split:
-                team1_def_perf = (
-                    team1_mean_def
-                    if team1_complete_def and team1_mean_def is not None
-                    else (1.0 - team2_off_perf if team2_off_perf is not None else None)
-                )
-                team2_def_perf = (
-                    team2_mean_def
-                    if team2_complete_def and team2_mean_def is not None
-                    else (1.0 - team1_off_perf if team1_off_perf is not None else None)
-                )
-            else:
-                team1_def_perf = team1_off_perf
-                team2_def_perf = team2_off_perf
-
-            team1_off_rating, team1_def_rating = self._array_team_rating(t1["indices"], t1["ppw"])
-            team2_off_rating, team2_def_rating = self._array_team_rating(t2["indices"], t2["ppw"])
-
-            t1_result = self._array_predict_team_updates(
-                team=t1,
-                team_rating=team1_off_rating,
-                opponent_rating=team2_def_rating,
-                def_team_rating=team1_def_rating,
-                def_opponent_rating=team2_off_rating,
-                opponent_team=t2,
-                team_def_perf=team1_def_perf,
-                team_mean_def=team1_mean_def,
-            )
-            t2_result = self._array_predict_team_updates(
-                team=t2,
-                team_rating=team2_off_rating,
-                opponent_rating=team1_def_rating,
-                def_team_rating=team2_def_rating,
-                def_opponent_rating=team1_off_rating,
-                opponent_team=t1,
-                team_def_perf=team2_def_perf,
-                team_mean_def=team2_mean_def,
-            )
-
-            match_id = r[cn.match_id]
-            for team, team_id, result in ((t1, team1, t1_result), (t2, team2, t2_result)):
-                for index, pid in enumerate(team["player_ids"]):
-                    off_pre = float(team["off_rating"][index])
-                    def_pre = float(team["def_rating"][index])
-                    pred_off = float(result.predicted_offense[index])
-                    pred_def = float(result.predicted_defense[index])
-                    out[cn.player_id].append(pid)
-                    out[cn.match_id].append(match_id)
-                    out[cn.team_id].append(team_id)
-                    for col in extra_out_cols:
-                        out[col].append(r[col])
-
-                    out[self.PLAYER_OFF_RATING_COL].append(off_pre)
-                    out[self.PLAYER_DEF_RATING_COL].append(def_pre)
-                    out[self.PLAYER_PRED_OFF_PERF_COL].append(pred_off)
-                    out[self.PLAYER_PRED_DEF_PERF_COL].append(pred_def)
-                    out[self.PLAYER_RATING_COL].append(off_pre)
-                    out[self.PLAYER_PRED_PERF_COL].append(pred_off)
-
-                    pending_indices.append(int(team["indices"][index]))
-                    pending_team_ids.append(team_id)
-                    pending_pre_off.append(off_pre)
-                    pending_off_changes.append(float(result.offense_changes[index]))
-                    pending_def_changes.append(float(result.defense_changes[index]))
-                    pending_off_confidence_weights.append(
-                        float(result.offense_confidence_weights[index])
-                    )
-                    pending_def_confidence_weights.append(
-                        float(result.defense_confidence_weights[index])
-                    )
-                    pending_days.append(day_number)
-                    pending_leagues.append(team["leagues"][index])
-
-            if last_update_id is None:
-                last_update_id = update_id
-
-        self._apply_array_pending_updates(
-            pending_indices,
-            pending_team_ids,
-            pending_pre_off,
-            pending_off_changes,
-            pending_def_changes,
-            pending_off_confidence_weights,
-            pending_def_confidence_weights,
-            pending_days,
-            pending_leagues,
-        )
-        self._sync_array_ratings_to_public()
-        return pl.DataFrame(out, strict=False)
-
-    def _historical_transform_mode(self, df: pl.DataFrame) -> _HistoricalTransformMode:
-        if self.rating_reversion_configured:
-            if self._can_use_direct_encoded_historical_transform(df):
-                return "direct_encoded"
-            return "match_df"
-        if self.column_names.league and self.start_rating_generator.use_league_quantile:
-            return "sample_collection"
-        if self._can_use_direct_encoded_historical_transform(df):
-            return "direct_encoded"
-        if self._collect_prediction_samples:
-            return "sample_collection"
-        return "match_df"
-
-    def _rating_calculation_mode(self) -> _RatingCalculationMode:
-        if self.rating_reversion_enabled:
-            if not self._can_use_encoded_historical_kernel():
-                raise ValueError("Rating reversion requires the compiled encoded historical kernel")
-            return "encoded_kernel"
-        if self.column_names.league and self.start_rating_generator.use_league_quantile:
-            return "sample_collection"
-        if self._collect_prediction_samples:
-            return "sample_collection"
-        if self._can_use_encoded_historical_kernel():
-            return "encoded_kernel"
-        return "array_fallback"
-
-    def _can_use_encoded_historical_kernel(self) -> bool:
+    def _validate_compiled_historical_transform(self, df: pl.DataFrame) -> None:
         cn = self.column_names
         has_playing_time_maps = bool(
             cn.team_players_playing_time or cn.opponent_players_playing_time
         )
         has_row_level_projected_weights = bool(cn.projected_participation_weight)
-        return (
-            not self._rating_mean_adjustment_enabled
-            and self.start_rating_generator.team_weight == 0
-            and (not has_playing_time_maps or has_row_level_projected_weights)
-        )
-
-    def _can_use_direct_encoded_historical_transform(self, df: pl.DataFrame) -> bool:
-        cn = self.column_names
-        return (
-            self._can_use_encoded_historical_kernel()
-            and cn.update_match_id == cn.match_id
-            and not getattr(self, "extra_granularity", [])
-            and cn.player_id in df.columns
-            and cn.team_id in df.columns
-            and cn.match_id in df.columns
-            and cn.start_date in df.columns
-        )
+        unsupported: list[str] = []
+        if self._rating_mean_adjustment_enabled:
+            unsupported.append("rating_mean_adjustment_enabled")
+        if self.start_rating_generator.team_weight != 0:
+            unsupported.append("start_team_weight")
+        if has_playing_time_maps and not has_row_level_projected_weights:
+            unsupported.append("playing-time maps without projected_participation_weight")
+        if getattr(self, "extra_granularity", []):
+            unsupported.append("extra_granularity")
+        missing = [
+            column
+            for column in (cn.player_id, cn.team_id, cn.match_id, cn.start_date)
+            if column not in df.columns
+        ]
+        if missing:
+            unsupported.append(f"missing required columns: {', '.join(missing)}")
+        if unsupported:
+            raise ValueError(
+                "PlayerPerformanceRatingGenerator only supports the compiled historical "
+                f"engine; unsupported configuration: {'; '.join(unsupported)}"
+            )
 
     def _historical_transform_encoded_direct(self, df: pl.DataFrame) -> pl.DataFrame:
         cn = self.column_names
@@ -3454,12 +1920,35 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             df.with_row_index(row_index_col),
             cn.start_date,
             "__day_number",
-        ).sort(["__day_number", cn.match_id, cn.team_id])
+        )
+        if cn.update_match_id != cn.match_id:
+            update_start_day_col = "__spforge_update_start_day"
+            work_df = (
+                work_df.with_columns(
+                    pl.col("__day_number")
+                    .min()
+                    .over(cn.update_match_id)
+                    .alias(update_start_day_col)
+                )
+                .sort(
+                    [
+                        update_start_day_col,
+                        cn.update_match_id,
+                        "__day_number",
+                        cn.match_id,
+                        cn.team_id,
+                    ]
+                )
+                .drop(update_start_day_col)
+            )
+        else:
+            work_df = work_df.sort(["__day_number", cn.match_id, cn.team_id])
         columns = work_df.to_dict(as_series=False)
         row_indices = columns[row_index_col]
         player_values = columns[cn.player_id]
         team_values = columns[cn.team_id]
         match_values = columns[cn.match_id]
+        update_values = columns[cn.update_match_id]
         day_values = columns["__day_number"]
         league_values = columns[cn.league] if cn.league and cn.league in columns else None
         performance_column = columns.get(self.performance_column)
@@ -3489,6 +1978,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         side_match_indices: list[int] = []
         match_day_numbers: list[int] = []
         match_update_values: list[int] = []
+        update_value_to_index: dict[Any, int] = {}
         side_team_ids: list[Any] = []
 
         n_rows = len(row_indices)
@@ -3525,7 +2015,10 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                 raise ValueError("df needs exactly two different team ids per match")
 
             match_day_numbers.append(day_number)
-            match_update_values.append(match_index)
+            update_value = update_values[match_start]
+            if update_value not in update_value_to_index:
+                update_value_to_index[update_value] = len(update_value_to_index)
+            match_update_values.append(update_value_to_index[update_value])
             for team_id, team_start, team_end in teams:
                 side_starts.append(occurrence_position)
                 side_lengths.append(team_end - team_start)
@@ -3737,31 +2230,41 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         player_code_col = "__spforge_player_code"
         match_code_col = "__spforge_match_code"
         team_code_col = "__spforge_team_code"
+        update_code_col = "__spforge_update_code"
         work_df = self._add_day_number(
             df.with_row_index(row_index_col).with_columns(
                 (pl.col(cn.player_id).rank("dense") - 1).cast(pl.Int64).alias(player_code_col),
                 (pl.col(cn.match_id).rank("dense") - 1).cast(pl.Int64).alias(match_code_col),
                 (pl.col(cn.team_id).rank("dense") - 1).cast(pl.Int64).alias(team_code_col),
+                (pl.col(cn.update_match_id).rank("dense") - 1)
+                .cast(pl.Int64)
+                .alias(update_code_col),
             ),
             cn.start_date,
             "__day_number",
+        )
+        update_start_day_col = "__spforge_update_start_day"
+        work_df = (
+            work_df.with_columns(
+                pl.col("__day_number").min().over(update_code_col).alias(update_start_day_col)
+            )
+            .sort(
+                [
+                    update_start_day_col,
+                    update_code_col,
+                    "__day_number",
+                    match_code_col,
+                    team_code_col,
+                ]
+            )
+            .drop(update_start_day_col)
         )
         player_indices = work_df[player_code_col].to_numpy().astype(np.int64, copy=False)
         row_indices = work_df[row_index_col].to_numpy().astype(np.int64, copy=False)
         match_codes = work_df[match_code_col].to_numpy().astype(np.int64, copy=False)
         team_codes = work_df[team_code_col].to_numpy().astype(np.int64, copy=False)
+        update_codes = work_df[update_code_col].to_numpy().astype(np.int64, copy=False)
         day_values = work_df["__day_number"].to_numpy().astype(np.int64, copy=False)
-        if not is_sorted_by_day_match_team(
-            day_numbers=day_values,
-            match_codes=match_codes,
-            team_codes=team_codes,
-        ):
-            work_df = work_df.sort(["__day_number", match_code_col, team_code_col])
-            row_indices = work_df[row_index_col].to_numpy().astype(np.int64, copy=False)
-            player_indices = work_df[player_code_col].to_numpy().astype(np.int64, copy=False)
-            match_codes = work_df[match_code_col].to_numpy().astype(np.int64, copy=False)
-            team_codes = work_df[team_code_col].to_numpy().astype(np.int64, copy=False)
-            day_values = work_df["__day_number"].to_numpy().astype(np.int64, copy=False)
         player_indices, n_players = densify_nonnegative_indices(player_indices)
         player_league_indices, league_names = self._encoded_player_league_indices(
             work_df, player_indices, n_players
@@ -3856,6 +2359,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
                 match_codes=match_codes,
                 team_codes=team_codes,
                 day_numbers=day_values,
+                update_codes=update_codes,
             ),
             performance=performance_values,
             performance_valid=performance_valid_values,
@@ -3924,31 +2428,41 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
         player_code_col = "__spforge_player_code"
         match_code_col = "__spforge_match_code"
         team_code_col = "__spforge_team_code"
+        update_code_col = "__spforge_update_code"
         work_df = self._add_day_number(
             df.with_row_index(row_index_col).with_columns(
                 (pl.col(cn.player_id).rank("dense") - 1).cast(pl.Int64).alias(player_code_col),
                 (pl.col(cn.match_id).rank("dense") - 1).cast(pl.Int64).alias(match_code_col),
                 (pl.col(cn.team_id).rank("dense") - 1).cast(pl.Int64).alias(team_code_col),
+                (pl.col(cn.update_match_id).rank("dense") - 1)
+                .cast(pl.Int64)
+                .alias(update_code_col),
             ),
             cn.start_date,
             "__day_number",
+        )
+        update_start_day_col = "__spforge_update_start_day"
+        work_df = (
+            work_df.with_columns(
+                pl.col("__day_number").min().over(update_code_col).alias(update_start_day_col)
+            )
+            .sort(
+                [
+                    update_start_day_col,
+                    update_code_col,
+                    "__day_number",
+                    match_code_col,
+                    team_code_col,
+                ]
+            )
+            .drop(update_start_day_col)
         )
         row_indices = work_df[row_index_col].to_numpy().astype(np.int64, copy=False)
         player_indices = work_df[player_code_col].to_numpy().astype(np.int64, copy=False)
         match_codes = work_df[match_code_col].to_numpy().astype(np.int64, copy=False)
         team_codes = work_df[team_code_col].to_numpy().astype(np.int64, copy=False)
+        update_codes = work_df[update_code_col].to_numpy().astype(np.int64, copy=False)
         day_values = work_df["__day_number"].to_numpy().astype(np.int64, copy=False)
-        if not is_sorted_by_day_match_team(
-            day_numbers=day_values,
-            match_codes=match_codes,
-            team_codes=team_codes,
-        ):
-            work_df = work_df.sort(["__day_number", match_code_col, team_code_col])
-            row_indices = work_df[row_index_col].to_numpy().astype(np.int64, copy=False)
-            player_indices = work_df[player_code_col].to_numpy().astype(np.int64, copy=False)
-            match_codes = work_df[match_code_col].to_numpy().astype(np.int64, copy=False)
-            team_codes = work_df[team_code_col].to_numpy().astype(np.int64, copy=False)
-            day_values = work_df["__day_number"].to_numpy().astype(np.int64, copy=False)
         player_indices, n_players = densify_nonnegative_indices(player_indices)
         n_teams = int(np.max(team_codes)) + 1 if team_codes.size else 0
         state = self._array_player_state
@@ -4040,6 +2554,7 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             match_codes=match_codes,
             team_codes=team_codes,
             day_numbers=day_values,
+            update_codes=update_codes,
         )
         player_league_indices, league_names = self._encoded_player_league_indices(
             work_df, player_indices, n_players
@@ -4449,142 +2964,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             league_ratings.append(float(self._array_player_state.off_rating[index]))
             generator._player_to_league[player_id] = league
 
-    def _array_team_from_stats(self, stats: list[dict[str, Any]], day_number: int) -> dict:
-        cn = self.column_names
-        state = self._array_player_state
-
-        n_players = len(stats)
-        player_ids: list[str] = []
-        leagues: list[str | None] = []
-        team_playing_time: list[dict[str, float] | None] = []
-        opponent_playing_time: list[dict[str, float] | None] = []
-        indices = np.empty(n_players, dtype=np.int64)
-        ppw_values = np.empty(n_players, dtype=np.float64)
-        pw_values = np.empty(n_players, dtype=np.float64)
-        dpw_values = np.empty(n_players, dtype=np.float64)
-        perf_values = np.empty(n_players, dtype=np.float64)
-        perf_valid = np.empty(n_players, dtype=np.bool_)
-        def_perf_values = np.empty(n_players, dtype=np.float64)
-        def_perf_valid = np.empty(n_players, dtype=np.bool_)
-        extra_values = np.empty((n_players, len(self._performance_features)), dtype=np.float64)
-
-        existing_indices: list[int] = []
-        existing_ppw: list[float] = []
-        pending_new: list[tuple[str, str | None, float]] = []
-        for team_player in stats:
-            pid = team_player[cn.player_id]
-            player_ids.append(pid)
-            league = team_player.get(cn.league, None)
-            leagues.append(league)
-            if _SCALED_PPW in team_player:
-                ppw = float(team_player.get(_SCALED_PPW, 1.0))
-            elif cn.projected_participation_weight:
-                ppw = float(team_player.get(cn.projected_participation_weight, 1.0))
-            else:
-                ppw = 1.0
-            if pid in state.id_to_index:
-                existing_indices.append(state.id_to_index[pid])
-                existing_ppw.append(ppw)
-            else:
-                pending_new.append((pid, league, ppw))
-
-        for pid, league, _ppw in pending_new:
-            start_rating = self._array_start_rating(
-                day_number, league, existing_indices, existing_ppw
-            )
-            state.ensure_player(pid, start_rating, league)
-
-        team_perf_sum = 0.0
-        team_weight_sum = 0.0
-        team_def_sum = 0.0
-        team_def_weight_sum = 0.0
-        for player_index, team_player in enumerate(stats):
-            pid = team_player[cn.player_id]
-            state_index = state.id_to_index[pid]
-            indices[player_index] = state_index
-
-            if _SCALED_PW in team_player:
-                pw = float(team_player.get(_SCALED_PW, 1.0))
-            elif cn.participation_weight:
-                pw = float(team_player.get(cn.participation_weight, 1.0))
-            else:
-                pw = 1.0
-            if _SCALED_PPW in team_player:
-                ppw = float(team_player.get(_SCALED_PPW, pw))
-            elif cn.projected_participation_weight:
-                ppw = float(team_player.get(cn.projected_participation_weight, pw))
-            else:
-                ppw = pw
-            if _SCALED_DPW in team_player:
-                dpw = float(team_player.get(_SCALED_DPW, pw))
-            elif cn.defense_participation_weight:
-                dpw = float(team_player.get(cn.defense_participation_weight, pw))
-            else:
-                dpw = pw
-
-            perf = math.nan
-            valid_perf = False
-            if (
-                self.performance_column in team_player
-                and team_player[self.performance_column] is not None
-            ):
-                perf = float(team_player[self.performance_column])
-                valid_perf = math.isfinite(perf)
-            if valid_perf:
-                team_perf_sum += perf * pw
-                team_weight_sum += pw
-
-            def_perf = math.nan
-            valid_def_perf = False
-            if (
-                self.defense_performance_column
-                and self.defense_performance_column in team_player
-                and team_player[self.defense_performance_column] is not None
-            ):
-                def_perf = float(team_player[self.defense_performance_column])
-                valid_def_perf = math.isfinite(def_perf)
-            if valid_def_perf:
-                team_def_sum += def_perf * dpw
-                team_def_weight_sum += dpw
-
-            ppw_values[player_index] = ppw
-            pw_values[player_index] = pw
-            dpw_values[player_index] = dpw
-            perf_values[player_index] = perf
-            perf_valid[player_index] = valid_perf
-            def_perf_values[player_index] = def_perf
-            def_perf_valid[player_index] = valid_def_perf
-            extra_values[player_index] = self._extract_performance_context_values(team_player)
-            team_playing_time.append(
-                self._get_players_playing_time(team_player, cn.team_players_playing_time)
-            )
-            opponent_playing_time.append(
-                self._get_players_playing_time(team_player, cn.opponent_players_playing_time)
-            )
-
-        return {
-            "player_ids": player_ids,
-            "leagues": leagues,
-            "indices": indices,
-            "off_rating": state.off_rating[indices].copy(),
-            "def_rating": state.def_rating[indices].copy(),
-            "off_confidence": state.off_confidence[indices].copy(),
-            "def_confidence": state.def_confidence[indices].copy(),
-            "performance": perf_values,
-            "performance_valid": perf_valid,
-            "participation_weight": pw_values,
-            "defense_weight": dpw_values,
-            "defense_performance": def_perf_values,
-            "defense_performance_valid": def_perf_valid,
-            "extra_values": extra_values,
-            "ppw": ppw_values,
-            "team_playing_time": team_playing_time,
-            "opponent_playing_time": opponent_playing_time,
-            "team_off_perf": team_perf_sum / team_weight_sum if team_weight_sum else None,
-            "team_mean_def": team_def_sum / team_def_weight_sum if team_def_weight_sum else None,
-            "team_def_all_valid": bool(def_perf_valid.all()) if n_players else False,
-        }
-
     def _array_start_rating(
         self,
         day_number: int,
@@ -4631,191 +3010,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             start_rating_league * (1 - team_weight) + team_weight * adjusted_team_start_rating
         )
 
-    def _array_team_rating(self, indices: np.ndarray, ppw: np.ndarray) -> tuple[float, float]:
-        if indices.size == 0:
-            return 0.0, 0.0
-        state = self._array_player_state
-        if self.column_names.projected_participation_weight and ppw.size:
-            off_sum = 0.0
-            def_sum = 0.0
-            weight_sum = 0.0
-            for item_index, state_index in enumerate(indices):
-                weight = float(ppw[item_index])
-                off_sum += float(state.off_rating[state_index]) * weight
-                if self.use_off_def_split:
-                    def_sum += float(state.def_rating[state_index]) * weight
-                else:
-                    def_sum += float(state.off_rating[state_index]) * weight
-                weight_sum += weight
-            if weight_sum > 0:
-                return off_sum / weight_sum, def_sum / weight_sum
-
-        off_sum = 0.0
-        def_sum = 0.0
-        for state_index in indices:
-            off_sum += float(state.off_rating[state_index])
-            if self.use_off_def_split:
-                def_sum += float(state.def_rating[state_index])
-            else:
-                def_sum += float(state.off_rating[state_index])
-        count = float(indices.size)
-        return off_sum / count, def_sum / count
-
-    def _array_weighted_team_rating(
-        self,
-        team: dict,
-        playing_time: Mapping[str, float] | None,
-        rating_key: str,
-        fallback_rating: float,
-    ) -> float:
-        if not playing_time or not isinstance(playing_time, dict):
-            return float(fallback_rating)
-        weighted_rating = 0.0
-        total_weight = 0.0
-        values = team[rating_key]
-        for index, player_id in enumerate(team["player_ids"]):
-            key = str(player_id)
-            if key not in playing_time:
-                continue
-            weight = float(playing_time[key])
-            weighted_rating += float(values[index]) * weight
-            total_weight += weight
-        return float(fallback_rating) if total_weight <= 0 else weighted_rating / total_weight
-
-    def _array_predict_team_updates(
-        self,
-        *,
-        team: dict,
-        team_rating: float,
-        opponent_rating: float,
-        def_team_rating: float,
-        def_opponent_rating: float,
-        opponent_team: dict,
-        team_def_perf: float | None,
-        team_mean_def: float | None,
-    ) -> MatchPredictionResult:
-        n_players = len(team["player_ids"])
-        off_team_rating = np.empty(n_players, dtype=np.float64)
-        off_opponent_rating = np.empty(n_players, dtype=np.float64)
-        def_team_rating_values = np.empty(n_players, dtype=np.float64)
-        def_opponent_rating_values = np.empty(n_players, dtype=np.float64)
-        for index in range(n_players):
-            off_team_rating[index] = self._array_weighted_team_rating(
-                team,
-                team["team_playing_time"][index],
-                "off_rating",
-                team_rating,
-            )
-            off_opponent_rating[index] = self._array_weighted_team_rating(
-                opponent_team,
-                team["opponent_playing_time"][index],
-                "def_rating",
-                opponent_rating,
-            )
-            def_team_rating_values[index] = self._array_weighted_team_rating(
-                team,
-                team["team_playing_time"][index],
-                "def_rating",
-                def_team_rating,
-            )
-            def_opponent_rating_values[index] = self._array_weighted_team_rating(
-                opponent_team,
-                team["opponent_playing_time"][index],
-                "off_rating",
-                def_opponent_rating,
-            )
-
-        return predict_match_player_changes(
-            compiled_predictor=self._compiled_performance_predictor,
-            off_ratings=team["off_rating"],
-            def_ratings=team["def_rating"],
-            off_confidence=team["off_confidence"],
-            def_confidence=team["def_confidence"],
-            performance=team["performance"],
-            performance_valid=team["performance_valid"],
-            participation_weight=team["participation_weight"],
-            defense_weight=team["defense_weight"],
-            defense_performance=team["defense_performance"],
-            defense_performance_valid=team["defense_performance_valid"],
-            extra_values=team["extra_values"],
-            off_team_rating=off_team_rating,
-            off_opponent_rating=off_opponent_rating,
-            def_team_rating=def_team_rating_values,
-            def_opponent_rating=def_opponent_rating_values,
-            team_defense_performance=math.nan if team_def_perf is None else float(team_def_perf),
-            team_mean_defense_performance=(
-                math.nan if team_mean_def is None else float(team_mean_def)
-            ),
-            use_off_def_split=self.use_off_def_split,
-            rating_change_multiplier_offense=self.rating_change_multiplier_offense,
-            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
-            min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
-            confidence_value_denom=self.confidence_value_denom,
-            confidence_weight=self.confidence_weight,
-        )
-
-    def _apply_array_pending_updates(
-        self,
-        indices: list[int],
-        team_ids: list[str],
-        pre_off_ratings: list[float],
-        off_changes: list[float],
-        def_changes: list[float],
-        off_confidence_weights: list[float],
-        def_confidence_weights: list[float],
-        day_numbers: list[int],
-        leagues: list[str | None],
-    ) -> None:
-        if not indices:
-            return
-        state = self._array_player_state
-        apply_player_rating_updates(
-            off_ratings=state.off_rating,
-            def_ratings=state.def_rating,
-            off_confidence=state.off_confidence,
-            def_confidence=state.def_confidence,
-            off_games=state.off_games,
-            def_games=state.def_games,
-            off_last_day=state.off_last_day,
-            def_last_day=state.def_last_day,
-            player_indices=np.asarray(indices, dtype=np.int64),
-            pre_off_ratings=np.asarray(pre_off_ratings, dtype=np.float64),
-            off_changes=np.asarray(off_changes, dtype=np.float64),
-            def_changes=np.asarray(def_changes, dtype=np.float64),
-            off_confidence_weights=np.asarray(off_confidence_weights, dtype=np.float64),
-            def_confidence_weights=np.asarray(def_confidence_weights, dtype=np.float64),
-            day_numbers=np.asarray(day_numbers, dtype=np.int64),
-            confidence_max_days=float(self.confidence_max_days),
-            confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
-            confidence_max_sum=float(self.confidence_max_sum),
-        )
-        for index, team_id, pre_rating, off_change, day_number, league in zip(
-            indices,
-            team_ids,
-            pre_off_ratings,
-            off_changes,
-            day_numbers,
-            leagues,
-            strict=True,
-        ):
-            state.most_recent_team_ids[index] = team_id
-            self.start_rating_generator.update_player_rating(
-                player_id=state.ids[index],
-                day_number=day_number,
-                league=league,
-                pre_match_rating_value=pre_rating,
-                rating_change_value=off_change,
-            )
-
-        self._matches_since_last_adjustment_check += 1
-        if (
-            self._rating_mean_adjustment_enabled
-            and self._matches_since_last_adjustment_check
-            >= self._rating_mean_adjustment_check_frequency
-        ):
-            self._apply_array_rating_mean_adjustment(day_numbers[-1])
-            self._matches_since_last_adjustment_check = 0
-
     def _apply_array_rating_mean_adjustment(self, current_day_number: int) -> None:
         if not self._rating_mean_adjustment_enabled:
             return
@@ -4837,143 +3031,6 @@ class PlayerPerformanceRatingGenerator(PlayerRatingGenerator):
             ArrayRatingMapping(self._array_player_state, use_defense_rating=False),
             ArrayRatingMapping(self._array_player_state, use_defense_rating=True),
         )
-
-    def _calculate_collection_player_updates_numba(
-        self,
-        *,
-        collection: PreMatchPlayersCollection,
-        team_id: str,
-        off_team: _PreMatchTeamView,
-        off_opponent_team: _PreMatchTeamView,
-        def_team: _PreMatchTeamView,
-        def_opponent_team: _PreMatchTeamView,
-        team_def_perf: float | None,
-        team_mean_def: float | None,
-        day_number: int,
-    ) -> list[tuple[str, str, float, float, float, float, float, float, int, str | None]]:
-        players = collection.pre_match_player_ratings
-        n_players = len(players)
-        if n_players == 0:
-            return []
-        self._ensure_compiled_performance_predictor()
-
-        off_ratings = np.empty(n_players, dtype=np.float64)
-        def_ratings = np.empty(n_players, dtype=np.float64)
-        off_confidence = np.empty(n_players, dtype=np.float64)
-        def_confidence = np.empty(n_players, dtype=np.float64)
-        performance = np.empty(n_players, dtype=np.float64)
-        performance_valid = np.empty(n_players, dtype=np.bool_)
-        participation_weight = np.empty(n_players, dtype=np.float64)
-        defense_weight = np.empty(n_players, dtype=np.float64)
-        defense_performance = np.empty(n_players, dtype=np.float64)
-        defense_performance_valid = np.empty(n_players, dtype=np.bool_)
-        extra_values = np.empty((n_players, len(self._performance_features)), dtype=np.float64)
-        off_team_rating = np.empty(n_players, dtype=np.float64)
-        off_opponent_rating = np.empty(n_players, dtype=np.float64)
-        def_team_rating = np.empty(n_players, dtype=np.float64)
-        def_opponent_rating = np.empty(n_players, dtype=np.float64)
-
-        player_ids = []
-        leagues = []
-        for index, player in enumerate(players):
-            pid = player.id
-            player_ids.append(pid)
-            leagues.append(player.league)
-            off_state = self._player_off_ratings[pid]
-            def_state = self._player_def_ratings[pid]
-            off_ratings[index] = float(off_state.rating_value)
-            def_ratings[index] = float(def_state.rating_value)
-            off_confidence[index] = float(off_state.confidence_sum)
-            def_confidence[index] = float(def_state.confidence_sum)
-
-            perf_value = player.match_performance.performance_value
-            if perf_value is not None and math.isfinite(float(perf_value)):
-                performance[index] = float(perf_value)
-                performance_valid[index] = True
-            else:
-                performance[index] = math.nan
-                performance_valid[index] = False
-
-            participation_weight[index] = float(player.match_performance.participation_weight)
-            def_weight = player.match_performance.defense_participation_weight
-            defense_weight[index] = math.nan if def_weight is None else float(def_weight)
-
-            def_perf = player.match_performance.defense_performance_value
-            if def_perf is not None and math.isfinite(float(def_perf)):
-                defense_performance[index] = float(def_perf)
-                defense_performance_valid[index] = True
-            else:
-                defense_performance[index] = math.nan
-                defense_performance_valid[index] = False
-
-            extra_values[index] = self._extract_performance_context_values(player.other)
-            off_team_rating[index] = self._weighted_team_rating(
-                off_team,
-                player.match_performance.team_players_playing_time,
-            )
-            off_opponent_rating[index] = self._weighted_team_rating(
-                off_opponent_team,
-                player.match_performance.opponent_players_playing_time,
-            )
-            def_team_rating[index] = self._weighted_team_rating(
-                def_team,
-                player.match_performance.team_players_playing_time,
-            )
-            def_opponent_rating[index] = self._weighted_team_rating(
-                def_opponent_team,
-                player.match_performance.opponent_players_playing_time,
-            )
-
-        result: MatchPredictionResult = predict_match_player_changes(
-            compiled_predictor=self._compiled_performance_predictor,
-            off_ratings=off_ratings,
-            def_ratings=def_ratings,
-            off_confidence=off_confidence,
-            def_confidence=def_confidence,
-            performance=performance,
-            performance_valid=performance_valid,
-            participation_weight=participation_weight,
-            defense_weight=defense_weight,
-            defense_performance=defense_performance,
-            defense_performance_valid=defense_performance_valid,
-            extra_values=extra_values,
-            off_team_rating=off_team_rating,
-            off_opponent_rating=off_opponent_rating,
-            def_team_rating=def_team_rating,
-            def_opponent_rating=def_opponent_rating,
-            team_defense_performance=math.nan if team_def_perf is None else float(team_def_perf),
-            team_mean_defense_performance=(
-                math.nan if team_mean_def is None else float(team_mean_def)
-            ),
-            use_off_def_split=self.use_off_def_split,
-            rating_change_multiplier_offense=self.rating_change_multiplier_offense,
-            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
-            min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
-            confidence_value_denom=self.confidence_value_denom,
-            confidence_weight=self.confidence_weight,
-        )
-
-        updates = []
-        for index, pid in enumerate(player_ids):
-            off_change = float(result.offense_changes[index])
-            def_change = float(result.defense_changes[index])
-            if math.isnan(off_change) or math.isnan(def_change):
-                raise ValueError(f"NaN player rating change for player_id={pid}")
-            updates.append(
-                (
-                    pid,
-                    team_id,
-                    float(off_ratings[index]),
-                    float(def_ratings[index]),
-                    float(result.predicted_offense[index]),
-                    float(result.predicted_defense[index]),
-                    off_change,
-                    def_change,
-                    day_number,
-                    leagues[index],
-                )
-            )
-        return updates
 
     @to_polars
     @nw.narwhalify
@@ -5468,14 +3525,6 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
                     self._performance_features,
                 )
             )
-
-    def _historical_transform_mode(self, df: pl.DataFrame) -> _HistoricalTransformMode:
-        mode = super()._historical_transform_mode(df)
-        if mode != "direct_encoded":
-            raise ValueError(
-                "Staged player performance ratings require the direct encoded historical path"
-            )
-        return mode
 
     def _extract_performance_context_values(self, source: Mapping[str, Any] | None) -> np.ndarray:
         values = dict(source or {})

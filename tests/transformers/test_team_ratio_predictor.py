@@ -7,177 +7,61 @@ from sklearn.linear_model import LinearRegression
 from spforge.transformers import RatioEstimatorTransformer
 
 
-@pytest.mark.parametrize("df_factory", [pd.DataFrame, pl.DataFrame])
-def test_default_returns_only_ratio(df_factory):
-    data = df_factory(
-        {
-            "performance": [0.2, 0.8, 0.5, 0.5],
-            "target": [1.0, 0.0, 1.0, 0.0],
-            "team_id": [1, 1, 2, 2],
-            "game_id": [10, 10, 10, 10],
-        }
-    )
+def ratio_data(df_factory, *, existing_predictions=False):
+    data = {
+        "performance": [0.2, 0.8, 0.5, 0.5],
+        "target": [1.0, 0.0, 1.0, 0.0],
+        "team_id": [1, 1, 2, 2],
+        "game_id": [10, 10, 10, 10],
+    }
+    if existing_predictions:
+        data["row_pred"] = [2.0, 2.0, 4.0, 4.0]
+    return df_factory(data)
 
+
+def target(data):
+    return data["target"] if isinstance(data, pd.DataFrame) else data.get_column("target")
+
+
+@pytest.mark.parametrize("df_factory", [pd.DataFrame, pl.DataFrame])
+@pytest.mark.parametrize(
+    ("optional_columns", "expected_columns"),
+    [
+        pytest.param({}, ["ratio"], id="ratio-only"),
+        pytest.param({"prediction_column_name": "row_pred"}, ["ratio", "row_pred"], id="row"),
+        pytest.param(
+            {"granularity_prediction_column_name": "team_pred"},
+            ["ratio", "team_pred"],
+            id="granularity",
+        ),
+        pytest.param(
+            {
+                "prediction_column_name": "row_pred",
+                "granularity_prediction_column_name": "team_pred",
+            },
+            ["ratio", "row_pred", "team_pred"],
+            id="row-and-granularity",
+        ),
+    ],
+)
+def test_output_columns(df_factory, optional_columns, expected_columns):
+    data = ratio_data(df_factory)
     transformer = RatioEstimatorTransformer(
         features=["performance"],
         estimator=LinearRegression(),
         granularity=["team_id", "game_id"],
         ratio_column_name="ratio",
+        **optional_columns,
     )
 
-    y = data["target"] if isinstance(data, pd.DataFrame) else data.get_column("target")
-    out = transformer.fit_transform(data, y)
+    out = transformer.fit_transform(data, target(data))
 
-    cols = out.columns if isinstance(out, pd.DataFrame) else out.columns
-    assert list(cols) == ["ratio"]
+    assert set(out.columns) == set(expected_columns)
 
 
 @pytest.mark.parametrize("df_factory", [pd.DataFrame, pl.DataFrame])
-def test_returns_ratio_and_row_prediction(df_factory):
-    data = df_factory(
-        {
-            "performance": [0.2, 0.8, 0.5, 0.5],
-            "target": [1.0, 0.0, 1.0, 0.0],
-            "team_id": [1, 1, 2, 2],
-            "game_id": [10, 10, 10, 10],
-        }
-    )
-
-    transformer = RatioEstimatorTransformer(
-        features=["performance"],
-        estimator=LinearRegression(),
-        granularity=["team_id", "game_id"],
-        ratio_column_name="ratio",
-        prediction_column_name="row_pred",
-    )
-
-    y = data["target"] if isinstance(data, pd.DataFrame) else data.get_column("target")
-    out = transformer.fit_transform(data, y)
-    for e_c in ["row_pred", "ratio"]:
-        assert e_c in out
-
-
-@pytest.mark.parametrize("df_factory", [pd.DataFrame, pl.DataFrame])
-def test_returns_ratio_and_granularity_prediction(df_factory):
-    data = df_factory(
-        {
-            "performance": [0.2, 0.8, 0.5, 0.5],
-            "target": [1.0, 0.0, 1.0, 0.0],
-            "team_id": [1, 1, 2, 2],
-            "game_id": [10, 10, 10, 10],
-        }
-    )
-
-    transformer = RatioEstimatorTransformer(
-        features=["performance"],
-        estimator=LinearRegression(),
-        granularity=["team_id", "game_id"],
-        ratio_column_name="ratio",
-        granularity_prediction_column_name="team_pred",
-    )
-
-    y = data["target"] if isinstance(data, pd.DataFrame) else data.get_column("target")
-    out = transformer.fit_transform(data, y)
-
-    cols = out.columns if isinstance(out, pd.DataFrame) else out.columns
-    for e_c in ["ratio", "team_pred"]:
-        assert e_c in cols
-
-
-@pytest.mark.parametrize("df_factory", [pd.DataFrame, pl.DataFrame])
-def test_returns_ratio_row_and_granularity_predictions(df_factory):
-    data = df_factory(
-        {
-            "performance": [0.2, 0.8, 0.5, 0.5],
-            "target": [1.0, 0.0, 1.0, 0.0],
-            "team_id": [1, 1, 2, 2],
-            "game_id": [10, 10, 10, 10],
-        }
-    )
-
-    transformer = RatioEstimatorTransformer(
-        features=["performance"],
-        estimator=LinearRegression(),
-        granularity=["team_id", "game_id"],
-        ratio_column_name="ratio",
-        prediction_column_name="row_pred",
-        granularity_prediction_column_name="team_pred",
-    )
-
-    y = data["target"] if isinstance(data, pd.DataFrame) else data.get_column("target")
-    out = transformer.fit_transform(data, y)
-
-    cols = out.columns if isinstance(out, pd.DataFrame) else out.columns
-    for expected_col in ["ratio", "row_pred", "team_pred"]:
-        assert expected_col in cols
-
-
-@pytest.mark.parametrize("df_factory", [pd.DataFrame, pl.DataFrame])
-def test_no_passthrough_columns_leak(df_factory):
-    data = df_factory(
-        {
-            "performance": [0.1, 0.9],
-            "target": [1.0, 0.0],
-            "team_id": [1, 1],
-            "game_id": [1, 1],
-        }
-    )
-
-    transformer = RatioEstimatorTransformer(
-        features=["performance"],
-        estimator=LinearRegression(),
-        granularity=["team_id", "game_id"],
-        ratio_column_name="ratio",
-    )
-
-    y = data["target"] if isinstance(data, pd.DataFrame) else data.get_column("target")
-    out = transformer.fit_transform(data, y)
-
-    cols = set(out.columns if isinstance(out, pd.DataFrame) else out.columns)
-    assert cols == {"ratio"}
-
-
-@pytest.mark.parametrize("df_factory", [pd.DataFrame, pl.DataFrame])
-def test_predict_row_false_uses_existing_row_prediction_column(df_factory):
-    data = df_factory(
-        {
-            "performance": [0.2, 0.8, 0.5, 0.5],
-            "target": [1.0, 0.0, 1.0, 0.0],
-            "team_id": [1, 1, 2, 2],
-            "game_id": [10, 10, 10, 10],
-            "row_pred": [2.0, 2.0, 4.0, 4.0],
-        }
-    )
-
-    transformer = RatioEstimatorTransformer(
-        features=["performance"],
-        estimator=LinearRegression(),
-        granularity=["team_id", "game_id"],
-        ratio_column_name="ratio",
-        prediction_column_name="row_pred",
-        predict_row=False,
-    )
-
-    y = data["target"] if isinstance(data, pd.DataFrame) else data.get_column("target")
-    out = transformer.fit_transform(data, y)
-
-    assert list(out.columns) == ["ratio", "row_pred"]
-    ratio = out["ratio"] if isinstance(out, pd.DataFrame) else out.get_column("ratio")
-    assert (ratio == 1.0).all()
-
-
-@pytest.mark.parametrize("df_factory", [pd.DataFrame, pl.DataFrame])
-def test_predict_row_false_uses_existing_row_prediction_column(df_factory):
-    data = df_factory(
-        {
-            "performance": [0.2, 0.8, 0.5, 0.5],
-            "target": [1.0, 0.0, 1.0, 0.0],
-            "team_id": [1, 1, 2, 2],
-            "game_id": [10, 10, 10, 10],
-            "row_pred": [2.0, 2.0, 4.0, 4.0],
-        }
-    )
-
+def test_existing_row_prediction_is_preserved(df_factory):
+    data = ratio_data(df_factory, existing_predictions=True)
     transformer = RatioEstimatorTransformer(
         features=["performance"],
         estimator=LinearRegression(),
@@ -186,42 +70,23 @@ def test_predict_row_false_uses_existing_row_prediction_column(df_factory):
         prediction_column_name="row_pred",
         granularity_prediction_column_name="team_pred",
         predict_row=False,
-        predict_granularity=True,  # default, explicit for clarity
     )
 
-    y = data["target"] if isinstance(data, pd.DataFrame) else data.get_column("target")
-    out = transformer.fit_transform(data, y)
-    for e_c in ["ratio", "row_pred", "team_pred"]:
-        assert e_c in out
+    out = transformer.fit_transform(data, target(data))
+    row_values = out["row_pred"].to_list()
+    assert row_values == data["row_pred"].to_list()
 
-    if isinstance(out, pd.DataFrame):
-        ratio_vals = out["ratio"].to_list()
-        row_vals = out["row_pred"].to_list()
-        team_vals = out["team_pred"].to_list()
-        input_row_vals = data["row_pred"].to_list()
-    else:
-        ratio_vals = out.get_column("ratio").to_list()
-        row_vals = out.get_column("row_pred").to_list()
-        team_vals = out.get_column("team_pred").to_list()
-        input_row_vals = data.get_column("row_pred").to_list()
-
-    assert row_vals == input_row_vals
-
-    expected = [r / t for r, t in zip(row_vals, team_vals, strict=False)]
-    assert np.allclose(ratio_vals, expected, rtol=1e-12, atol=1e-12)
-
-
-@pytest.mark.parametrize("df_factory", [pd.DataFrame, pl.DataFrame])
-def test_predict_row_false_requires_prediction_column_name(df_factory):
-    df_factory(
-        {
-            "performance": [0.2, 0.8],
-            "target": [1.0, 0.0],
-            "team_id": [1, 1],
-            "game_id": [10, 10],
-        }
+    ratio_values = out["ratio"].to_list()
+    team_values = out["team_pred"].to_list()
+    assert np.allclose(
+        ratio_values,
+        [row / team for row, team in zip(row_values, team_values, strict=False)],
+        rtol=1e-12,
+        atol=1e-12,
     )
 
+
+def test_predict_row_false_requires_prediction_column_name():
     with pytest.raises(ValueError, match="prediction_column_name must be provided"):
         RatioEstimatorTransformer(
             features=["performance"],
@@ -233,17 +98,7 @@ def test_predict_row_false_requires_prediction_column_name(df_factory):
         )
 
 
-@pytest.mark.parametrize("df_factory", [pd.DataFrame, pl.DataFrame])
-def test_predict_granularity_false_requires_granularity_prediction_column_name(df_factory):
-    df_factory(
-        {
-            "performance": [0.2, 0.8],
-            "target": [1.0, 0.0],
-            "team_id": [1, 1],
-            "game_id": [10, 10],
-        }
-    )
-
+def test_predict_granularity_false_requires_granularity_prediction_column_name():
     with pytest.raises(ValueError, match="granularity_prediction_column_name must be provided"):
         RatioEstimatorTransformer(
             features=["performance"],

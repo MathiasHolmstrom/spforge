@@ -1,6 +1,7 @@
 import copy
 import logging
 import math
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -14,7 +15,7 @@ from spforge.hyperparameter_tuning._default_search_spaces import (
     get_default_search_space,
 )
 from spforge.hyperparameter_tuning._param_spec import ParamSpec as ParamSpec
-from spforge.ratings import PlayerRatingGenerator, TeamRatingGenerator
+from spforge.ratings import PlayerPerformanceRatingGenerator, TeamRatingGenerator
 from spforge.scorer import BaseScorer
 
 logger = logging.getLogger(__name__)
@@ -98,7 +99,7 @@ class RatingHyperparameterTuner:
 
     def __init__(
         self,
-        rating_generator: PlayerRatingGenerator | TeamRatingGenerator,
+        rating_generator: PlayerPerformanceRatingGenerator | TeamRatingGenerator,
         cross_validator: MatchKFoldCrossValidator,
         scorer: BaseScorer,
         direction: Literal["minimize", "maximize"],
@@ -459,6 +460,7 @@ class EstimatorHyperparameterTuner:
         sampler: optuna.samplers.BaseSampler | None = None,
         pruner: optuna.pruners.BasePruner | None = None,
         boosting_stage_config: BoostingStageConfig | None = None,
+        callbacks: Sequence[Callable[[optuna.Study, optuna.trial.FrozenTrial], None]] | None = None,
     ):
         self.estimator = estimator
         self.cross_validator = cross_validator
@@ -475,6 +477,7 @@ class EstimatorHyperparameterTuner:
         self.sampler = sampler
         self.pruner = pruner
         self.boosting_stage_config = boosting_stage_config
+        self.callbacks = callbacks
 
         if direction not in ["minimize", "maximize"]:
             raise ValueError(f"direction must be 'minimize' or 'maximize', got: {direction}")
@@ -532,6 +535,7 @@ class EstimatorHyperparameterTuner:
             n_jobs=self.n_jobs,
             timeout=self.timeout,
             show_progress_bar=self.show_progress_bar,
+            callbacks=self.callbacks,
         )
 
         return OptunaResult(
@@ -617,6 +621,7 @@ class EstimatorHyperparameterTuner:
             n_jobs=self.n_jobs,
             timeout=self.timeout,
             show_progress_bar=self.show_progress_bar,
+            callbacks=self.callbacks,
         )
 
         structural_winner = dict(study.best_trial.params)
@@ -646,6 +651,7 @@ class EstimatorHyperparameterTuner:
                 n_jobs=1,
                 timeout=self.timeout,
                 show_progress_bar=False,
+                callbacks=self.callbacks,
             )
             remaining_budget -= 1
             attempted_iterations.add(iterations)

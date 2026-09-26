@@ -4,8 +4,7 @@ from sklearn.linear_model import LogisticRegression
 from examples import get_sub_sample_nba_data
 from spforge.autopipeline import AutoPipeline
 from spforge.data_structures import ColumnNames
-from spforge.ratings import RatingKnownFeatures
-from spforge.ratings._player_rating import PlayerRatingGenerator
+from spforge.ratings import PlayerPerformanceRatingGenerator, RatingKnownFeatures
 
 df = get_sub_sample_nba_data(as_pandas=False, as_polars=True)
 
@@ -50,9 +49,12 @@ future_df = df.filter(pl.col(column_names.match_id).is_in(most_recent_10_games))
 # In contrast to a typical Elo, ratings will follow players.
 
 
-rating_generator = PlayerRatingGenerator(
+rating_generator = PlayerPerformanceRatingGenerator(
     performance_column="won",
-    rating_change_multiplier=30,
+    performance_coefficients={"player_rating": 1.0, "opponent_team_rating": 0.0},
+    target_model="logistic",
+    rating_change_multiplier_offense=0.05,
+    rating_change_multiplier_defense=0.05,
     column_names=column_names,
     non_predictor_features_out=[RatingKnownFeatures.PLAYER_RATING],
 )

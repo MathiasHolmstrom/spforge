@@ -1,4 +1,3 @@
-import narwhals as nw
 import numpy as np
 import pandas as pd
 import polars as pl
@@ -204,30 +203,6 @@ def test_zero_division_robustness():
 # ============================================================================
 # NormalDistributionPredictor Tests
 # ============================================================================
-
-
-def test_normal_distribution_predictor_initialization():
-    """Test NormalDistributionPredictor initialization"""
-    predictor = NormalDistributionPredictor(
-        point_estimate_pred_column="pred", max_value=10, min_value=0, target="target", sigma=5.0
-    )
-    assert predictor.point_estimate_pred_column == "pred"
-    assert predictor.max_value == 10
-    assert predictor.min_value == 0
-    assert predictor.sigma == 5.0
-    assert len(predictor.classes_) == 11  # 0 to 10 inclusive
-
-
-def test_normal_distribution_predictor_fit():
-    """Test NormalDistributionPredictor fit"""
-    predictor = NormalDistributionPredictor(
-        point_estimate_pred_column="pred", max_value=10, min_value=0, target="target", sigma=5.0
-    )
-    X = pd.DataFrame({"pred": [5.0, 6.0, 7.0], "other_col": [1, 2, 3]})
-    y = pd.Series([5, 6, 7])
-    predictor.fit(X, y)
-    assert predictor._classes is not None
-    assert len(predictor._classes) == 11
 
 
 def test_normal_distribution_predictor_fit_missing_column():

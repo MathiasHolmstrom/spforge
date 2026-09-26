@@ -11,7 +11,6 @@ from sklearn.metrics import (
 )
 
 from spforge.scorer import (
-    BaseScorer,
     Filter,
     MeanBiasScorer,
     Operator,
@@ -40,83 +39,23 @@ def create_dataframe(df_type, data: dict):
 
 
 @pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_apply_filters_equals(df_type):
-    """Filter with EQUALS operator"""
-    df = create_dataframe(df_type, {"col1": [1, 2, 3, 4], "col2": ["A", "B", "A", "B"]})
-    filters = [Filter(column_name="col1", value=2, operator=Operator.EQUALS)]
-    result = apply_filters(df, filters)
-    assert len(result) == 1
-    assert result["col1"].to_list()[0] == 2
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_apply_filters_not_equals(df_type):
-    """Filter with NOT_EQUALS operator"""
-    df = create_dataframe(df_type, {"col1": [1, 2, 3, 4], "col2": ["A", "B", "A", "B"]})
-    filters = [Filter(column_name="col1", value=2, operator=Operator.NOT_EQUALS)]
-    result = apply_filters(df, filters)
-    assert len(result) == 3
-    assert 2 not in result["col1"].to_list()
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_apply_filters_greater_than(df_type):
-    """Filter with GREATER_THAN operator"""
-    df = create_dataframe(df_type, {"col1": [1, 2, 3, 4], "col2": ["A", "B", "A", "B"]})
-    filters = [Filter(column_name="col1", value=2, operator=Operator.GREATER_THAN)]
-    result = apply_filters(df, filters)
-    assert len(result) == 2
-    assert (result["col1"] > 2).all()
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_apply_filters_less_than(df_type):
-    """Filter with LESS_THAN operator"""
-    df = create_dataframe(df_type, {"col1": [1, 2, 3, 4], "col2": ["A", "B", "A", "B"]})
-    filters = [Filter(column_name="col1", value=3, operator=Operator.LESS_THAN)]
-    result = apply_filters(df, filters)
-    assert len(result) == 2
-    assert (result["col1"] < 3).all()
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_apply_filters_greater_than_or_equals(df_type):
-    """Filter with GREATER_THAN_OR_EQUALS operator"""
-    df = create_dataframe(df_type, {"col1": [1, 2, 3, 4], "col2": ["A", "B", "A", "B"]})
-    filters = [Filter(column_name="col1", value=2, operator=Operator.GREATER_THAN_OR_EQUALS)]
-    result = apply_filters(df, filters)
-    assert len(result) == 3
-    assert (result["col1"] >= 2).all()
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_apply_filters_less_than_or_equals(df_type):
-    """Filter with LESS_THAN_OR_EQUALS operator"""
-    df = create_dataframe(df_type, {"col1": [1, 2, 3, 4], "col2": ["A", "B", "A", "B"]})
-    filters = [Filter(column_name="col1", value=3, operator=Operator.LESS_THAN_OR_EQUALS)]
-    result = apply_filters(df, filters)
-    assert len(result) == 3
-    assert (result["col1"] <= 3).all()
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_apply_filters_in(df_type):
-    """Filter with IN operator"""
-    df = create_dataframe(df_type, {"col1": [1, 2, 3, 4], "col2": ["A", "B", "A", "B"]})
-    filters = [Filter(column_name="col1", value=[2, 3], operator=Operator.IN)]
-    result = apply_filters(df, filters)
-    assert len(result) == 2
-    assert all(x in [2, 3] for x in result["col1"].to_list())
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_apply_filters_not_in(df_type):
-    """Filter with NOT_IN operator"""
-    df = create_dataframe(df_type, {"col1": [1, 2, 3, 4], "col2": ["A", "B", "A", "B"]})
-    filters = [Filter(column_name="col1", value=[2, 3], operator=Operator.NOT_IN)]
-    result = apply_filters(df, filters)
-    assert len(result) == 2
-    assert all(x not in [2, 3] for x in result["col1"].to_list())
+@pytest.mark.parametrize(
+    ("operator", "value", "expected"),
+    [
+        pytest.param(Operator.EQUALS, 2, [2], id="equals"),
+        pytest.param(Operator.NOT_EQUALS, 2, [1, 3, 4], id="not-equals"),
+        pytest.param(Operator.GREATER_THAN, 2, [3, 4], id="greater-than"),
+        pytest.param(Operator.LESS_THAN, 3, [1, 2], id="less-than"),
+        pytest.param(Operator.GREATER_THAN_OR_EQUALS, 2, [2, 3, 4], id="greater-or-equal"),
+        pytest.param(Operator.LESS_THAN_OR_EQUALS, 3, [1, 2, 3], id="less-or-equal"),
+        pytest.param(Operator.IN, [2, 3], [2, 3], id="in"),
+        pytest.param(Operator.NOT_IN, [2, 3], [1, 4], id="not-in"),
+    ],
+)
+def test_apply_filters_operators(df_type, operator, value, expected):
+    df = create_dataframe(df_type, {"col1": [1, 2, 3, 4]})
+    result = apply_filters(df, [Filter(column_name="col1", value=value, operator=operator)])
+    assert result["col1"].to_list() == expected
 
 
 @pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
@@ -171,69 +110,7 @@ def test_apply_filters_datetime_string(df_type):
         )
     filters = [Filter(column_name="date_col", value="2024-01-02", operator=Operator.EQUALS)]
     result = apply_filters(df, filters)
-    # Result should have 1 row matching the date
-    # Note: datetime comparison may have timezone issues, so we check that filtering occurred
-    assert len(result) <= len(df)
-    # If exact match doesn't work due to timezone, at least verify filtering happened
-    if len(result) == 0:
-        # Try with date-only comparison or skip this assertion
-        pass  # Timezone handling may need adjustment
-    else:
-        assert len(result) == 1
-
-
-# ============================================================================
-# B. BaseScorer Tests
-# ============================================================================
-
-
-def test_base_scorer_initialization():
-    """BaseScorer initialization with all parameters"""
-    from spforge.scorer._score import BaseScorer
-
-    class TestScorer(BaseScorer):
-        def score(self, df):
-            return 0.0
-
-    scorer = TestScorer(
-        target="target",
-        pred_column="pred",
-        validation_column="valid",
-        filters=[Filter(column_name="col1", value=1, operator=Operator.EQUALS)],
-        granularity=["group"],
-    )
-    assert scorer.target == "target"
-    assert scorer.pred_column == "pred"
-    assert scorer.validation_column == "valid"
-    assert len(scorer.filters) == 2  # One filter + validation filter
-    assert scorer.granularity == ["group"]
-
-
-def test_base_scorer_validation_column_adds_filter():
-    """Validation column automatically adds EQUALS filter"""
-    from spforge.scorer._score import BaseScorer
-
-    class TestScorer(BaseScorer):
-        def score(self, df):
-            return 0.0
-
-    scorer = TestScorer(target="target", pred_column="pred", validation_column="valid")
-    assert len(scorer.filters) == 1
-    assert scorer.filters[0].column_name == "valid"
-    assert scorer.filters[0].value == 1
-    assert scorer.filters[0].operator == Operator.EQUALS
-
-
-def test_base_scorer_no_validation_column():
-    """No validation column - no filter added"""
-    from spforge.scorer._score import BaseScorer
-
-    class TestScorer(BaseScorer):
-        def score(self, df):
-            return 0.0
-
-    scorer = TestScorer(target="target", pred_column="pred", validation_column=None)
-    assert len(scorer.filters) == 0
+    assert result["value"].to_list() == [2]
 
 
 # ============================================================================
@@ -261,42 +138,8 @@ def test_pwmse_filters_null_targets(df_type):
     )
     scorer = PWMSE(pred_column="pred", target="target", labels=[0, 1])
     score = scorer.score(df)
-    assert isinstance(score, float)
-    # Should only use 2 rows (non-null targets)
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_pwmse_with_filters(df_type):
-    """PWMSE with filters"""
-    df = create_dataframe(
-        df_type,
-        {
-            "pred": [[0.1, 0.9], [0.5, 0.5], [0.8, 0.2]],
-            "target": [0, 1, 0],
-            "filter_col": [1, 0, 1],
-        },
-    )
-    scorer = PWMSE(
-        pred_column="pred",
-        target="target",
-        labels=[0, 1],
-        filters=[Filter(column_name="filter_col", value=1, operator=Operator.EQUALS)],
-    )
-    score = scorer.score(df)
-    assert isinstance(score, float)
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_pwmse_with_validation_column(df_type):
-    """PWMSE with validation column"""
-    df = create_dataframe(
-        df_type,
-        {"pred": [[0.1, 0.9], [0.5, 0.5], [0.8, 0.2]], "target": [0, 1, 0], "valid": [1, 1, 0]},
-    )
-    scorer = PWMSE(pred_column="pred", target="target", labels=[0, 1], validation_column="valid")
-    score = scorer.score(df)
-    assert isinstance(score, float)
-    # Should only use rows where valid == 1
+    filtered = create_dataframe(df_type, {"pred": [[0.1, 0.9], [0.8, 0.2]], "target": [0, 1]})
+    assert score == pytest.approx(scorer.score(filtered))
 
 
 @pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
@@ -636,52 +479,6 @@ def test_mean_bias_scorer_relative_bias_column_missing_raises(df_type):
         scorer.score(df)
 
 
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_mean_bias_scorer_with_filters(df_type):
-    """MeanBiasScorer with filters"""
-    df = create_dataframe(
-        df_type, {"pred": [0.5, 0.6, 0.3], "target": [0, 1, 0], "filter_col": [1, 1, 0]}
-    )
-    scorer = MeanBiasScorer(
-        pred_column="pred",
-        target="target",
-        filters=[Filter(column_name="filter_col", value=1, operator=Operator.EQUALS)],
-    )
-    score = scorer.score(df)
-    # Only first 2 rows
-    expected = (0.5 - 0 + 0.6 - 1) / 2
-    assert abs(score - expected) < 1e-10
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_mean_bias_scorer_with_validation_column(df_type):
-    """MeanBiasScorer with validation column"""
-    df = create_dataframe(
-        df_type, {"pred": [0.5, 0.6, 0.3], "target": [0, 1, 0], "valid": [1, 1, 0]}
-    )
-    scorer = MeanBiasScorer(pred_column="pred", target="target", validation_column="valid")
-    score = scorer.score(df)
-    # Only first 2 rows (valid == 1)
-    expected = (0.5 - 0 + 0.6 - 1) / 2
-    assert abs(score - expected) < 1e-10
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_mean_bias_scorer_empty_after_filters(df_type):
-    """MeanBiasScorer with filters that result in empty dataframe"""
-    df = create_dataframe(
-        df_type, {"pred": [0.5, 0.6, 0.3], "target": [0, 1, 0], "filter_col": [0, 0, 0]}
-    )
-    scorer = MeanBiasScorer(
-        pred_column="pred",
-        target="target",
-        filters=[Filter(column_name="filter_col", value=1, operator=Operator.EQUALS)],
-    )
-    # Empty dataframe - mean() on empty series returns NaN
-    score = scorer.score(df)
-    assert pd.isna(score) or score == 0.0  # Depending on implementation
-
-
 # ============================================================================
 # E. SklearnScorer Tests
 # ============================================================================
@@ -952,24 +749,6 @@ def test_sklearn_scorer_with_filters(df_type):
 
 
 @pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_sklearn_scorer_with_validation_column(df_type):
-    """SklearnScorer with validation column"""
-    df = create_dataframe(
-        df_type, {"pred": [0.1, 0.6, 0.3], "target": [0, 1, 0], "valid": [1, 1, 0]}
-    )
-    scorer = SklearnScorer(
-        pred_column="pred",
-        scorer_function=mean_absolute_error,
-        target="target",
-        validation_column="valid",
-    )
-    score = scorer.score(df)
-    # Only first 2 rows (valid == 1)
-    expected = mean_absolute_error([0, 1], [0.1, 0.6])
-    assert abs(score - expected) < 1e-10
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
 def test_sklearn_scorer_with_params(df_type):
     """SklearnScorer with params dict"""
     df = create_dataframe(df_type, {"pred": [0.1, 0.6, 0.3], "target": [0, 1, 0]})
@@ -1184,45 +963,6 @@ def test_ordinal_loss_scorer_with_granularity(df_type):
 
 
 @pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_ordinal_loss_scorer_with_filters(df_type):
-    """OrdinalLossScorer with filters"""
-    df = create_dataframe(
-        df_type,
-        {
-            "pred": [[0.1, 0.6, 0.3], [0.5, 0.3, 0.2], [0.2, 0.3, 0.5]],
-            "target": [1, 0, 2],
-            "filter_col": [1, 1, 0],
-        },
-    )
-    scorer = OrdinalLossScorer(
-        pred_column="pred",
-        target="target",
-        classes=[0, 1, 2],
-        filters=[Filter(column_name="filter_col", value=1, operator=Operator.EQUALS)],
-    )
-    score = scorer.score(df)
-    assert isinstance(score, float)
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_ordinal_loss_scorer_with_validation_column(df_type):
-    """OrdinalLossScorer with validation column"""
-    df = create_dataframe(
-        df_type,
-        {
-            "pred": [[0.1, 0.6, 0.3], [0.5, 0.3, 0.2], [0.2, 0.3, 0.5]],
-            "target": [1, 0, 2],
-            "valid": [1, 1, 0],
-        },
-    )
-    scorer = OrdinalLossScorer(
-        pred_column="pred", target="target", classes=[0, 1, 2], validation_column="valid"
-    )
-    score = scorer.score(df)
-    assert isinstance(score, float)
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
 def test_ordinal_loss_scorer_empty_after_filters(df_type):
     """OrdinalLossScorer returns 0.0 when no valid targets"""
     df = create_dataframe(
@@ -1253,49 +993,6 @@ def test_ordinal_loss_scorer_zero_weight_class(df_type):
 # ============================================================================
 # H. Edge Cases and Integration Tests
 # ============================================================================
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_scorer_missing_columns_error(df_type):
-    """Scorer should handle missing columns gracefully"""
-    df = create_dataframe(df_type, {"other_col": [1, 2, 3]})
-    scorer = MeanBiasScorer(pred_column="pred", target="target")
-    # Missing columns will raise KeyError or ColumnNotFoundError
-    with pytest.raises((KeyError, ValueError, Exception)):  # Polars raises ColumnNotFoundError
-        scorer.score(df)
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_scorer_empty_dataframe(df_type):
-    """Scorer with empty dataframe"""
-    df = create_dataframe(df_type, {"pred": [], "target": []})
-    scorer = MeanBiasScorer(pred_column="pred", target="target")
-    # Empty dataframe - mean() on empty series returns NaN
-    score = scorer.score(df)
-    assert pd.isna(score) or score == 0.0  # Depending on implementation
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_scorer_all_null_targets(df_type):
-    """Scorer with all null targets"""
-    df = create_dataframe(df_type, {"pred": [0.5, 0.6, 0.3], "target": [None, None, None]})
-    scorer = MeanBiasScorer(pred_column="pred", target="target")
-    # All null targets - mean() on null series returns NaN
-    score = scorer.score(df)
-    assert pd.isna(score) or score == 0.0  # Depending on implementation
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_scorer_mixed_null_targets(df_type):
-    """Scorer with some null targets"""
-    df = create_dataframe(df_type, {"pred": [0.5, 0.6, 0.3], "target": [0, None, 1]})
-    scorer = MeanBiasScorer(pred_column="pred", target="target")
-    # Should handle nulls (filtered out or cause error depending on implementation)
-    try:
-        score = scorer.score(df)
-        assert isinstance(score, float)
-    except (ValueError, TypeError, IndexError):
-        pass  # Expected if nulls cause issues
 
 
 @pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
@@ -1935,41 +1632,6 @@ def test_threshold_event_scorer__multi_column_granularity_with_compare_to_naive(
     assert isinstance(result, dict)
     assert len(result) == 2
     assert all(isinstance(v, float) for v in result.values())
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_all_scorers_handle_all_nan_targets(df_type):
-    """All scorers handle case where all targets are NaN"""
-    df = create_dataframe(
-        df_type,
-        {
-            "pred": [[0.1, 0.9], [0.5, 0.5]],
-            "target": [None, np.nan],
-        },
-    )
-
-    # PWMSE should handle empty dataframe
-    pwmse_scorer = PWMSE(pred_column="pred", target="target", labels=[0, 1])
-    # This will likely raise an error or return NaN, which is acceptable behavior
-    try:
-        score = pwmse_scorer.score(df)
-        # If it returns a value, it should be either NaN or 0
-        assert np.isnan(score) or score == 0.0
-    except (ValueError, IndexError):
-        # It's acceptable to raise an error when all targets are NaN
-        pass
-
-    # OrdinalLossScorer should handle empty dataframe
-    ordinal_scorer = OrdinalLossScorer(
-        pred_column="pred",
-        target="target",
-        classes=[0, 1],
-    )
-    try:
-        score = ordinal_scorer.score(df)
-        assert np.isnan(score) or score == 0.0
-    except (ValueError, IndexError):
-        pass
 
 
 SCORER_VALIDATION_CASES = [

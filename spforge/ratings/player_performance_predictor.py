@@ -454,7 +454,7 @@ class PerformancePredictor:
         team_rating_value: float,
         **_: Any,
     ) -> float:
-        """Scalar-input variant used by ``PlayerRatingGenerator`` view loops.
+        """Scalar-input variant used by player performance rating view loops.
 
         Builds the standard preset features (``rating_difference``,
         ``team_rating_diff``, ``rating_over_reference``,

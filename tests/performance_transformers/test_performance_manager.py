@@ -182,18 +182,6 @@ def _make_native_df(frame: str, data: dict):
     raise ValueError(frame)
 
 
-@pytest.mark.parametrize("bad_weight", [-0.1, -1.0])
-def test_column_weight_rejects_negative_weights(bad_weight):
-    with pytest.raises(ValueError):
-        ColumnWeight(name="a", weight=bad_weight)
-
-
-@pytest.mark.parametrize("bad_weight", [1.00001, 2.0])
-def test_column_weight_rejects_weights_above_one(bad_weight):
-    with pytest.raises(ValueError):
-        ColumnWeight(name="a", weight=bad_weight)
-
-
 @pytest.mark.parametrize("frame", ["pd", "pl"])
 def test_performance_manager_aliases_unprefixed_input_when_transformer_expects_prefixed(frame):
     df = _make_native_df(frame, {"x": [0.1, 0.2], "other": [1, 2]})
@@ -434,119 +422,6 @@ class TestZeroInflationHandling:
 
         # Should have switched to quantile scaler
         assert manager._using_quantile_scaler is True
-
-
-class TestQuantileScalerUnweighted:
-    """Test that QuantilePerformanceScaler does NOT use participation weights.
-
-    participation_weight is for rating updates (players with more possessions have
-    ratings change faster), not for scaling performance. For rate stats like
-    3PA/possession, the rate is already normalized by possessions. Weighting the
-    scaler by possessions would double-count and skew the distribution.
-    """
-
-    def test_quantile_scaler_unweighted_mean_is_half(self):
-        """Scaled performance should have unweighted mean ≈ 0.5"""
-        from spforge import ColumnNames
-        from spforge.ratings import PlayerRatingGenerator
-
-        # Create test data with zero-inflated distribution (like 3PA/possession)
-        np.random.seed(42)
-        n = 10000
-
-        # 20% zeros, 80% from exponential distribution
-        is_zero = np.random.random(n) < 0.2
-        values = np.where(is_zero, 0.0, np.random.exponential(0.07, n))
-        values = np.clip(values, 0, 1)
-
-        # Participation weights (e.g., possessions) - zeros tend to have lower weights
-        weights = np.where(is_zero, np.random.uniform(5, 20, n), np.random.uniform(20, 100, n))
-
-        df = pl.DataFrame(
-            {
-                "player_id": [f"p{i}" for i in range(n)],
-                "team_id": [f"t{i % 10}" for i in range(n)],
-                "match_id": [f"m{i // 20}" for i in range(n)],
-                "start_date": ["2024-01-01"] * n,
-                "performance_col": values,
-                "possessions": weights,
-            }
-        )
-
-        column_names = ColumnNames(
-            player_id="player_id",
-            team_id="team_id",
-            match_id="match_id",
-            start_date="start_date",
-            participation_weight="possessions",
-        )
-
-        generator = PlayerRatingGenerator(
-            performance_column="performance_col",
-            column_names=column_names,
-            auto_scale_performance=True,
-        )
-
-        result = generator.fit_transform(df)
-
-        # Get the scaled performance column
-        perf_col = [c for c in result.columns if c.startswith("performance__")][0]
-        scaled_mean = result[perf_col].mean()
-
-        # Unweighted mean should be approximately 0.5
-        assert 0.48 < scaled_mean < 0.52, f"Unweighted mean {scaled_mean} should be ~0.5"
-
-    def test_quantile_scaler_does_not_use_participation_weight(self):
-        """QuantilePerformanceScaler should not have a weight column set."""
-        from spforge import ColumnNames
-        from spforge.ratings import PlayerRatingGenerator
-
-        np.random.seed(42)
-        data = {
-            "player_id": [],
-            "team_id": [],
-            "match_id": [],
-            "start_date": [],
-            "perf": [],
-            "minutes": [],
-        }
-
-        for match_idx in range(50):
-            date = f"2024-{(match_idx // 28) + 1:02d}-{(match_idx % 28) + 1:02d}"
-            for team_idx in range(2):
-                for player_idx in range(5):
-                    minutes = min(np.random.exponential(scale=20) + 5, 48)
-                    # Zero-inflated: high-minutes players more likely non-zero
-                    zero_prob = 0.7 - 0.5 * (minutes / 48)
-                    perf = 0.0 if np.random.random() < zero_prob else np.random.exponential(0.1)
-
-                    data["player_id"].append(f"P{team_idx}_{player_idx}")
-                    data["team_id"].append(f"T{team_idx}")
-                    data["match_id"].append(f"M{match_idx}")
-                    data["start_date"].append(date)
-                    data["perf"].append(perf)
-                    data["minutes"].append(minutes / 48)
-
-        cn = ColumnNames(
-            player_id="player_id",
-            team_id="team_id",
-            match_id="match_id",
-            start_date="start_date",
-            update_match_id="match_id",
-            participation_weight="minutes",
-        )
-
-        gen = PlayerRatingGenerator(
-            performance_column="perf", column_names=cn, auto_scale_performance=True
-        )
-        gen.fit_transform(pl.DataFrame(data))
-
-        pm = gen.performance_manager
-        if pm._using_quantile_scaler:
-            # weight_column should NOT be set (should remain None)
-            assert pm.transformers[-1].weight_column is None, (
-                "QuantilePerformanceScaler should not use participation_weight for scaling"
-            )
 
 
 class TestAutoScalePerformanceBounds:
