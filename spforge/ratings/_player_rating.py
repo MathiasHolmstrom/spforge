@@ -3875,15 +3875,15 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         self,
         df: IntoFrameT,
         *,
-        anchor_rating_change_multiplier: float | None = None,
         fit_anchor_score_correlation: bool = False,
     ) -> IntoFrameT:
-        """Predict after observed anchors without mutating the fitted state.
+        """Project fully to observed anchors without mutating fitted state.
 
         This is the pre-event serving counterpart to the staged historical
         transition. Outcome columns must be absent/null with zero post-match
-        weight, so a current market can update a request-local state while the
-        persisted chronological state remains unchanged.
+        weight. The fitted transition multiplier controls how much settled
+        evidence persists into future events; a request-local observed anchor
+        is instead applied completely to the copied state.
         """
 
         pl_df, was_lazy = self._to_polars_eager(df)
@@ -3903,11 +3903,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
                 "anchored_future_transform forbids outcomes and non-zero post-match weights"
             )
         anchored = copy.deepcopy(self)
-        if anchor_rating_change_multiplier is not None:
-            multiplier = float(anchor_rating_change_multiplier)
-            if not math.isfinite(multiplier) or multiplier < 0.0:
-                raise ValueError("anchor_rating_change_multiplier must be finite and non-negative")
-            anchored.anchor_rating_change_multiplier = multiplier
+        anchored.anchor_rating_change_multiplier = 1.0
         if fit_anchor_score_correlation:
             if anchored.anchor_projection != "goal_market_offense_defense_pair":
                 raise ValueError("fit_anchor_score_correlation requires goal-market anchoring")
