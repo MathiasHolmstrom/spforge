@@ -235,6 +235,30 @@ def _solve_goal_market_distribution(
     return total * share, total * (1.0 - share), fitted_rho
 
 
+@njit(cache=True)
+def _blend_goal_market_distribution(
+    base_home: float,
+    base_away: float,
+    market_home: float,
+    market_away: float,
+    total_multiplier: float,
+    outcome_multiplier: float,
+) -> tuple[float, float]:
+    """Blend total intensity and relative home strength independently."""
+
+    base_total = max(base_home + base_away, 1.0e-12)
+    market_total = max(market_home + market_away, 1.0e-12)
+    log_total = math.log(base_total) + total_multiplier * (
+        math.log(market_total) - math.log(base_total)
+    )
+    base_log_ratio = math.log(max(base_home, 1.0e-12) / max(base_away, 1.0e-12))
+    market_log_ratio = math.log(max(market_home, 1.0e-12) / max(market_away, 1.0e-12))
+    log_ratio = base_log_ratio + outcome_multiplier * (market_log_ratio - base_log_ratio)
+    total = math.exp(min(max(log_total, math.log(0.2)), math.log(8.0)))
+    share = 1.0 / (1.0 + math.exp(-min(max(log_ratio, -6.0), 6.0)))
+    return total * share, total * (1.0 - share)
+
+
 @dataclass(slots=True)
 class CompiledPerformancePredictor:
     feature_ids: np.ndarray

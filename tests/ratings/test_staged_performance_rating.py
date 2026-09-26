@@ -11,7 +11,10 @@ from spforge.ratings import (
     StagedPlayerPerformanceRatingGenerator,
     StagedTeamPerformanceRatingGenerator,
 )
-from spforge.ratings.goal_market import solve_goal_market_distribution
+from spforge.ratings.goal_market import (
+    blend_goal_market_distribution,
+    solve_goal_market_distribution,
+)
 
 
 def _dixon_coles_market(
@@ -73,6 +76,33 @@ def test_goal_market_distribution_fits_complete_market_with_dynamic_correlation(
     )
 
     assert actual == pytest.approx(expected, abs=2.0e-3)
+
+
+def test_goal_market_blend_separates_total_and_outcome_axes() -> None:
+    base = (1.1, 1.4)
+    market = (2.0, 0.8)
+
+    total_only = blend_goal_market_distribution(
+        base_home_goals=base[0],
+        base_away_goals=base[1],
+        market_home_goals=market[0],
+        market_away_goals=market[1],
+        total_multiplier=1.0,
+        outcome_multiplier=0.0,
+    )
+    outcome_only = blend_goal_market_distribution(
+        base_home_goals=base[0],
+        base_away_goals=base[1],
+        market_home_goals=market[0],
+        market_away_goals=market[1],
+        total_multiplier=0.0,
+        outcome_multiplier=1.0,
+    )
+
+    assert sum(total_only) == pytest.approx(sum(market))
+    assert total_only[0] / total_only[1] == pytest.approx(base[0] / base[1])
+    assert sum(outcome_only) == pytest.approx(sum(base))
+    assert outcome_only[0] / outcome_only[1] == pytest.approx(market[0] / market[1])
 
 
 @pytest.mark.parametrize("frame_type", ["pandas", "polars"])
