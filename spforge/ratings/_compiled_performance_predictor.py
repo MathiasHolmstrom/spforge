@@ -142,12 +142,40 @@ def _solve_goal_market_anchor(
 ) -> tuple[float, float]:
     """Fit two goal rates to a complete fair market in the Numba hot path."""
 
+    fitted_home, fitted_away, _ = _solve_goal_market_distribution(
+        p_home,
+        p_draw,
+        p_away,
+        p_over,
+        p_under,
+        total_line,
+        rho,
+        not math.isfinite(rho),
+    )
+    return fitted_home, fitted_away
+
+
+@njit(cache=True)
+def _solve_goal_market_distribution(
+    p_home: float,
+    p_draw: float,
+    p_away: float,
+    p_over: float,
+    p_under: float,
+    total_line: float,
+    rho: float,
+    fit_rho: bool,
+) -> tuple[float, float, float]:
+    """Fit a coherent score distribution to one complete fair market."""
+
     log_total = math.log(min(max(total_line + 0.5, 0.2), 8.0))
     logit_home_share = math.log(
         (p_home + 0.5 * p_draw + 1.0e-12) / (p_away + 0.5 * p_draw + 1.0e-12)
     )
+    fitted_rho = 0.0 if fit_rho else rho
     step_total = 0.35
     step_share = 0.35
+    step_rho = 0.08 if fit_rho else 0.0
     best = _goal_market_cross_entropy(
         log_total,
         logit_home_share,
@@ -157,46 +185,54 @@ def _solve_goal_market_anchor(
         p_over,
         p_under,
         total_line,
-        rho,
+        fitted_rho,
     )
-    for _ in range(18):
+    for _ in range(48):
         candidate_total = log_total
         candidate_share = logit_home_share
+        candidate_rho = fitted_rho
         candidate_loss = best
         for total_direction in (-1.0, 0.0, 1.0):
             for share_direction in (-1.0, 0.0, 1.0):
-                if total_direction == 0.0 and share_direction == 0.0:
-                    continue
-                trial_total = min(
-                    max(log_total + total_direction * step_total, math.log(0.2)),
-                    math.log(8.0),
-                )
-                trial_share = min(max(logit_home_share + share_direction * step_share, -4.0), 4.0)
-                loss = _goal_market_cross_entropy(
-                    trial_total,
-                    trial_share,
-                    p_home,
-                    p_draw,
-                    p_away,
-                    p_over,
-                    p_under,
-                    total_line,
-                    rho,
-                )
-                if loss < candidate_loss:
-                    candidate_total = trial_total
-                    candidate_share = trial_share
-                    candidate_loss = loss
+                for rho_direction in (-1.0, 0.0, 1.0):
+                    if total_direction == 0.0 and share_direction == 0.0 and rho_direction == 0.0:
+                        continue
+                    trial_total = min(
+                        max(log_total + total_direction * step_total, math.log(0.2)),
+                        math.log(8.0),
+                    )
+                    trial_share = min(
+                        max(logit_home_share + share_direction * step_share, -4.0), 4.0
+                    )
+                    trial_rho = min(max(fitted_rho + rho_direction * step_rho, -0.25), 0.25)
+                    loss = _goal_market_cross_entropy(
+                        trial_total,
+                        trial_share,
+                        p_home,
+                        p_draw,
+                        p_away,
+                        p_over,
+                        p_under,
+                        total_line,
+                        trial_rho,
+                    )
+                    if loss < candidate_loss:
+                        candidate_total = trial_total
+                        candidate_share = trial_share
+                        candidate_rho = trial_rho
+                        candidate_loss = loss
         if candidate_loss < best:
             log_total = candidate_total
             logit_home_share = candidate_share
+            fitted_rho = candidate_rho
             best = candidate_loss
         else:
             step_total *= 0.5
             step_share *= 0.5
+            step_rho *= 0.5
     total = math.exp(log_total)
     share = 1.0 / (1.0 + math.exp(-logit_home_share))
-    return total * share, total * (1.0 - share)
+    return total * share, total * (1.0 - share), fitted_rho
 
 
 @dataclass(slots=True)

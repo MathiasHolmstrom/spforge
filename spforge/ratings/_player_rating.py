@@ -3869,6 +3869,56 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         generator._anchor_updates_enabled = False
         return generator
 
+    @to_polars
+    @nw.narwhalify
+    def anchored_future_transform(
+        self,
+        df: IntoFrameT,
+        *,
+        anchor_rating_change_multiplier: float | None = None,
+        fit_anchor_score_correlation: bool = False,
+    ) -> IntoFrameT:
+        """Predict after observed anchors without mutating the fitted state.
+
+        This is the pre-event serving counterpart to the staged historical
+        transition. Outcome columns must be absent/null with zero post-match
+        weight, so a current market can update a request-local state while the
+        persisted chronological state remains unchanged.
+        """
+
+        pl_df, was_lazy = self._to_polars_eager(df)
+        post_weight = self.post_match_participation_weight_column
+        post_performance = self.post_match_performance_column
+        if post_weight not in pl_df.columns or post_performance not in pl_df.columns:
+            raise ValueError(
+                "anchored_future_transform requires explicit null outcome and zero post-match weight"
+            )
+        invalid_outcome = pl_df.filter(
+            pl.col(post_performance).is_not_null()
+            | pl.col(post_weight).is_null()
+            | (pl.col(post_weight) != 0.0)
+        )
+        if invalid_outcome.height:
+            raise ValueError(
+                "anchored_future_transform forbids outcomes and non-zero post-match weights"
+            )
+        anchored = copy.deepcopy(self)
+        if anchor_rating_change_multiplier is not None:
+            multiplier = float(anchor_rating_change_multiplier)
+            if not math.isfinite(multiplier) or multiplier < 0.0:
+                raise ValueError("anchor_rating_change_multiplier must be finite and non-negative")
+            anchored.anchor_rating_change_multiplier = multiplier
+        if fit_anchor_score_correlation:
+            if anchored.anchor_projection != "goal_market_offense_defense_pair":
+                raise ValueError("fit_anchor_score_correlation requires goal-market anchoring")
+            anchored.anchor_score_correlation = math.nan
+        anchored._validate_performance_features(pl_df)
+        anchored._refresh_compiled_performance_predictor()
+        anchored._historical_transform(pl_df)
+        anchored._refresh_compiled_performance_predictor()
+        result = anchored._future_transform(pl_df)
+        return result.lazy() if was_lazy else result
+
     def _refresh_compiled_performance_predictor(self) -> None:
         super()._refresh_compiled_performance_predictor()
         if hasattr(self, "_post_match_performance_predictor") and not getattr(

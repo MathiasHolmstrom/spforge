@@ -11,6 +11,68 @@ from spforge.ratings import (
     StagedPlayerPerformanceRatingGenerator,
     StagedTeamPerformanceRatingGenerator,
 )
+from spforge.ratings.goal_market import solve_goal_market_distribution
+
+
+def _dixon_coles_market(
+    lambda_home: float,
+    lambda_away: float,
+    rho: float,
+    total_line: float,
+) -> tuple[float, float, float, float, float]:
+    max_goals = 8
+    home = [math.exp(-lambda_home)]
+    away = [math.exp(-lambda_away)]
+    for goal in range(1, max_goals + 1):
+        home.append(home[-1] * lambda_home / goal)
+        away.append(away[-1] * lambda_away / goal)
+    home[-1] += 1.0 - sum(home)
+    away[-1] += 1.0 - sum(away)
+    probabilities = [0.0] * 5
+    normalizer = 0.0
+    for home_goals, home_probability in enumerate(home):
+        for away_goals, away_probability in enumerate(away):
+            probability = home_probability * away_probability
+            if home_goals == 0 and away_goals == 0:
+                probability *= max(1.0e-12, 1.0 - lambda_home * lambda_away * rho)
+            elif home_goals == 0 and away_goals == 1:
+                probability *= max(1.0e-12, 1.0 + lambda_home * rho)
+            elif home_goals == 1 and away_goals == 0:
+                probability *= max(1.0e-12, 1.0 + lambda_away * rho)
+            elif home_goals == 1 and away_goals == 1:
+                probability *= max(1.0e-12, 1.0 - rho)
+            normalizer += probability
+            probabilities[
+                0 if home_goals > away_goals else 1 if home_goals == away_goals else 2
+            ] += probability
+            probabilities[3 if home_goals + away_goals > total_line else 4] += probability
+    home_win, draw, away_win, over, under = probabilities
+    decisive_total = over + under
+    return (
+        home_win / normalizer,
+        draw / normalizer,
+        away_win / normalizer,
+        over / decisive_total,
+        under / decisive_total,
+    )
+
+
+def test_goal_market_distribution_fits_complete_market_with_dynamic_correlation() -> None:
+    expected = (1.72, 1.08, -0.11)
+    p_home, p_draw, p_away, p_over, p_under = _dixon_coles_market(
+        expected[0], expected[1], expected[2], 2.5
+    )
+
+    actual = solve_goal_market_distribution(
+        p_home=p_home,
+        p_draw=p_draw,
+        p_away=p_away,
+        p_over=p_over,
+        p_under=p_under,
+        total_line=2.5,
+    )
+
+    assert actual == pytest.approx(expected, abs=2.0e-3)
 
 
 @pytest.mark.parametrize("frame_type", ["pandas", "polars"])
@@ -864,6 +926,32 @@ def test_goal_market_anchor_uses_complete_1x2_and_total_inside_staged_kernel() -
     future_predictions = generator.future_transform(future)
 
     assert future_predictions["player_predicted_performance_goal_market"].is_finite().all()
+    assert {
+        player_id: (state.offense_rating, state.defense_rating)
+        for player_id, state in generator.player_ratings.items()
+    } == before
+
+    anchored_input = future.with_columns(
+        pl.lit(lambda_home).alias("market_goals"),
+        pl.lit(1.0).alias("market_weight"),
+        pl.lit(p_home).alias("p_home"),
+        pl.lit(p_draw).alias("p_draw"),
+        pl.lit(p_away).alias("p_away"),
+        pl.lit(p_over).alias("p_over"),
+        pl.lit(1.0 - p_over).alias("p_under"),
+        pl.lit(2.5).alias("total_line"),
+    )
+    anchored_predictions = generator.anchored_future_transform(
+        anchored_input,
+        anchor_rating_change_multiplier=1.0,
+    )
+    anchored_team = anchored_predictions.group_by("team_id").agg(
+        pl.col("player_predicted_performance_goal_market").mean()
+    )
+
+    assert dict(anchored_team.iter_rows()) == pytest.approx(
+        {"home": lambda_home, "away": lambda_away}, abs=0.015
+    )
     assert {
         player_id: (state.offense_rating, state.defense_rating)
         for player_id, state in generator.player_ratings.items()
