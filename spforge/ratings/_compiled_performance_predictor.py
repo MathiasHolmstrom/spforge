@@ -3333,61 +3333,77 @@ def _run_staged_historical_rating_kernel(
                             def_last_day[player_index] = day_number
         else:
             if anchor_projection_mode == _STAGED_ANCHOR_GOAL_MARKET_OFFENSE_DEFENSE_PAIR:
-                market_position1 = side_starts[side1]
-                market_position2 = side_starts[side2]
-                if market_position1 >= n_occurrences or market_position2 >= n_occurrences:
-                    raise ValueError("Goal-market staged anchor has an empty match side")
-                for market_index in range(6):
-                    value1 = anchor_market_values[market_position1, market_index]
-                    value2 = anchor_market_values[market_position2, market_index]
+                market_anchor_active = False
+                if anchor_updates_enabled:
+                    for side in (side1, side2):
+                        start = side_starts[side]
+                        end = start + side_lengths[side]
+                        for position in range(start, end):
+                            weight = anchor_update_weight[position]
+                            if math.isfinite(weight) and weight > 0.0:
+                                market_anchor_active = True
+                                break
+                        if market_anchor_active:
+                            break
+                if market_anchor_active:
+                    market_position1 = side_starts[side1]
+                    market_position2 = side_starts[side2]
+                    if market_position1 >= n_occurrences or market_position2 >= n_occurrences:
+                        raise ValueError("Goal-market staged anchor has an empty match side")
+                    for market_index in range(6):
+                        value1 = anchor_market_values[market_position1, market_index]
+                        value2 = anchor_market_values[market_position2, market_index]
+                        if (
+                            not math.isfinite(value1)
+                            or not math.isfinite(value2)
+                            or abs(value1 - value2) > 1.0e-12
+                        ):
+                            raise ValueError(
+                                "Goal-market staged anchor values must be finite and identical for both sides"
+                            )
+                    market_home = anchor_market_values[market_position1, 0]
+                    market_draw = anchor_market_values[market_position1, 1]
+                    market_away = anchor_market_values[market_position1, 2]
+                    market_over = anchor_market_values[market_position1, 3]
+                    market_under = anchor_market_values[market_position1, 4]
+                    market_line = anchor_market_values[market_position1, 5]
+                    home_indicator1 = anchor_market_values[market_position1, 6]
+                    home_indicator2 = anchor_market_values[market_position2, 6]
+                    market_rho = anchor_market_values[market_position1, 7]
                     if (
-                        not math.isfinite(value1)
-                        or not math.isfinite(value2)
-                        or abs(value1 - value2) > 1.0e-12
+                        market_home <= 0.0
+                        or market_draw <= 0.0
+                        or market_away <= 0.0
+                        or market_over <= 0.0
+                        or market_under <= 0.0
+                        or abs(market_home + market_draw + market_away - 1.0) > 1.0e-8
+                        or abs(market_over + market_under - 1.0) > 1.0e-8
+                        or market_line <= 0.0
+                        or (home_indicator1 != -1.0 and home_indicator1 != 1.0)
+                        or home_indicator2 != -home_indicator1
+                        or abs(market_rho - anchor_market_values[market_position2, 7]) > 1.0e-12
                     ):
                         raise ValueError(
-                            "Goal-market staged anchor values must be finite and identical for both sides"
+                            "Goal-market staged anchor requires complete fair probabilities"
                         )
-                market_home = anchor_market_values[market_position1, 0]
-                market_draw = anchor_market_values[market_position1, 1]
-                market_away = anchor_market_values[market_position1, 2]
-                market_over = anchor_market_values[market_position1, 3]
-                market_under = anchor_market_values[market_position1, 4]
-                market_line = anchor_market_values[market_position1, 5]
-                home_indicator1 = anchor_market_values[market_position1, 6]
-                home_indicator2 = anchor_market_values[market_position2, 6]
-                market_rho = anchor_market_values[market_position1, 7]
-                if (
-                    market_home <= 0.0
-                    or market_draw <= 0.0
-                    or market_away <= 0.0
-                    or market_over <= 0.0
-                    or market_under <= 0.0
-                    or abs(market_home + market_draw + market_away - 1.0) > 1.0e-8
-                    or abs(market_over + market_under - 1.0) > 1.0e-8
-                    or market_line <= 0.0
-                    or (home_indicator1 != -1.0 and home_indicator1 != 1.0)
-                    or home_indicator2 != -home_indicator1
-                    or abs(market_rho - anchor_market_values[market_position2, 7]) > 1.0e-12
-                ):
-                    raise ValueError(
-                        "Goal-market staged anchor requires complete fair probabilities"
+                    market_home_goals, market_away_goals = _solve_goal_market_anchor(
+                        market_home,
+                        market_draw,
+                        market_away,
+                        market_over,
+                        market_under,
+                        market_line,
+                        market_rho,
                     )
-                market_home_goals, market_away_goals = _solve_goal_market_anchor(
-                    market_home,
-                    market_draw,
-                    market_away,
-                    market_over,
-                    market_under,
-                    market_line,
-                    market_rho,
-                )
-                if home_indicator1 == 1.0:
-                    target1 = market_home_goals
-                    target2 = market_away_goals
+                    if home_indicator1 == 1.0:
+                        target1 = market_home_goals
+                        target2 = market_away_goals
+                    else:
+                        target1 = market_away_goals
+                        target2 = market_home_goals
                 else:
-                    target1 = market_away_goals
-                    target2 = market_home_goals
+                    target1 = math.nan
+                    target2 = math.nan
             else:
                 target1 = _staged_side_target(
                     side1,

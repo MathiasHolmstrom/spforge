@@ -834,6 +834,41 @@ def test_goal_market_anchor_uses_complete_1x2_and_total_inside_staged_kernel() -
         {"home": lambda_home, "away": lambda_away}, abs=0.015
     )
 
+    before = {
+        player_id: (state.offense_rating, state.defense_rating)
+        for player_id, state in generator.player_ratings.items()
+    }
+    future = (
+        pl.DataFrame(rows)
+        .filter(pl.col("game_id") == 2)
+        .with_columns(
+            pl.lit(3).alias("game_id"),
+            pl.lit("2025-01-03").alias("date"),
+            pl.lit(None).cast(pl.Float64).alias("actual_goals"),
+            pl.lit(0.0).alias("market_weight"),
+            pl.lit(0.0).alias("actual_weight"),
+            *(
+                pl.lit(None).cast(pl.Float64).alias(column)
+                for column in (
+                    "p_home",
+                    "p_draw",
+                    "p_away",
+                    "p_over",
+                    "p_under",
+                    "total_line",
+                )
+            ),
+        )
+    )
+
+    future_predictions = generator.future_transform(future)
+
+    assert future_predictions["player_predicted_performance_goal_market"].is_finite().all()
+    assert {
+        player_id: (state.offense_rating, state.defense_rating)
+        for player_id, state in generator.player_ratings.items()
+    } == before
+
 
 @pytest.mark.parametrize("frame_type", ["pandas", "polars"])
 def test_linear_entity_anchor_projects_each_player_independently(
