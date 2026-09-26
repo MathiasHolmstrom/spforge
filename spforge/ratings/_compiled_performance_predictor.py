@@ -43,6 +43,160 @@ _STAGED_ANCHOR_PROBABILITY_DIFFERENCE = 0
 _STAGED_ANCHOR_LINEAR_TEAM_PAIR = 1
 _STAGED_ANCHOR_LINEAR_ENTITY = 2
 _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR = 3
+_STAGED_ANCHOR_GOAL_MARKET_OFFENSE_DEFENSE_PAIR = 4
+
+
+@njit(cache=True)
+def _goal_market_probabilities(
+    lambda_home: float,
+    lambda_away: float,
+    rho: float,
+    total_line: float,
+) -> tuple[float, float, float, float, float]:
+    """Return Dixon-Coles 1X2 and conditional O/U probabilities without Python objects."""
+
+    max_goals = 8
+    home = np.empty(max_goals + 1, dtype=np.float64)
+    away = np.empty(max_goals + 1, dtype=np.float64)
+    home[0] = math.exp(-lambda_home)
+    away[0] = math.exp(-lambda_away)
+    for goal in range(1, max_goals + 1):
+        home[goal] = home[goal - 1] * lambda_home / goal
+        away[goal] = away[goal - 1] * lambda_away / goal
+    home[max_goals] += max(0.0, 1.0 - np.sum(home))
+    away[max_goals] += max(0.0, 1.0 - np.sum(away))
+
+    normalizer = 0.0
+    home_win = 0.0
+    draw = 0.0
+    away_win = 0.0
+    over = 0.0
+    under = 0.0
+    for home_goals in range(max_goals + 1):
+        for away_goals in range(max_goals + 1):
+            probability = home[home_goals] * away[away_goals]
+            if home_goals == 0 and away_goals == 0:
+                probability *= max(1.0e-12, 1.0 - lambda_home * lambda_away * rho)
+            elif home_goals == 0 and away_goals == 1:
+                probability *= max(1.0e-12, 1.0 + lambda_home * rho)
+            elif home_goals == 1 and away_goals == 0:
+                probability *= max(1.0e-12, 1.0 + lambda_away * rho)
+            elif home_goals == 1 and away_goals == 1:
+                probability *= max(1.0e-12, 1.0 - rho)
+            normalizer += probability
+            if home_goals > away_goals:
+                home_win += probability
+            elif home_goals == away_goals:
+                draw += probability
+            else:
+                away_win += probability
+            if home_goals + away_goals > total_line:
+                over += probability
+            elif home_goals + away_goals < total_line:
+                under += probability
+    home_win /= normalizer
+    draw /= normalizer
+    away_win /= normalizer
+    decisive_total = over + under
+    if decisive_total <= 0.0:
+        return home_win, draw, away_win, math.nan, math.nan
+    return home_win, draw, away_win, over / decisive_total, under / decisive_total
+
+
+@njit(cache=True)
+def _goal_market_cross_entropy(
+    log_total: float,
+    logit_home_share: float,
+    p_home: float,
+    p_draw: float,
+    p_away: float,
+    p_over: float,
+    p_under: float,
+    total_line: float,
+    rho: float,
+) -> float:
+    total = math.exp(min(max(log_total, math.log(0.2)), math.log(8.0)))
+    share = 1.0 / (1.0 + math.exp(-min(max(logit_home_share, -4.0), 4.0)))
+    model_home, model_draw, model_away, model_over, model_under = _goal_market_probabilities(
+        total * share, total * (1.0 - share), rho, total_line
+    )
+    epsilon = 1.0e-12
+    return -(
+        p_home * math.log(max(model_home, epsilon))
+        + p_draw * math.log(max(model_draw, epsilon))
+        + p_away * math.log(max(model_away, epsilon))
+        + p_over * math.log(max(model_over, epsilon))
+        + p_under * math.log(max(model_under, epsilon))
+    )
+
+
+@njit(cache=True)
+def _solve_goal_market_anchor(
+    p_home: float,
+    p_draw: float,
+    p_away: float,
+    p_over: float,
+    p_under: float,
+    total_line: float,
+    rho: float,
+) -> tuple[float, float]:
+    """Fit two goal rates to a complete fair market in the Numba hot path."""
+
+    log_total = math.log(min(max(total_line + 0.5, 0.2), 8.0))
+    logit_home_share = math.log(
+        (p_home + 0.5 * p_draw + 1.0e-12) / (p_away + 0.5 * p_draw + 1.0e-12)
+    )
+    step_total = 0.35
+    step_share = 0.35
+    best = _goal_market_cross_entropy(
+        log_total,
+        logit_home_share,
+        p_home,
+        p_draw,
+        p_away,
+        p_over,
+        p_under,
+        total_line,
+        rho,
+    )
+    for _ in range(18):
+        candidate_total = log_total
+        candidate_share = logit_home_share
+        candidate_loss = best
+        for total_direction in (-1.0, 0.0, 1.0):
+            for share_direction in (-1.0, 0.0, 1.0):
+                if total_direction == 0.0 and share_direction == 0.0:
+                    continue
+                trial_total = min(
+                    max(log_total + total_direction * step_total, math.log(0.2)),
+                    math.log(8.0),
+                )
+                trial_share = min(max(logit_home_share + share_direction * step_share, -4.0), 4.0)
+                loss = _goal_market_cross_entropy(
+                    trial_total,
+                    trial_share,
+                    p_home,
+                    p_draw,
+                    p_away,
+                    p_over,
+                    p_under,
+                    total_line,
+                    rho,
+                )
+                if loss < candidate_loss:
+                    candidate_total = trial_total
+                    candidate_share = trial_share
+                    candidate_loss = loss
+        if candidate_loss < best:
+            log_total = candidate_total
+            logit_home_share = candidate_share
+            best = candidate_loss
+        else:
+            step_total *= 0.5
+            step_share *= 0.5
+    total = math.exp(log_total)
+    share = 1.0 / (1.0 + math.exp(-logit_home_share))
+    return total * share, total * (1.0 - share)
 
 
 @dataclass(slots=True)
@@ -176,6 +330,7 @@ def run_staged_historical_rating_kernel(
     anchor_performance: np.ndarray,
     anchor_performance_valid: np.ndarray,
     anchor_update_weight: np.ndarray,
+    anchor_market_values: np.ndarray,
     anchor_tolerance: float,
     anchor_projection_mode: int,
     anchor_updates_enabled: bool,
@@ -203,6 +358,7 @@ def run_staged_historical_rating_kernel(
     elif anchor_projection_mode in {
         _STAGED_ANCHOR_LINEAR_TEAM_PAIR,
         _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR,
+        _STAGED_ANCHOR_GOAL_MARKET_OFFENSE_DEFENSE_PAIR,
     }:
         if compiled_predictor.target_model_id != _TARGET_MODEL_IDS["linear"]:
             raise ValueError("Linear paired staged anchors require a linear target model")
@@ -288,12 +444,20 @@ def run_staged_historical_rating_kernel(
     if missing:
         raise TypeError(f"Missing staged rating-kernel arguments: {missing}")
     use_off_def_split = bool(kwargs.get("use_off_def_split", False))
-    if use_off_def_split != (anchor_projection_mode == _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR):
+    paired_offense_defense = anchor_projection_mode in {
+        _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR,
+        _STAGED_ANCHOR_GOAL_MARKET_OFFENSE_DEFENSE_PAIR,
+    }
+    if use_off_def_split != paired_offense_defense:
         raise ValueError(
             "Offense/defense staged ratings require "
-            "anchor_projection='linear_offense_defense_pair', and that projection "
+            "an offense/defense-pair anchor projection, and those projections "
             "requires use_off_def_split=True"
         )
+    if anchor_projection_mode == _STAGED_ANCHOR_GOAL_MARKET_OFFENSE_DEFENSE_PAIR:
+        market_values = np.asarray(anchor_market_values, dtype=np.float64)
+        if market_values.ndim != 2 or market_values.shape != (anchor_performance.shape[0], 8):
+            raise ValueError("Goal-market staged anchors require eight market values per row")
 
     result = _run_staged_historical_rating_kernel(
         compiled_predictor.feature_ids,
@@ -326,6 +490,7 @@ def run_staged_historical_rating_kernel(
         np.asarray(anchor_performance, dtype=np.float64),
         np.asarray(anchor_performance_valid, dtype=np.bool_),
         np.asarray(anchor_update_weight, dtype=np.float64),
+        np.asarray(anchor_market_values, dtype=np.float64),
         np.asarray(post_match_performance, dtype=np.float64),
         np.asarray(post_match_performance_valid, dtype=np.bool_),
         np.asarray(post_match_participation_weight, dtype=np.float64),
@@ -2910,6 +3075,7 @@ def _run_staged_historical_rating_kernel(
     anchor_performance: np.ndarray,
     anchor_performance_valid: np.ndarray,
     anchor_update_weight: np.ndarray,
+    anchor_market_values: np.ndarray,
     post_match_performance: np.ndarray,
     post_match_performance_valid: np.ndarray,
     post_match_participation_weight: np.ndarray,
@@ -3166,20 +3332,77 @@ def _run_staged_historical_rating_kernel(
                             off_last_day[player_index] = day_number
                             def_last_day[player_index] = day_number
         else:
-            target1 = _staged_side_target(
-                side1,
-                side_starts,
-                side_lengths,
-                anchor_performance,
-                anchor_performance_valid,
-            )
-            target2 = _staged_side_target(
-                side2,
-                side_starts,
-                side_lengths,
-                anchor_performance,
-                anchor_performance_valid,
-            )
+            if anchor_projection_mode == _STAGED_ANCHOR_GOAL_MARKET_OFFENSE_DEFENSE_PAIR:
+                market_position1 = side_starts[side1]
+                market_position2 = side_starts[side2]
+                if market_position1 >= n_occurrences or market_position2 >= n_occurrences:
+                    raise ValueError("Goal-market staged anchor has an empty match side")
+                for market_index in range(6):
+                    value1 = anchor_market_values[market_position1, market_index]
+                    value2 = anchor_market_values[market_position2, market_index]
+                    if (
+                        not math.isfinite(value1)
+                        or not math.isfinite(value2)
+                        or abs(value1 - value2) > 1.0e-12
+                    ):
+                        raise ValueError(
+                            "Goal-market staged anchor values must be finite and identical for both sides"
+                        )
+                market_home = anchor_market_values[market_position1, 0]
+                market_draw = anchor_market_values[market_position1, 1]
+                market_away = anchor_market_values[market_position1, 2]
+                market_over = anchor_market_values[market_position1, 3]
+                market_under = anchor_market_values[market_position1, 4]
+                market_line = anchor_market_values[market_position1, 5]
+                home_indicator1 = anchor_market_values[market_position1, 6]
+                home_indicator2 = anchor_market_values[market_position2, 6]
+                market_rho = anchor_market_values[market_position1, 7]
+                if (
+                    market_home <= 0.0
+                    or market_draw <= 0.0
+                    or market_away <= 0.0
+                    or market_over <= 0.0
+                    or market_under <= 0.0
+                    or abs(market_home + market_draw + market_away - 1.0) > 1.0e-8
+                    or abs(market_over + market_under - 1.0) > 1.0e-8
+                    or market_line <= 0.0
+                    or (home_indicator1 != -1.0 and home_indicator1 != 1.0)
+                    or home_indicator2 != -home_indicator1
+                    or abs(market_rho - anchor_market_values[market_position2, 7]) > 1.0e-12
+                ):
+                    raise ValueError(
+                        "Goal-market staged anchor requires complete fair probabilities"
+                    )
+                market_home_goals, market_away_goals = _solve_goal_market_anchor(
+                    market_home,
+                    market_draw,
+                    market_away,
+                    market_over,
+                    market_under,
+                    market_line,
+                    market_rho,
+                )
+                if home_indicator1 == 1.0:
+                    target1 = market_home_goals
+                    target2 = market_away_goals
+                else:
+                    target1 = market_away_goals
+                    target2 = market_home_goals
+            else:
+                target1 = _staged_side_target(
+                    side1,
+                    side_starts,
+                    side_lengths,
+                    anchor_performance,
+                    anchor_performance_valid,
+                )
+                target2 = _staged_side_target(
+                    side2,
+                    side_starts,
+                    side_lengths,
+                    anchor_performance,
+                    anchor_performance_valid,
+                )
             if (
                 anchor_updates_enabled
                 and math.isfinite(target1)
@@ -3297,7 +3520,10 @@ def _run_staged_historical_rating_kernel(
                         off_last_day,
                         def_last_day,
                     )
-                elif anchor_projection_mode == _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR:
+                elif anchor_projection_mode in (
+                    _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR,
+                    _STAGED_ANCHOR_GOAL_MARKET_OFFENSE_DEFENSE_PAIR,
+                ):
                     adjusted_target1 = _staged_tolerance_target(
                         side1_prediction,
                         target1,
@@ -3473,7 +3699,10 @@ def _run_staged_historical_rating_kernel(
             end = start + side_lengths[side]
             for position in range(start, end):
                 player_index = player_indices[position]
-                if anchor_projection_mode == _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR:
+                if anchor_projection_mode in (
+                    _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR,
+                    _STAGED_ANCHOR_GOAL_MARKET_OFFENSE_DEFENSE_PAIR,
+                ):
                     predicted = post_prediction
                     target = post_target
                 else:

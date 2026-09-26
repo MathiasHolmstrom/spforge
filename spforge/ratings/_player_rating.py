@@ -3411,7 +3411,16 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             "linear_team_pair",
             "linear_entity",
             "linear_offense_defense_pair",
+            "goal_market_offense_defense_pair",
         ] = "probability_difference",
+        anchor_market_home_probability_column: str | None = None,
+        anchor_market_draw_probability_column: str | None = None,
+        anchor_market_away_probability_column: str | None = None,
+        anchor_market_over_probability_column: str | None = None,
+        anchor_market_under_probability_column: str | None = None,
+        anchor_market_total_line_column: str | None = None,
+        anchor_market_home_indicator_column: str | None = None,
+        anchor_score_correlation: float = 0.0,
         post_match_performance_column: str,
         post_match_participation_weight_column: str,
         post_match_performance_predictor: (
@@ -3468,6 +3477,33 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
                 raise ValueError("anchor_tolerance must be non-negative")
             resolved_anchor_tolerance = float(anchor_tolerance)
             anchor_projection_mode = 3
+        elif anchor_projection == "goal_market_offense_defense_pair":
+            if anchor_tolerance is None:
+                raise ValueError(
+                    "goal_market_offense_defense_pair anchors require anchor_tolerance"
+                )
+            if anchor_tolerance < 0.0:
+                raise ValueError("anchor_tolerance must be non-negative")
+            market_columns = (
+                anchor_market_home_probability_column,
+                anchor_market_draw_probability_column,
+                anchor_market_away_probability_column,
+                anchor_market_over_probability_column,
+                anchor_market_under_probability_column,
+                anchor_market_total_line_column,
+                anchor_market_home_indicator_column,
+            )
+            if any(not column for column in market_columns):
+                raise ValueError(
+                    "goal_market_offense_defense_pair requires complete 1X2, O/U, line, and home-side columns"
+                )
+            if (
+                not math.isfinite(anchor_score_correlation)
+                or not -0.25 <= anchor_score_correlation <= 0.25
+            ):
+                raise ValueError("anchor_score_correlation must be finite and in [-0.25, 0.25]")
+            resolved_anchor_tolerance = float(anchor_tolerance)
+            anchor_projection_mode = 4
         else:
             raise ValueError(f"Unsupported anchor_projection: {anchor_projection!r}")
         if not post_match_performance_column:
@@ -3482,6 +3518,20 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         self.anchor_projection = anchor_projection
         self._anchor_projection_mode = anchor_projection_mode
         self._anchor_updates_enabled = True
+        self.anchor_market_columns = tuple(
+            column
+            for column in (
+                anchor_market_home_probability_column,
+                anchor_market_draw_probability_column,
+                anchor_market_away_probability_column,
+                anchor_market_over_probability_column,
+                anchor_market_under_probability_column,
+                anchor_market_total_line_column,
+                anchor_market_home_indicator_column,
+            )
+            if column is not None
+        )
+        self.anchor_score_correlation = float(anchor_score_correlation)
         self.post_match_performance_column = post_match_performance_column
         self.post_match_participation_weight_column = post_match_participation_weight_column
         self.post_match_share_primary_predictor = bool(post_match_share_primary_predictor)
@@ -3501,6 +3551,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         staged_features = [
             self.anchor_performance_column,
             self.anchor_update_weight_column,
+            *self.anchor_market_columns,
             self.post_match_performance_column,
             self.post_match_participation_weight_column,
             *[
@@ -3561,6 +3612,9 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             values[self.post_match_performance_column] = math.nan
         if values.get(self.post_match_participation_weight_column) is None:
             values[self.post_match_participation_weight_column] = 0.0
+        for feature in self.anchor_market_columns:
+            if values.get(feature) is None:
+                values[feature] = math.nan
         result = np.empty(len(self._performance_features), dtype=np.float64)
         for index, feature in enumerate(self._performance_features):
             if feature not in values:
@@ -3572,6 +3626,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             if not math.isfinite(numeric) and feature not in {
                 self.anchor_performance_column,
                 self.post_match_performance_column,
+                *self.anchor_market_columns,
             }:
                 raise ValueError(f"performance feature {feature!r} must be finite")
             result[index] = numeric
@@ -3582,6 +3637,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             if feature in {
                 self.anchor_performance_column,
                 self.post_match_performance_column,
+                *self.anchor_market_columns,
             }:
                 return math.nan
             if feature in {
@@ -3606,6 +3662,22 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         anchor_weight_index = self._performance_features.index(self.anchor_update_weight_column)
         anchor_performance = extra_values[:, anchor_performance_index]
         anchor_weight = extra_values[:, anchor_weight_index] * self.anchor_rating_change_multiplier
+        if self._anchor_projection_mode == 4:
+            anchor_market_values = np.column_stack(
+                [
+                    extra_values[:, self._performance_features.index(column)]
+                    for column in self.anchor_market_columns
+                ]
+                + [
+                    np.full(
+                        extra_values.shape[0],
+                        self.anchor_score_correlation,
+                        dtype=np.float64,
+                    )
+                ]
+            )
+        else:
+            anchor_market_values = np.empty((extra_values.shape[0], 0), dtype=np.float64)
         post_performance = extra_values[:, post_performance_index]
         post_weight = extra_values[:, post_weight_index]
         kwargs.pop("compiled_predictor", None)
@@ -3615,6 +3687,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             anchor_performance=anchor_performance,
             anchor_performance_valid=np.isfinite(anchor_performance),
             anchor_update_weight=anchor_weight,
+            anchor_market_values=anchor_market_values,
             anchor_tolerance=self.anchor_tolerance,
             anchor_projection_mode=self._anchor_projection_mode,
             anchor_updates_enabled=self._anchor_updates_enabled,

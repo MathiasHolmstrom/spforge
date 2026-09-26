@@ -732,6 +732,109 @@ def test_linear_offense_defense_pair_anchor_projects_both_goal_expectations() ->
     assert away["defense"] > 1.0
 
 
+def test_goal_market_anchor_uses_complete_1x2_and_total_inside_staged_kernel() -> None:
+    lambda_home = 2.0
+    lambda_away = 0.8
+    max_goals = 8
+    home = [math.exp(-lambda_home)]
+    away = [math.exp(-lambda_away)]
+    for goal in range(1, max_goals + 1):
+        home.append(home[-1] * lambda_home / goal)
+        away.append(away[-1] * lambda_away / goal)
+    home[-1] += 1.0 - sum(home)
+    away[-1] += 1.0 - sum(away)
+    p_home = p_draw = p_away = p_over = p_under = 0.0
+    for home_goals, home_probability in enumerate(home):
+        for away_goals, away_probability in enumerate(away):
+            probability = home_probability * away_probability
+            if home_goals > away_goals:
+                p_home += probability
+            elif home_goals == away_goals:
+                p_draw += probability
+            else:
+                p_away += probability
+            if home_goals + away_goals > 2.5:
+                p_over += probability
+            else:
+                p_under += probability
+
+    rows = []
+    for game_id, day in ((1, "2025-01-01"), (2, "2025-01-02")):
+        for team_id, player_ids in (("home", ("h1", "h2")), ("away", ("a1", "a2"))):
+            for player_id in player_ids:
+                rows.append(
+                    {
+                        "game_id": game_id,
+                        "date": day,
+                        "team_id": team_id,
+                        "player_id": player_id,
+                        "actual_goals": 0.0,
+                        "projected": 0.5,
+                        "market_weight": 1.0,
+                        "actual_weight": 0.0,
+                        "p_home": p_home,
+                        "p_draw": p_draw,
+                        "p_away": p_away,
+                        "p_over": p_over,
+                        "p_under": p_under,
+                        "total_line": 2.5,
+                        "home_side": 1.0 if team_id == "home" else -1.0,
+                    }
+                )
+
+    generator = StagedPlayerPerformanceRatingGenerator(
+        performance_column="actual_goals",
+        defense_performance_column="actual_goals",
+        performance_coefficients={"team_rating": 0.7, "opponent_rating": 0.3},
+        target_model="linear",
+        fit_intercept=False,
+        use_off_def_split=True,
+        scale_participation_weights=False,
+        auto_scale_participation_weights=False,
+        rating_change_multiplier_offense=0.0,
+        rating_change_multiplier_defense=0.0,
+        confidence_weight=0.0,
+        start_harcoded_start_rating=1.0,
+        anchor_performance_column="p_home",
+        anchor_update_weight_column="market_weight",
+        anchor_tolerance=0.0,
+        anchor_projection="goal_market_offense_defense_pair",
+        anchor_market_home_probability_column="p_home",
+        anchor_market_draw_probability_column="p_draw",
+        anchor_market_away_probability_column="p_away",
+        anchor_market_over_probability_column="p_over",
+        anchor_market_under_probability_column="p_under",
+        anchor_market_total_line_column="total_line",
+        anchor_market_home_indicator_column="home_side",
+        anchor_score_correlation=0.0,
+        post_match_performance_column="actual_goals",
+        post_match_participation_weight_column="actual_weight",
+        post_match_performance_coefficients={"team_rating": 0.7, "opponent_rating": 0.3},
+        column_names=ColumnNames(
+            match_id="game_id",
+            team_id="team_id",
+            player_id="player_id",
+            start_date="date",
+            participation_weight="actual_weight",
+            defense_participation_weight="actual_weight",
+            projected_participation_weight="projected",
+        ),
+        output_suffix="goal_market",
+        non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+    )
+
+    transformed = generator.fit_transform(pl.DataFrame(rows))
+    predictions = (
+        transformed.filter(pl.col("game_id") == 2)
+        .group_by("team_id")
+        .agg(pl.col("player_predicted_performance_goal_market").mean())
+    )
+
+    assert dict(predictions.iter_rows()) == pytest.approx(
+        {"home": lambda_home, "away": lambda_away}, abs=0.015
+    )
+
+
 @pytest.mark.parametrize("frame_type", ["pandas", "polars"])
 def test_linear_entity_anchor_projects_each_player_independently(
     frame_type: str,
