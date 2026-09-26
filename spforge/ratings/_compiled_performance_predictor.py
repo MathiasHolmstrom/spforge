@@ -413,6 +413,7 @@ def run_staged_historical_rating_kernel(
         "player_indices",
         "player_league_indices",
         "player_start_ratings",
+        "player_defense_start_ratings",
         "performance",
         "performance_valid",
         "participation_weight",
@@ -439,6 +440,12 @@ def run_staged_historical_rating_kernel(
         "start_league_quantile",
         "start_min_count_for_percentiles",
         "start_max_days_ago_league_entities",
+        "default_defense_start_rating",
+        "hardcoded_defense_start_rating",
+        "start_defense_use_league_quantile",
+        "start_defense_league_quantile",
+        "start_defense_min_count_for_percentiles",
+        "start_defense_max_days_ago_league_entities",
     }
     missing = sorted(required - set(kwargs))
     if missing:
@@ -483,6 +490,7 @@ def run_staged_historical_rating_kernel(
         np.asarray(kwargs["player_indices"], dtype=np.int64),
         np.asarray(kwargs["player_league_indices"], dtype=np.int64),
         np.asarray(kwargs["player_start_ratings"], dtype=np.float64),
+        np.asarray(kwargs["player_defense_start_ratings"], dtype=np.float64),
         np.asarray(kwargs["performance"], dtype=np.float64),
         np.asarray(kwargs["performance_valid"], dtype=np.bool_),
         np.asarray(kwargs["participation_weight"], dtype=np.float64),
@@ -522,6 +530,12 @@ def run_staged_historical_rating_kernel(
         float(kwargs["start_league_quantile"]),
         int(kwargs["start_min_count_for_percentiles"]),
         int(kwargs["start_max_days_ago_league_entities"]),
+        float(kwargs["default_defense_start_rating"]),
+        float(kwargs["hardcoded_defense_start_rating"]),
+        bool(kwargs["start_defense_use_league_quantile"]),
+        float(kwargs["start_defense_league_quantile"]),
+        int(kwargs["start_defense_min_count_for_percentiles"]),
+        int(kwargs["start_defense_max_days_ago_league_entities"]),
     )
     return HistoricalRatingKernelResult(
         player_indices=result[0],
@@ -676,6 +690,7 @@ def run_weighted_mse_gradient_kernel(
     player_indices: np.ndarray,
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
+    player_defense_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -722,6 +737,12 @@ def run_weighted_mse_gradient_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    default_defense_start_rating: float,
+    hardcoded_defense_start_rating: float,
+    start_defense_use_league_quantile: bool,
+    start_defense_league_quantile: float,
+    start_defense_min_count_for_percentiles: int,
+    start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float = 0.0,
     rating_update_propagation_decay: float = 0.5,
     rating_update_propagation_iterations: int = 1,
@@ -750,6 +771,7 @@ def run_weighted_mse_gradient_kernel(
         player_indices,
         player_league_indices,
         player_start_ratings,
+        player_defense_start_ratings,
         performance,
         performance_valid,
         participation_weight,
@@ -796,6 +818,12 @@ def run_weighted_mse_gradient_kernel(
         start_league_quantile,
         start_min_count_for_percentiles,
         start_max_days_ago_league_entities,
+        default_defense_start_rating,
+        hardcoded_defense_start_rating,
+        start_defense_use_league_quantile,
+        start_defense_league_quantile,
+        start_defense_min_count_for_percentiles,
+        start_defense_max_days_ago_league_entities,
         rating_update_propagation_strength,
         rating_update_propagation_decay,
         rating_update_propagation_iterations,
@@ -822,6 +850,7 @@ def run_weighted_mse_loss_kernel(
     player_indices: np.ndarray,
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
+    player_defense_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -868,6 +897,12 @@ def run_weighted_mse_loss_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    default_defense_start_rating: float,
+    hardcoded_defense_start_rating: float,
+    start_defense_use_league_quantile: bool,
+    start_defense_league_quantile: float,
+    start_defense_min_count_for_percentiles: int,
+    start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float = 0.0,
     rating_update_propagation_decay: float = 0.5,
     rating_update_propagation_iterations: int = 1,
@@ -896,6 +931,7 @@ def run_weighted_mse_loss_kernel(
         player_indices,
         player_league_indices,
         player_start_ratings,
+        player_defense_start_ratings,
         performance,
         performance_valid,
         participation_weight,
@@ -942,6 +978,12 @@ def run_weighted_mse_loss_kernel(
         start_league_quantile,
         start_min_count_for_percentiles,
         start_max_days_ago_league_entities,
+        default_defense_start_rating,
+        hardcoded_defense_start_rating,
+        start_defense_use_league_quantile,
+        start_defense_league_quantile,
+        start_defense_min_count_for_percentiles,
+        start_defense_max_days_ago_league_entities,
         rating_update_propagation_strength,
         rating_update_propagation_decay,
         rating_update_propagation_iterations,
@@ -966,6 +1008,7 @@ def run_historical_rating_kernel(
     player_indices: np.ndarray,
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
+    player_defense_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1012,6 +1055,12 @@ def run_historical_rating_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    default_defense_start_rating: float,
+    hardcoded_defense_start_rating: float,
+    start_defense_use_league_quantile: bool,
+    start_defense_league_quantile: float,
+    start_defense_min_count_for_percentiles: int,
+    start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float = 0.0,
     rating_update_propagation_decay: float = 0.5,
     rating_update_propagation_iterations: int = 1,
@@ -1049,6 +1098,7 @@ def run_historical_rating_kernel(
         player_indices,
         player_league_indices,
         player_start_ratings,
+        player_defense_start_ratings,
         performance,
         performance_valid,
         participation_weight,
@@ -1095,6 +1145,12 @@ def run_historical_rating_kernel(
         float(start_league_quantile),
         int(start_min_count_for_percentiles),
         int(start_max_days_ago_league_entities),
+        float(default_defense_start_rating),
+        float(hardcoded_defense_start_rating),
+        bool(start_defense_use_league_quantile),
+        float(start_defense_league_quantile),
+        int(start_defense_min_count_for_percentiles),
+        int(start_defense_max_days_ago_league_entities),
         float(rating_update_propagation_strength),
         float(rating_update_propagation_decay),
         int(rating_update_propagation_iterations),
@@ -1329,6 +1385,7 @@ def _run_weighted_mse_gradient_kernel(
     player_indices: np.ndarray,
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
+    player_defense_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1375,6 +1432,12 @@ def _run_weighted_mse_gradient_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    default_defense_start_rating: float,
+    hardcoded_defense_start_rating: float,
+    start_defense_use_league_quantile: bool,
+    start_defense_league_quantile: float,
+    start_defense_min_count_for_percentiles: int,
+    start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float,
     rating_update_propagation_decay: float,
     rating_update_propagation_iterations: int,
@@ -1403,6 +1466,7 @@ def _run_weighted_mse_gradient_kernel(
         player_indices,
         player_league_indices,
         player_start_ratings,
+        player_defense_start_ratings,
         performance,
         performance_valid,
         participation_weight,
@@ -1449,6 +1513,12 @@ def _run_weighted_mse_gradient_kernel(
         start_league_quantile,
         start_min_count_for_percentiles,
         start_max_days_ago_league_entities,
+        default_defense_start_rating,
+        hardcoded_defense_start_rating,
+        start_defense_use_league_quantile,
+        start_defense_league_quantile,
+        start_defense_min_count_for_percentiles,
+        start_defense_max_days_ago_league_entities,
         rating_update_propagation_strength,
         rating_update_propagation_decay,
         rating_update_propagation_iterations,
@@ -1481,6 +1551,7 @@ def _run_weighted_mse_direct_kernel(
     player_indices: np.ndarray,
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
+    player_defense_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1527,6 +1598,12 @@ def _run_weighted_mse_direct_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    default_defense_start_rating: float,
+    hardcoded_defense_start_rating: float,
+    start_defense_use_league_quantile: bool,
+    start_defense_league_quantile: float,
+    start_defense_min_count_for_percentiles: int,
+    start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float,
     rating_update_propagation_decay: float,
     rating_update_propagation_iterations: int,
@@ -1555,7 +1632,8 @@ def _run_weighted_mse_direct_kernel(
     )
     pending_position = 0
     last_update_index = -1
-    cached_league_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
+    cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
+    cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
     cached_start_day = -1
 
     gradient = np.zeros(feature_ids.shape[0], dtype=np.float64)
@@ -1604,7 +1682,8 @@ def _run_weighted_mse_direct_kernel(
         side2 = side1 + 1
         day_number = match_day_numbers[match_index]
         if cached_start_day != day_number:
-            cached_league_start_ratings[:] = math.nan
+            cached_offense_start_ratings[:] = math.nan
+            cached_defense_start_ratings[:] = math.nan
             cached_start_day = day_number
 
         _initialize_side_start_ratings(
@@ -1615,6 +1694,7 @@ def _run_weighted_mse_direct_kernel(
             player_indices,
             player_league_indices,
             player_start_ratings,
+            player_defense_start_ratings,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -1625,7 +1705,14 @@ def _run_weighted_mse_direct_kernel(
             start_league_quantile,
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
-            cached_league_start_ratings,
+            default_defense_start_rating,
+            hardcoded_defense_start_rating,
+            start_defense_use_league_quantile,
+            start_defense_league_quantile,
+            start_defense_min_count_for_percentiles,
+            start_defense_max_days_ago_league_entities,
+            cached_offense_start_ratings,
+            cached_defense_start_ratings,
         )
         _initialize_side_start_ratings(
             side2,
@@ -1635,6 +1722,7 @@ def _run_weighted_mse_direct_kernel(
             player_indices,
             player_league_indices,
             player_start_ratings,
+            player_defense_start_ratings,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -1645,7 +1733,14 @@ def _run_weighted_mse_direct_kernel(
             start_league_quantile,
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
-            cached_league_start_ratings,
+            default_defense_start_rating,
+            hardcoded_defense_start_rating,
+            start_defense_use_league_quantile,
+            start_defense_league_quantile,
+            start_defense_min_count_for_percentiles,
+            start_defense_max_days_ago_league_entities,
+            cached_offense_start_ratings,
+            cached_defense_start_ratings,
         )
         _apply_period_reversion_for_side(
             side1,
@@ -2139,6 +2234,7 @@ def _run_weighted_mse_loss_kernel(
     player_indices: np.ndarray,
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
+    player_defense_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -2185,6 +2281,12 @@ def _run_weighted_mse_loss_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    default_defense_start_rating: float,
+    hardcoded_defense_start_rating: float,
+    start_defense_use_league_quantile: bool,
+    start_defense_league_quantile: float,
+    start_defense_min_count_for_percentiles: int,
+    start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float,
     rating_update_propagation_decay: float,
     rating_update_propagation_iterations: int,
@@ -2213,6 +2315,7 @@ def _run_weighted_mse_loss_kernel(
         player_indices,
         player_league_indices,
         player_start_ratings,
+        player_defense_start_ratings,
         performance,
         performance_valid,
         participation_weight,
@@ -2259,6 +2362,12 @@ def _run_weighted_mse_loss_kernel(
         start_league_quantile,
         start_min_count_for_percentiles,
         start_max_days_ago_league_entities,
+        default_defense_start_rating,
+        hardcoded_defense_start_rating,
+        start_defense_use_league_quantile,
+        start_defense_league_quantile,
+        start_defense_min_count_for_percentiles,
+        start_defense_max_days_ago_league_entities,
         rating_update_propagation_strength,
         rating_update_propagation_decay,
         rating_update_propagation_iterations,
@@ -2488,6 +2597,7 @@ def _initialize_side_start_ratings(
     player_indices: np.ndarray,
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
+    player_defense_start_ratings: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_last_day: np.ndarray,
@@ -2498,7 +2608,14 @@ def _initialize_side_start_ratings(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
-    cached_league_start_ratings: np.ndarray,
+    default_defense_start_rating: float,
+    hardcoded_defense_start_rating: float,
+    start_defense_use_league_quantile: bool,
+    start_defense_league_quantile: float,
+    start_defense_min_count_for_percentiles: int,
+    start_defense_max_days_ago_league_entities: int,
+    cached_offense_start_ratings: np.ndarray,
+    cached_defense_start_ratings: np.ndarray,
 ) -> None:
     start = side_starts[side_index]
     length = side_lengths[side_index]
@@ -2509,38 +2626,66 @@ def _initialize_side_start_ratings(
         initialize_defense = def_last_day[player_index] < 0
         if not initialize_offense and not initialize_defense:
             continue
-        player_start_rating = player_start_ratings[player_index]
-        if math.isfinite(hardcoded_start_rating):
-            start_rating = hardcoded_start_rating
-        elif math.isfinite(player_start_rating) and not start_use_league_quantile:
-            start_rating = player_start_rating
-        else:
-            league_index = player_league_indices[player_index]
-            cache_index = league_index + 1
-            if not math.isfinite(cached_league_start_ratings[cache_index]):
-                league_default_start_rating = (
-                    player_start_rating
-                    if math.isfinite(player_start_rating)
-                    else default_start_rating
-                )
-                cached_league_start_ratings[cache_index] = _league_start_rating_numba(
-                    current_day,
-                    league_index,
-                    player_league_indices,
-                    off_ratings,
-                    off_last_day,
-                    league_default_start_rating,
-                    hardcoded_start_rating,
-                    start_use_league_quantile,
-                    start_league_quantile,
-                    start_min_count_for_percentiles,
-                    start_max_days_ago_league_entities,
-                )
-            start_rating = cached_league_start_ratings[cache_index]
+        league_index = player_league_indices[player_index]
+        cache_index = league_index + 1
         if initialize_offense:
-            off_ratings[player_index] = start_rating
+            player_start_rating = player_start_ratings[player_index]
+            if math.isfinite(hardcoded_start_rating):
+                offense_start_rating = hardcoded_start_rating
+            elif math.isfinite(player_start_rating) and not start_use_league_quantile:
+                offense_start_rating = player_start_rating
+            else:
+                if not math.isfinite(cached_offense_start_ratings[cache_index]):
+                    league_default_start_rating = (
+                        player_start_rating
+                        if math.isfinite(player_start_rating)
+                        else default_start_rating
+                    )
+                    cached_offense_start_ratings[cache_index] = _league_start_rating_numba(
+                        current_day,
+                        league_index,
+                        player_league_indices,
+                        off_ratings,
+                        off_last_day,
+                        league_default_start_rating,
+                        hardcoded_start_rating,
+                        start_use_league_quantile,
+                        start_league_quantile,
+                        start_min_count_for_percentiles,
+                        start_max_days_ago_league_entities,
+                    )
+                offense_start_rating = cached_offense_start_ratings[cache_index]
+            off_ratings[player_index] = offense_start_rating
         if initialize_defense:
-            def_ratings[player_index] = start_rating
+            player_defense_start_rating = player_defense_start_ratings[player_index]
+            if math.isfinite(hardcoded_defense_start_rating):
+                defense_start_rating = hardcoded_defense_start_rating
+            elif (
+                math.isfinite(player_defense_start_rating) and not start_defense_use_league_quantile
+            ):
+                defense_start_rating = player_defense_start_rating
+            else:
+                if not math.isfinite(cached_defense_start_ratings[cache_index]):
+                    league_default_defense_start_rating = (
+                        player_defense_start_rating
+                        if math.isfinite(player_defense_start_rating)
+                        else default_defense_start_rating
+                    )
+                    cached_defense_start_ratings[cache_index] = _league_start_rating_numba(
+                        current_day,
+                        league_index,
+                        player_league_indices,
+                        def_ratings,
+                        def_last_day,
+                        league_default_defense_start_rating,
+                        hardcoded_defense_start_rating,
+                        start_defense_use_league_quantile,
+                        start_defense_league_quantile,
+                        start_defense_min_count_for_percentiles,
+                        start_defense_max_days_ago_league_entities,
+                    )
+                defense_start_rating = cached_defense_start_ratings[cache_index]
+            def_ratings[player_index] = defense_start_rating
 
 
 @njit(cache=True)
@@ -3068,6 +3213,7 @@ def _run_staged_historical_rating_kernel(
     player_indices: np.ndarray,
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
+    player_defense_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -3107,6 +3253,12 @@ def _run_staged_historical_rating_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    default_defense_start_rating: float,
+    hardcoded_defense_start_rating: float,
+    start_defense_use_league_quantile: bool,
+    start_defense_league_quantile: float,
+    start_defense_min_count_for_percentiles: int,
+    start_defense_max_days_ago_league_entities: int,
 ) -> tuple[
     np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
 ]:
@@ -3131,7 +3283,8 @@ def _run_staged_historical_rating_kernel(
     pending_position = 0
     output_position = 0
     last_update_index = -1
-    cached_league_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
+    cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
+    cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
     cached_start_day = -1
     empty_graph = np.empty((0, 0), dtype=np.float64)
     beta = _staged_team_difference_coefficient(feature_ids, coefficients)
@@ -3182,7 +3335,8 @@ def _run_staged_historical_rating_kernel(
         side2 = side1 + 1
         day_number = match_day_numbers[match_index]
         if cached_start_day != day_number:
-            cached_league_start_ratings[:] = math.nan
+            cached_offense_start_ratings[:] = math.nan
+            cached_defense_start_ratings[:] = math.nan
             cached_start_day = day_number
         for side in (side1, side2):
             _initialize_side_start_ratings(
@@ -3193,6 +3347,7 @@ def _run_staged_historical_rating_kernel(
                 player_indices,
                 player_league_indices,
                 player_start_ratings,
+                player_defense_start_ratings,
                 off_ratings,
                 def_ratings,
                 off_last_day,
@@ -3203,7 +3358,14 @@ def _run_staged_historical_rating_kernel(
                 start_league_quantile,
                 start_min_count_for_percentiles,
                 start_max_days_ago_league_entities,
-                cached_league_start_ratings,
+                default_defense_start_rating,
+                hardcoded_defense_start_rating,
+                start_defense_use_league_quantile,
+                start_defense_league_quantile,
+                start_defense_min_count_for_percentiles,
+                start_defense_max_days_ago_league_entities,
+                cached_offense_start_ratings,
+                cached_defense_start_ratings,
             )
 
         side1_rating, side1_def_rating = _side_team_rating(
@@ -3836,6 +3998,7 @@ def _run_historical_rating_kernel(
     player_indices: np.ndarray,
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
+    player_defense_start_ratings: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -3882,6 +4045,12 @@ def _run_historical_rating_kernel(
     start_league_quantile: float,
     start_min_count_for_percentiles: int,
     start_max_days_ago_league_entities: int,
+    default_defense_start_rating: float,
+    hardcoded_defense_start_rating: float,
+    start_defense_use_league_quantile: bool,
+    start_defense_league_quantile: float,
+    start_defense_min_count_for_percentiles: int,
+    start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float,
     rating_update_propagation_decay: float,
     rating_update_propagation_iterations: int,
@@ -3928,7 +4097,8 @@ def _run_historical_rating_kernel(
     pending_position = 0
     output_position = 0
     last_update_index = -1
-    cached_league_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
+    cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
+    cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
     cached_start_day = -1
 
     for match_index in range(n_matches):
@@ -3972,7 +4142,8 @@ def _run_historical_rating_kernel(
         side2 = side1 + 1
         day_number = match_day_numbers[match_index]
         if cached_start_day != day_number:
-            cached_league_start_ratings[:] = math.nan
+            cached_offense_start_ratings[:] = math.nan
+            cached_defense_start_ratings[:] = math.nan
             cached_start_day = day_number
 
         _initialize_side_start_ratings(
@@ -3983,6 +4154,7 @@ def _run_historical_rating_kernel(
             player_indices,
             player_league_indices,
             player_start_ratings,
+            player_defense_start_ratings,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -3993,7 +4165,14 @@ def _run_historical_rating_kernel(
             start_league_quantile,
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
-            cached_league_start_ratings,
+            default_defense_start_rating,
+            hardcoded_defense_start_rating,
+            start_defense_use_league_quantile,
+            start_defense_league_quantile,
+            start_defense_min_count_for_percentiles,
+            start_defense_max_days_ago_league_entities,
+            cached_offense_start_ratings,
+            cached_defense_start_ratings,
         )
         _initialize_side_start_ratings(
             side2,
@@ -4003,6 +4182,7 @@ def _run_historical_rating_kernel(
             player_indices,
             player_league_indices,
             player_start_ratings,
+            player_defense_start_ratings,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -4013,7 +4193,14 @@ def _run_historical_rating_kernel(
             start_league_quantile,
             start_min_count_for_percentiles,
             start_max_days_ago_league_entities,
-            cached_league_start_ratings,
+            default_defense_start_rating,
+            hardcoded_defense_start_rating,
+            start_defense_use_league_quantile,
+            start_defense_league_quantile,
+            start_defense_min_count_for_percentiles,
+            start_defense_max_days_ago_league_entities,
+            cached_offense_start_ratings,
+            cached_defense_start_ratings,
         )
 
         _apply_period_reversion_for_side(

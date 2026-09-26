@@ -39,7 +39,13 @@ class ArrayPlayerRatingState:
         self.off_last_day = np.empty(0, dtype=np.int64)
         self.def_last_day = np.empty(0, dtype=np.int64)
 
-    def ensure_player(self, player_id: str, start_rating: float, league: str | None = None) -> int:
+    def ensure_player(
+        self,
+        player_id: str,
+        start_rating: float,
+        league: str | None = None,
+        defense_start_rating: float | None = None,
+    ) -> int:
         existing_index = self.id_to_index.get(player_id)
         if existing_index is not None:
             if self.leagues[existing_index] is None and league is not None:
@@ -54,7 +60,9 @@ class ArrayPlayerRatingState:
         self.most_recent_team_ids.append(None)
         self.leagues.append(league)
         self.off_rating[index] = float(start_rating)
-        self.def_rating[index] = float(start_rating)
+        self.def_rating[index] = float(
+            start_rating if defense_start_rating is None else defense_start_rating
+        )
         self.off_confidence[index] = 0.0
         self.def_confidence[index] = 0.0
         self.off_games[index] = 0.0

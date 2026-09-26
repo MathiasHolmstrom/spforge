@@ -375,6 +375,12 @@ class PerformanceRatingTuner:
         optimized_generator.start_rating_generator.league_ratings = dict(
             preparation_generator.start_rating_generator.league_ratings
         )
+        optimized_generator.defense_start_rating_generator.default_start_rating = (
+            preparation_generator.defense_start_rating_generator.default_start_rating
+        )
+        optimized_generator.defense_start_rating_generator.league_ratings = dict(
+            preparation_generator.defense_start_rating_generator.league_ratings
+        )
         optimized_generator._performance_predictor.reference_rating = (
             preparation_generator._performance_predictor.reference_rating
         )

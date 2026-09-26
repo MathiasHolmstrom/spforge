@@ -33,13 +33,13 @@ from spforge.ratings.player_performance_predictor import (
 )
 
 
-def test_initialize_side_start_ratings_calculates_shared_quantile_once(monkeypatch):
+def test_initialize_side_start_ratings_caches_each_side_quantile_once(monkeypatch):
     quantile_calls = 0
 
     def _fake_league_start_rating(*_args):
         nonlocal quantile_calls
         quantile_calls += 1
-        return 0.25
+        return 0.25 if quantile_calls == 1 else 0.75
 
     monkeypatch.setattr(
         compiled_performance_predictor,
@@ -58,6 +58,7 @@ def test_initialize_side_start_ratings_calculates_shared_quantile_once(monkeypat
         np.arange(4, dtype=np.int64),
         np.zeros(4, dtype=np.int64),
         np.full(4, np.nan, dtype=np.float64),
+        np.full(4, np.nan, dtype=np.float64),
         off_ratings,
         def_ratings,
         last_day,
@@ -68,12 +69,19 @@ def test_initialize_side_start_ratings_calculates_shared_quantile_once(monkeypat
         0.25,
         1,
         365,
+        0.0,
+        np.nan,
+        True,
+        0.75,
+        1,
+        365,
+        np.full(5, np.nan, dtype=np.float64),
         np.full(5, np.nan, dtype=np.float64),
     )
 
-    assert quantile_calls == 1
+    assert quantile_calls == 2
     assert off_ratings.tolist() == [0.25] * 4
-    assert def_ratings.tolist() == [0.25] * 4
+    assert def_ratings.tolist() == [0.75] * 4
 
 
 def test_performance_predictor__uses_sigmoid_by_default():
@@ -2308,7 +2316,7 @@ def test_rating_update_diffusion__zero_decay_ignores_extra_iterations():
     assert np.allclose(extra_iterations, one_iteration)
 
 
-def test_performance_rating_generator__compiled_league_quantile_sets_new_player_start():
+def test_performance_rating_generator__uses_independent_offense_defense_start_quantiles():
     column_names = ColumnNames(
         player_id="player",
         team_id="team",
@@ -2324,29 +2332,38 @@ def test_performance_rating_generator__compiled_league_quantile_sets_new_player_
             "date": ["2024-01-01"] * 2 + ["2024-01-02"] * 2 + ["2024-01-03"] * 2,
             "league": ["L"] * 6,
             "performance": [1.0, 0.0, 1.0, 0.0, 0.5, 0.0],
+            "defense_performance": [1.0, 0.0, 1.0, 0.0, 0.5, 0.0],
         }
     )
     generator = PlayerPerformanceRatingGenerator(
         performance_column="performance",
+        defense_performance_column="defense_performance",
         column_names=column_names,
         performance_coefficients={"player_rating": 0.0},
         intercept=0.5,
         sigmoid=False,
         requires_centered_target_mean=False,
-        use_off_def_split=False,
+        use_off_def_split=True,
         start_league_ratings={"L": 0.5},
-        start_use_league_quantile=True,
-        start_league_quantile=0.25,
-        start_min_count_for_percentiles=2,
+        start_offense_use_league_quantile=True,
+        start_offense_league_quantile=0.25,
+        start_offense_min_count_for_percentiles=2,
+        start_defense_use_league_quantile=True,
+        start_defense_league_quantile=0.75,
+        start_defense_min_count_for_percentiles=2,
         rating_change_multiplier_offense=0.2,
         rating_change_multiplier_defense=0.2,
-        non_predictor_features_out=[RatingKnownFeatures.PLAYER_RATING],
+        features_out=[
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingKnownFeatures.PLAYER_DEF_RATING,
+        ],
     )
 
     result = generator.fit_transform(frame)
 
-    new_player_start = result.filter(pl.col("player") == "new")["player_rating_performance"][0]
-    assert new_player_start == pytest.approx(0.4)
+    new_player = result.filter(pl.col("player") == "new").row(0, named=True)
+    assert new_player["player_off_rating_performance"] == pytest.approx(0.4)
+    assert new_player["player_def_rating_performance"] == pytest.approx(0.6)
 
 
 def test_performance_rating_generator__compiled_kernel_batches_shared_update_ids():
