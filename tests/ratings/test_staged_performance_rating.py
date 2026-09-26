@@ -91,6 +91,58 @@ def test_market_anchor_projects_same_state_to_probability_tolerance(frame_type: 
     assert math.isfinite(generator.player_ratings["h"].offense_rating)
 
 
+def test_historical_replay_accepts_absent_market_phase_when_anchor_weight_is_zero() -> None:
+    frame = pl.DataFrame(
+        {
+            "game_id": [1, 1, 2, 2],
+            "date": ["2025-01-01", "2025-01-01", "2025-01-08", "2025-01-08"],
+            "team_id": ["home", "away", "home", "away"],
+            "player_id": ["h", "a", "h", "a"],
+            "market": [0.7, 0.3, None, None],
+            "won": [1.0, 0.0, 1.0, 0.0],
+            "projected": [1.0, 1.0, 1.0, 1.0],
+            "update": [1.0, 1.0, 0.0, 0.0],
+            "actual": [1.0, 1.0, 1.0, 1.0],
+            "post_performance": [0.8, 0.2, 0.9, 0.1],
+        }
+    )
+    generator = StagedPlayerPerformanceRatingGenerator(
+        performance_column="won",
+        performance_coefficients={"team_rating_diff": 2.0},
+        target_model="logistic",
+        sigmoid=True,
+        use_off_def_split=False,
+        rating_change_multiplier_offense=0.1,
+        confidence_weight=0.0,
+        start_harcoded_start_rating=0.5,
+        anchor_performance_column="market",
+        anchor_update_weight_column="update",
+        anchor_probability_tolerance=0.0,
+        post_match_performance_column="post_performance",
+        post_match_participation_weight_column="actual",
+        post_match_performance_coefficients={"player_rating": 1.0},
+        column_names=ColumnNames(
+            match_id="game_id",
+            team_id="team_id",
+            player_id="player_id",
+            start_date="date",
+            participation_weight="actual",
+            projected_participation_weight="projected",
+        ),
+        output_suffix="market",
+        non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+    )
+
+    transformed = generator.fit_transform(frame)
+    predictions = transformed.sort(["game_id", "player_id"])["player_predicted_performance_market"]
+
+    assert predictions.is_finite().all()
+    assert math.isfinite(generator.player_ratings["h"].offense_rating)
+    assert (
+        generator.player_ratings["h"].offense_rating > generator.player_ratings["a"].offense_rating
+    )
+
+
 @pytest.mark.parametrize(
     ("multiplier", "second_prediction"),
     [(0.0, 0.5), (0.5, math.sqrt(3.0) / (1.0 + math.sqrt(3.0))), (1.0, 0.75)],

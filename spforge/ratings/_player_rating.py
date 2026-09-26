@@ -2083,7 +2083,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     for feature_index, feature in enumerate(self._performance_features):
                         value = extra_columns[feature][index]
                         extra_values[occurrence_position, feature_index] = (
-                            1.0 if value is True else float(value)
+                            self._encoded_performance_feature_value(feature, value)
                         )
                     occurrence_position += 1
             match_index += 1
@@ -2199,6 +2199,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
         result = self._add_rating_features(result)
         return self._remove_internal_scaled_columns(result)
+
+    def _encoded_performance_feature_value(self, feature: str, value: Any) -> float:
+        if value is None:
+            raise ValueError(f"performance feature {feature!r} contains null values")
+        return 1.0 if value is True else 0.0 if value is False else float(value)
 
     def _direct_output_feature_series(
         self,
@@ -3571,6 +3576,20 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
                 raise ValueError(f"performance feature {feature!r} must be finite")
             result[index] = numeric
         return result
+
+    def _encoded_performance_feature_value(self, feature: str, value: Any) -> float:
+        if value is None:
+            if feature in {
+                self.anchor_performance_column,
+                self.post_match_performance_column,
+            }:
+                return math.nan
+            if feature in {
+                self.anchor_update_weight_column,
+                self.post_match_participation_weight_column,
+            }:
+                return 0.0
+        return super()._encoded_performance_feature_value(feature, value)
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
         self._ensure_compiled_performance_predictor()
