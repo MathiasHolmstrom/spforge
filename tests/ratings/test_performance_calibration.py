@@ -281,6 +281,27 @@ def test_complete_warmup_is_consumed_but_learned_period_outputs_and_past_queries
         early.future_transform(unavailable)
 
 
+def test_calibration_overlapping_published_rows_masks_them_but_warmup_calibration_does_not():
+    """Calibration evidence that reaches into published rows nulls their ratings.
+
+    Owners must learn calibration on warmup history before the rows they
+    publish (NFL owners once calibrated on the leading 10% of dates, which
+    spilled into their first published weeks and nulled those ratings).
+    """
+    published = _history()
+    feature = _owner().features_out[0]
+
+    overlapping = _owner()
+    overlapping.fit_calibration(published.head(2))
+    masked = overlapping.fit_transform(published)
+    assert masked[feature].head(2).null_count() == 2
+
+    warmed = _owner()
+    warmed.fit_calibration(_calibration())
+    output = warmed.fit_transform(pl.concat([_calibration(), published]))
+    assert output[feature].tail(published.height).null_count() == 0
+
+
 def test_calibration_rejects_legacy_artifacts_conflicting_facts_and_missing_learning_source():
     with pytest.raises(ValueError, match="Missing learned performance calibration"):
         _owner().fit_transform(_history())
