@@ -19,6 +19,15 @@ _MISSING_STATE_MSG = (
 
 
 class RollingMeanDaysTransformer(LagGenerator):
+    """Elapsed-day empirical windows with immutable date-aware serving state."""
+
+    def __setstate__(self, state):
+        if "_future_day_state" not in state or "_future_totals" not in state:
+            raise RuntimeError(
+                "Obsolete rolling-days state; rebuild the canonical historical artifact"
+            )
+        super().__setstate__(state)
+
     def __init__(
         self,
         features: list[str],
@@ -52,8 +61,10 @@ class RollingMeanDaysTransformer(LagGenerator):
 
         self.add_count = add_count
         self.date_column = date_column
+        self._feature_history_date_column = date_column
         self._fitted_game_ids = []
-        self._future_state_df = None
+        self._future_day_state = None
+        self._future_totals = None
 
         self._count_column_name = f"{self.prefix}_count{str(self.days)}"
         if self.add_count:
@@ -67,7 +78,7 @@ class RollingMeanDaysTransformer(LagGenerator):
     @historical_lag_transformations_wrapper
     @required_lag_column_names
     @transformation_validator
-    def fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
+    def _fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
         if not self.column_names and not self.date_column:
             raise ValueError("column_names or date_column must be provided")
 
@@ -75,6 +86,8 @@ class RollingMeanDaysTransformer(LagGenerator):
             self.date_column = self.column_names.start_date or self.date_column
             self.match_id_update_column = self.column_names.update_match_id or self.update_column
             self.match_id_column = self.column_names.match_id
+        self._feature_history_date_column = self.date_column
+        self._validate_source_identity(df)
 
         if self.column_names:
             if df.schema[self.date_column] not in (nw.Date, nw.Datetime):
@@ -87,9 +100,10 @@ class RollingMeanDaysTransformer(LagGenerator):
                     .alias(self.date_column)
                 )
             self._store_df(nw.from_native(df))
-            self._store_future_state()
-
             concat_df = self._concat_with_stored_and_calculate_feats(nw.from_native(df))
+            # Trim only after the batch's predictors used pre-batch evidence.
+            self._trim_stored_history_to_days_window()
+            self._store_future_state()
             if "__ori_date" in df.columns:
                 df = df.with_columns(nw.col("__ori_date").alias(self.date_column))
             transformed_df = self._merge_into_input_df(
@@ -106,7 +120,7 @@ class RollingMeanDaysTransformer(LagGenerator):
                 how="left",
             ).sort("__row_index")
 
-        transformed_df = self._post_features_generated(transformed_df)
+        transformed_df = self._post_day_features(transformed_df)
         if self.add_opponent and self.add_count:
             transformed_df = transformed_df.with_columns(
                 nw.col(f"{self._count_column_name}_opponent")
@@ -119,262 +133,295 @@ class RollingMeanDaysTransformer(LagGenerator):
     @future_validator
     @future_lag_transformations_wrapper
     @transformation_validator
-    def future_transform(self, df: IntoFrameT) -> IntoFrameT:
+    def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
         return self._future_transform_from_state(df)
 
     def _future_transform_from_state(self, df: IntoFrameT) -> IntoFrameT:
-        if self._future_state_df is None:
+        if (
+            getattr(self, "_future_day_state", None) is None
+            or getattr(self, "_future_totals", None) is None
+        ):
             raise ValueError(_MISSING_STATE_MSG)
+        state = self._align_backend(df, nw.from_native(self._future_day_state))
+        totals = self._align_backend(df, nw.from_native(self._future_totals))
+        return self._post_day_features(self._query_day_window(df, state, totals))
 
-        state_df = self._align_backend(df, nw.from_native(self._future_state_df))
-        joined_df = df.join(state_df, on=self.granularity, how="left")
-
-        if self.add_count:
-            joined_df = joined_df.with_columns(
-                nw.col(self._count_column_name).fill_null(0).alias(self._count_column_name)
-            )
-
-        return self._post_features_generated(joined_df)
-
-    def _concat_with_stored_and_calculate_feats(self, df: IntoFrameT) -> IntoFrameT:
-        concat_df = self._concat_with_stored(df) if self.column_names else df
-        concat_df = concat_df.sort([*self.granularity, self.date_column])
-        rolling_numerator_cols = self.features.copy()
-        weight_col = (
-            self.column_names.participation_weight
-            if self.column_names and self.scale_by_participation_weight
-            else None
-        )
-
-        concat_df = concat_df.with_columns(nw.lit(1).alias("__count1"))
-        aggregation_columns = [nw.col("__count1").sum().alias("__count1")]
-
-        if self.scale_by_participation_weight:
-            assert self.column_names is not None
-            weighted_feature_columns = [f"__weighted_{col}" for col in self.features]
-            concat_df = concat_df.with_columns(
-                (nw.col(feature) * nw.col(weight_col)).alias(weighted_feature)
-                for feature, weighted_feature in zip(
-                    self.features, weighted_feature_columns, strict=True
-                )
-            )
-            rolling_numerator_cols = weighted_feature_columns
-            aggregation_columns.extend(
-                [nw.col(weight_col).sum().alias(weight_col)]
-                + [
-                    nw.col(weighted_feature).sum().alias(weighted_feature)
-                    for weighted_feature in weighted_feature_columns
+    def _validate_source_identity(self, df: IntoFrameT) -> None:
+        if not self.unique_constraint:
+            return
+        columns = list(
+            dict.fromkeys(
+                [
+                    *self.unique_constraint,
+                    *self.granularity,
+                    self.date_column,
+                    *self.features,
+                    *(
+                        (self.column_names.participation_weight,)
+                        if self.scale_by_participation_weight
+                        else ()
+                    ),
                 ]
             )
-        else:
-            aggregation_columns.extend(
-                [nw.col(feature).sum().alias(feature) for feature in self.features]
+        )
+        projection = df.select(columns).unique()
+        contradictory = (
+            projection.group_by(self.unique_constraint)
+            .agg(nw.len().alias("__source_rows"))
+            .filter(nw.col("__source_rows") > 1)
+        )
+        nulls = projection.select(
+            nw.any_horizontal(
+                [
+                    nw.col(column).is_null()
+                    for column in [*self.unique_constraint, self.date_column]
+                ],
+                ignore_nulls=False,
+            ).any()
+        )
+        if isinstance(contradictory, nw.LazyFrame):
+            contradictory = contradictory.collect()
+            nulls = nulls.collect()
+        if nulls.item() or len(contradictory):
+            raise ValueError(
+                "Rolling-days observations require nonnull, unambiguous source identities"
             )
 
-        grp_cols = [self.date_column, *self.granularity]
+    def _daily_cumulative_state(self, df: IntoFrameT) -> tuple[IntoFrameT, IntoFrameT]:
+        """Fit sufficient day state; unknown labels never supply zero observations.
+
+        Source count includes every declared factual observation. Feature means
+        and min_games instead use each feature's own valid support. Weighted
+        support requires measured positive exposure; a genuine observed zero
+        label with positive exposure is retained.
+        """
+        metrics = ["__observations"]
+        expressions = []
+        df = df.with_columns(nw.lit(1).alias("__observations"))
+        weight = (
+            nw.col(self.column_names.participation_weight).cast(nw.Float64)
+            if self.scale_by_participation_weight
+            else None
+        )
+        if weight is not None:
+            invalid = df.select(
+                ((weight < 0) | (~weight.is_finite() & ~weight.is_null() & ~weight.is_nan())).any()
+            )
+            if isinstance(invalid, nw.LazyFrame):
+                invalid = invalid.collect()
+            if invalid.item():
+                raise ValueError("Participation weights must be finite and nonnegative when known")
+        for index, feature in enumerate(self.features):
+            label = nw.col(feature).cast(nw.Float64)
+            valid = ~label.is_null() & label.is_finite()
+            if weight is not None:
+                valid = valid & ~weight.is_null() & weight.is_finite() & (weight > 0)
+            numerator = label * weight if weight is not None else label
+            support = f"__support{index}"
+            numerator_name = f"__sum{index}"
+            expressions.extend(
+                [
+                    valid.fill_null(False).cast(nw.Int64).alias(support),
+                    nw.when(valid)
+                    .then(numerator)
+                    .otherwise(numeric_null_literal(df))
+                    .alias(numerator_name),
+                ]
+            )
+            metrics.extend([support, numerator_name])
+            if weight is not None:
+                denominator = f"__weight{index}"
+                expressions.append(
+                    nw.when(valid)
+                    .then(weight)
+                    .otherwise(numeric_null_literal(df))
+                    .alias(denominator)
+                )
+                metrics.append(denominator)
         daily = (
-            concat_df.group_by(grp_cols)
-            .agg(aggregation_columns)
+            df.with_columns(expressions)
+            .group_by([self.date_column, *self.granularity])
+            .agg([nw.col(metric).sum().alias(metric) for metric in metrics])
             .sort([*self.granularity, self.date_column])
         )
         daily = daily.with_columns(
-            nw.col("__count1")
-            .cum_sum()
-            .over(self.granularity, order_by=[self.date_column])
-            .alias("__cum_count")
-        )
-        daily = daily.with_columns(
-            (nw.col("__cum_count") - nw.col("__count1")).alias("__prev_count")
-        )
-
-        daily = daily.with_columns(
             [
-                nw.col(col)
+                nw.col(metric)
                 .cum_sum()
                 .over(self.granularity, order_by=[self.date_column])
-                .alias(f"__cum_{col}")
-                for col in rolling_numerator_cols
+                .alias(f"__cum{metric}")
+                for metric in metrics
             ]
         )
         daily = daily.with_columns(
             [
-                (nw.col(f"__cum_{col}") - nw.col(col)).alias(f"__prev_{col}")
-                for col in rolling_numerator_cols
+                (nw.col(f"__cum{metric}") - nw.col(metric)).alias(f"__prev{metric}")
+                for metric in metrics
+            ]
+            + [
+                nw.col(metric).sum().over(self.granularity).alias(f"__total{metric}")
+                for metric in metrics
             ]
         )
+        state = daily.select(
+            [self.date_column, *self.granularity, *[f"__prev{m}" for m in metrics]]
+        )
+        totals = daily.select([*self.granularity, *[f"__total{m}" for m in metrics]]).unique()
+        return state, totals
 
-        if self.scale_by_participation_weight:
-            daily = daily.with_columns(
-                nw.col(weight_col)
-                .cum_sum()
-                .over(self.granularity, order_by=[self.date_column])
-                .alias("__cum_weight")
-            )
-            daily = daily.with_columns(
-                (nw.col("__cum_weight") - nw.col(weight_col)).alias("__prev_weight")
-            )
+    def _query_day_window(
+        self, df: IntoFrameT, state: IntoFrameT, totals: IntoFrameT
+    ) -> IntoFrameT:
+        """Query precomputed cumulative evidence for [date-days, date).
 
-        lookup_cols = [
-            *self.granularity,
-            self.date_column,
-            "__prev_count",
-            *[f"__prev_{col}" for col in rolling_numerator_cols],
+        Forward lookup returns evidence strictly before the first observed date
+        at or above each bound. Beyond the last observed date that is the fitted
+        total, not a frozen mean or a replay of future rows.
+        """
+        keys = [self.date_column, *self.granularity]
+        query = (
+            df.select(keys).unique().with_columns(nw.col(self.date_column).alias("__query_date"))
+        )
+        if query.schema["__query_date"] == nw.String:
+            query = query.with_columns(
+                nw.col("__query_date").str.to_datetime().alias("__query_date")
+            )
+        query = (
+            query.with_columns(
+                nw.col("__query_date").cast(state.schema[self.date_column]).alias("__query_date")
+            )
+            .with_columns(
+                nw.col("__query_date").dt.offset_by(f"-{self.days}d").alias("__cutoff_date")
+            )
+            .join(totals, on=self.granularity, how="left")
+        )
+        metrics = [
+            column.removeprefix("__prev") for column in state.columns if column.startswith("__prev")
         ]
-        if self.scale_by_participation_weight:
-            lookup_cols.append("__prev_weight")
-
-        lookup = daily.select(lookup_cols).sort([self.date_column, *self.granularity])
-
-        daily = daily.with_columns(
-            nw.col(self.date_column).dt.offset_by(f"-{self.days}d").alias("__cutoff_date")
-        ).sort(["__cutoff_date", *self.granularity])
-
-        daily = daily.join_asof(
-            lookup,
-            left_on="__cutoff_date",
-            right_on=self.date_column,
-            by=self.granularity,
-            strategy="forward",
-            suffix="_lower",
-        )
-
-        daily = daily.with_columns(
-            (nw.col("__prev_count") - nw.col("__prev_count_lower").fill_null(0)).alias(
-                self._count_column_name
+        upper = state.rename(
+            {
+                self.date_column: "__upper_date",
+                **{f"__prev{m}": f"__upper{m}" for m in metrics},
+            }
+        ).sort(["__upper_date", *self.granularity])
+        lower = state.rename(
+            {
+                self.date_column: "__lower_date",
+                **{f"__prev{m}": f"__lower{m}" for m in metrics},
+            }
+        ).sort(["__lower_date", *self.granularity])
+        query = (
+            query.sort(["__query_date", *self.granularity])
+            .join_asof(
+                upper,
+                left_on="__query_date",
+                right_on="__upper_date",
+                by=self.granularity,
+                strategy="forward",
+            )
+            .sort(["__cutoff_date", *self.granularity])
+            .join_asof(
+                lower,
+                left_on="__cutoff_date",
+                right_on="__lower_date",
+                by=self.granularity,
+                strategy="forward",
             )
         )
-
-        if self.scale_by_participation_weight:
-            daily = daily.with_columns(
-                (nw.col("__prev_weight") - nw.col("__prev_weight_lower").fill_null(0.0)).alias(
-                    "__window_weight"
+        query = query.with_columns(
+            [
+                (
+                    nw.col(f"__upper{m}").fill_null(nw.col(f"__total{m}"))
+                    - nw.col(f"__lower{m}").fill_null(nw.col(f"__total{m}"))
+                ).alias(f"__window{m}")
+                for m in metrics
+            ]
+        )
+        outputs = []
+        for index, feature in enumerate(self.features):
+            support = nw.col(f"__window__support{index}")
+            denominator = (
+                nw.col(f"__window__weight{index}")
+                if self.scale_by_participation_weight
+                else support
+            )
+            outputs.append(
+                self._float_output(
+                    nw.when((support >= (self.min_games or 1)) & (denominator > 0)).then(
+                        nw.col(f"__window__sum{index}") / denominator
+                    ),
+                    f"{self.prefix}_{feature}{self.days}",
+                    query,
                 )
             )
-            rolling_means = [
-                self._float_output(
-                    nw.when(
-                        (nw.col(self._count_column_name) >= (self.min_games or 1))
-                        & (nw.col("__window_weight") > 0)
-                    ).then(
-                        (
-                            nw.col(f"__prev_{weighted_feature}")
-                            - nw.col(f"__prev_{weighted_feature}_lower").fill_null(0.0)
-                        )
-                        / nw.col("__window_weight")
-                    ),
-                    f"{self.prefix}_{feature}{self.days}",
-                    daily,
-                )
-                for feature, weighted_feature in zip(
-                    self.features, rolling_numerator_cols, strict=True
-                )
-            ]
-        else:
-            rolling_means = [
-                self._float_output(
-                    nw.when(nw.col(self._count_column_name) >= (self.min_games or 1)).then(
-                        (nw.col(f"__prev_{col}") - nw.col(f"__prev_{col}_lower").fill_null(0.0))
-                        / nw.col(self._count_column_name)
-                    ),
-                    f"{self.prefix}_{feature}{self.days}",
-                    daily,
-                )
-                for feature, col in zip(self.features, rolling_numerator_cols, strict=True)
-            ]
+        if self.add_count:
+            # Zero source support is exact count arithmetic, not a missing label.
+            outputs.append(
+                nw.col("__window__observations")
+                .fill_null(0)
+                .cast(nw.Int64)
+                .alias(self._count_column_name)
+            )
+        query = query.with_columns(outputs).select([*keys, *self._entity_features_out])
+        return df.join(query, on=keys, how="left")
 
-        daily = daily.with_columns(rolling_means)
-        df = concat_df.join(
-            daily.select([*grp_cols, *self._entity_features_out]),
-            on=grp_cols,
+    def _concat_with_stored_and_calculate_feats(self, df: IntoFrameT) -> IntoFrameT:
+        source = self._concat_with_stored(df) if self.column_names else df
+        state, totals = self._daily_cumulative_state(source)
+        return self._query_day_window(source, state, totals)
+
+    def _store_future_state(self) -> None:
+        if self._df is None:
+            raise ValueError(_MISSING_STATE_MSG)
+        state, totals = self._daily_cumulative_state(nw.from_native(self._df))
+        if isinstance(state, nw.LazyFrame):
+            state = state.collect()
+            totals = totals.collect()
+        # Canonical columnar state also avoids pandas' query-time item-cache
+        # mutation. Backend conversion creates request-local query frames.
+        self._future_day_state = state.to_polars()
+        self._future_totals = totals.to_polars()
+
+    def _post_day_features(self, df: IntoFrameT) -> IntoFrameT:
+        # A shared update/series ID cannot freeze windows at another fixture's
+        # date, or mix alternative rosters. Day features are date-local.
+        if not self.add_opponent:
+            return df.sort("__row_index")
+        context = [self.column_names.match_id, self.date_column]
+        if "scenario_id" in df.columns:
+            context.append("scenario_id")
+        team = self.column_names.team_id
+        identity = list(dict.fromkeys([*(self.unique_constraint or ()), *context, team]))
+        participants = df.select([*identity, *self._entity_features_out]).unique()
+        opponent = (
+            participants.group_by([*context, team])
+            .agg(nw.col(self._entity_features_out).mean())
+            .rename(
+                {
+                    team: "__opponent_team_id",
+                    **{feature: f"{feature}_opponent" for feature in self._entity_features_out},
+                }
+            )
+        )
+        opponent_rows = (
+            df.select(["__row_index", *context, team])
+            .join(opponent, on=context, how="left")
+            .filter(nw.col(team) != nw.col("__opponent_team_id"))
+        )
+        output = df.join(
+            opponent_rows.select(
+                ["__row_index", *[f"{f}_opponent" for f in self._entity_features_out]]
+            ),
+            on="__row_index",
             how="left",
         )
         if self.add_count:
-            df = df.with_columns(
-                nw.col(self._count_column_name).fill_null(0).alias(self._count_column_name)
+            output = output.with_columns(
+                nw.col(f"{self._count_column_name}_opponent")
+                .fill_null(0)
+                .alias(f"{self._count_column_name}_opponent")
             )
-        return df
-
-    def _store_future_state(self) -> None:
-        """Precompute per-granularity rolling mean from the trimmed stored history.
-
-        rolling_sum_by uses a left-exclusive window: (D - window, D].
-        For a future game at max_date + 1, that means date > max_date - days.
-        _trim_stored_history_to_days_window uses >=, so we re-filter here to >
-        to match the exact rolling window semantics.
-        """
-        if self._df is None:
-            self._future_state_df = None
-            return
-
-        history_df = nw.from_native(self._df)
-
-        max_date_val = history_df[self.date_column].max()
-        if max_date_val is None:
-            self._future_state_df = None
-            return
-
-        exclusive_cutoff = max_date_val - pd.Timedelta(days=self.days)
-        history_df = history_df.filter(nw.col(self.date_column) > nw.lit(exclusive_cutoff))
-        feature_state_cols = [f"{self.prefix}_{feature}{self.days}" for feature in self.features]
-
-        if self.scale_by_participation_weight:
-            weight_col = self.column_names.participation_weight
-            total_weight = nw.col(weight_col).sum().over(self.granularity)
-            state_exprs = [
-                nw.when(total_weight > 0)
-                .then(
-                    (nw.col(feature) * nw.col(weight_col)).sum().over(self.granularity)
-                    / total_weight
-                )
-                .otherwise(numeric_null_literal(history_df))
-                .alias(state_col)
-                for feature, state_col in zip(self.features, feature_state_cols, strict=True)
-            ]
-        else:
-            state_exprs = [
-                nw.col(feature).mean().over(self.granularity).alias(state_col)
-                for feature, state_col in zip(self.features, feature_state_cols, strict=True)
-            ]
-
-        history_df = history_df.with_columns(state_exprs)
-
-        agg_cols = list(feature_state_cols)
-
-        if self.min_games is not None or self.add_count:
-            count_tmp = "__state_count"
-            history_df = history_df.with_columns(
-                nw.col(self.features[0]).count().over(self.granularity).alias(count_tmp)
-            )
-            if self.min_games is not None:
-                history_df = history_df.with_columns(
-                    [
-                        nw.when(nw.col(count_tmp) >= self.min_games)
-                        .then(nw.col(state_col))
-                        .otherwise(numeric_null_literal(history_df))
-                        .alias(state_col)
-                        for state_col in feature_state_cols
-                    ]
-                )
-            if self.add_count:
-                history_df = history_df.rename({count_tmp: self._count_column_name})
-                agg_cols.append(self._count_column_name)
-            else:
-                history_df = history_df.drop(count_tmp)
-
-        self._future_state_df = (
-            history_df.group_by(self.granularity)
-            .agg([nw.col(col).last().alias(col) for col in agg_cols])
-            .to_native()
-        )
-
-    def _store_df(
-        self,
-        grouped_df: IntoFrameT,
-        ori_df: nw.DataFrame | None = None,
-        additional_cols: list[str] | None = None,
-    ):
-        super()._store_df(grouped_df=grouped_df, ori_df=ori_df, additional_cols=additional_cols)
-        self._trim_stored_history_to_days_window()
+        return output.sort("__row_index")
 
     def _trim_stored_history_to_days_window(self) -> None:
         if self._df is None or not self.date_column:
@@ -394,10 +441,12 @@ class RollingMeanDaysTransformer(LagGenerator):
     def _float_output(self, expr: nw.Expr, alias: str, df: IntoFrameT) -> nw.Expr:
         return expr.otherwise(numeric_null_literal(df)).cast(nw.Float64).alias(alias)
 
-    def reset(self):
-        self._df = None
+    def reset(self) -> "RollingMeanDaysTransformer":
+        super().reset()
         self._fitted_game_ids = []
-        self._future_state_df = None
+        self._future_day_state = None
+        self._future_totals = None
+        return self
 
     @property
     def features_out(self) -> list[str]:

@@ -23,10 +23,7 @@ from spforge.performance_transformers._performance_manager import (
 from spforge.ratings.enums import RatingKnownFeatures, RatingUnknownFeatures
 from spforge.ratings.league_identifier import LeagueIdentifer2
 from spforge.ratings.player_performance_predictor import (
-    LinearRatingDifferencePerformancePredictor,
-    PlayerRatingNonOpponentPerformancePredictor,
-    RatingMeanPerformancePredictor,
-    RatingPlayerDifferencePerformancePredictor,
+    create_performance_predictor,
 )
 
 MATCH_CONTRIBUTION_TO_SUM_VALUE = 1
@@ -60,16 +57,10 @@ class RatingGenerator(FeatureGenerator):
         **kwargs: Any,
     ):
         if performance_predictor == "mean":
-            _performance_predictor_class = RatingMeanPerformancePredictor
             default_features = [RatingKnownFeatures.RATING_MEAN_PROJECTED]
-        elif performance_predictor == "difference":
-            _performance_predictor_class = RatingPlayerDifferencePerformancePredictor
-            default_features = [RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED]
-        elif performance_predictor == "linear_difference":
-            _performance_predictor_class = LinearRatingDifferencePerformancePredictor
+        elif performance_predictor == "difference" or performance_predictor == "linear_difference":
             default_features = [RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED]
         elif performance_predictor == "ignore_opponent":
-            _performance_predictor_class = PlayerRatingNonOpponentPerformancePredictor
             default_features = [RatingKnownFeatures.TEAM_RATING_PROJECTED]
         else:
             raise ValueError(f"performance_predictor {performance_predictor} is not supported")
@@ -103,10 +94,13 @@ class RatingGenerator(FeatureGenerator):
             self._suffix(str(c)) for c in self.non_predictor_features_out
         ]
 
-        sig = inspect.signature(_performance_predictor_class.__init__)
-        init_params = [name for name, _param in sig.parameters.items() if name != "self"]
-        performance_predictor_params = {k: v for k, v in kwargs.items() if k in init_params}
-        self._performance_predictor = _performance_predictor_class(**performance_predictor_params)
+        init_params = inspect.signature(create_performance_predictor).parameters
+        performance_predictor_params = {
+            k: v for k, v in kwargs.items() if k in init_params and k != "performance_predictor"
+        }
+        self._performance_predictor = create_performance_predictor(
+            performance_predictor, **performance_predictor_params
+        )
 
         self.auto_scale_performance = bool(auto_scale_performance)
         self.performance_manager = performance_manager
@@ -156,7 +150,7 @@ class RatingGenerator(FeatureGenerator):
 
     @to_polars
     @nw.narwhalify
-    def fit_transform(
+    def _fit_transform(
         self,
         df: IntoFrameT,
         column_names: ColumnNames | None = None,
@@ -223,23 +217,7 @@ class RatingGenerator(FeatureGenerator):
 
     @to_polars
     @nw.narwhalify
-    def transform(self, df: IntoFrameT) -> IntoFrameT:
-        pl_df, was_lazy = self._to_polars_eager(df)
-        df = nw.from_native(pl_df)
-
-        if (
-            self.performance_manager
-            and self.performance_manager.ori_performance_column in df.columns
-        ):
-            df = nw.from_native(self.performance_manager.transform(df))
-
-        pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
-        result = self._historical_transform(pl_df)
-        return result.lazy() if was_lazy else result
-
-    @to_polars
-    @nw.narwhalify
-    def future_transform(self, df: IntoFrameT) -> IntoFrameT:
+    def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
         """
         Called only for future fixtures:
         - use existing ratings to compute pre-match ratings/features

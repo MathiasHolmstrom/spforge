@@ -21,11 +21,13 @@ import numpy as np
 import optuna
 import polars as pl
 
+from spforge.base_feature_generator import _history_dates
 from spforge.hyperparameter_tuning._default_search_spaces import (
     get_default_search_space,
 )
 from spforge.hyperparameter_tuning._param_spec import ParamSpec
 from spforge.hyperparameter_tuning._tuner import _set_nested_param
+from spforge.ratings.performance_calibration import PerformanceRatingCalibration
 from spforge.ratings.predicted_performance_optimizer import (
     OptimizerLoss,
     PredictedPerformanceOptimizer,
@@ -61,11 +63,19 @@ class PerformanceRatingTunerResult:
     study: optuna.Study
 
 
-@dataclass
-class _PreparedValidationData:
-    combined: pl.DataFrame
-    prepared_input: Any
-    preparation_generator: Any
+@dataclass(frozen=True)
+class PerformanceRatingValidationData:
+    """Owned factual rows; candidate-specific arrays are never shared across trials.
+
+    Source frames are cloned on admission and access. No fitted preparation
+    generator is cached: its learned recipe could differ from a candidate's.
+    """
+
+    _combined: pl.DataFrame
+
+    @property
+    def combined(self) -> pl.DataFrame:
+        return self._combined.clone()
 
 
 @dataclass(frozen=True)
@@ -219,7 +229,7 @@ class PerformanceRatingTuner:
 
         train_pl = self._to_polars(train)
         validation_pl = self._to_polars(validation)
-        validation_data = self._prepare_validation_data(train_pl, validation_pl)
+        validation_data = self.prepare_validation_data(train_pl, validation_pl)
 
         study = optuna.create_study(
             direction="minimize",
@@ -253,6 +263,9 @@ class PerformanceRatingTuner:
             best_coefficients,
             best_intercept,
         )
+        best_rating_generator.install_calibration_state(
+            PerformanceRatingCalibration.from_dict(best_trial.user_attrs["calibration_state"])
+        )
 
         return PerformanceRatingTunerResult(
             best_rating_params=dict(best_trial.params),
@@ -269,7 +282,7 @@ class PerformanceRatingTuner:
         trial: optuna.Trial,
         train: pl.DataFrame,
         search_space: dict[str, ParamSpec],
-        validation_data: _PreparedValidationData,
+        validation_data: PerformanceRatingValidationData,
     ) -> float:
         try:
             copied_gen = copy.deepcopy(self.rating_generator)
@@ -292,6 +305,9 @@ class PerformanceRatingTuner:
             trial.set_user_attr("train_loss", train_loss)
             trial.set_user_attr("coefficients", dict(opt_result.coefficients))
             trial.set_user_attr("intercept", float(opt_result.intercept))
+            trial.set_user_attr(
+                "calibration_state", opt_result.rating_generator.calibration_state.to_dict()
+            )
 
             validation_loss = self._evaluate_on_prepared_validation(
                 opt_result.rating_generator,
@@ -308,89 +324,78 @@ class PerformanceRatingTuner:
             logger.warning(f"Trial {trial.number} failed: {exc}")
             return float("inf")
 
-    def _prepare_validation_data(
+    def prepare_validation_data(
         self,
-        train: pl.DataFrame,
-        validation: pl.DataFrame,
-    ) -> _PreparedValidationData:
+        train: Any,
+        validation: Any,
+    ) -> PerformanceRatingValidationData:
+        train = self._to_polars(train)
+        validation = self._to_polars(validation)
+        if _VALIDATION_MARKER in train.columns or _VALIDATION_MARKER in validation.columns:
+            raise ValueError("Validation source contains a reserved execution marker")
+        date_column = self.rating_generator.column_names.start_date
+        if train.is_empty() or validation.is_empty():
+            raise ValueError("Training and validation sources must both contain factual events")
+        if (
+            _history_dates(validation, date_column).min()
+            <= _history_dates(train, date_column).max()
+        ):
+            raise ValueError(
+                "Validation events must be strictly after complete factual training history"
+            )
         train_marked = train.with_columns(pl.lit(False).alias(_VALIDATION_MARKER))
         val_marked = validation.with_columns(pl.lit(True).alias(_VALIDATION_MARKER))
         combined = pl.concat([train_marked, val_marked], how="vertical_relaxed")
-        preparation_generator = copy.deepcopy(self.rating_generator)
-        prepared_input = preparation_generator._prepare_prediction_sample_batch_input(combined)
+        return PerformanceRatingValidationData(combined.clone())
+
+    def validation_predictions(
+        self,
+        candidate: Any,
+        validation_data: PerformanceRatingValidationData,
+    ) -> pl.DataFrame:
+        """Chronological held-out predictions under this candidate's learned state.
+
+        Preparation may encode the held-out labels for subsequent factual
+        updates, but never calibrates or replaces any candidate parameter.
+        """
+        if not isinstance(validation_data, PerformanceRatingValidationData):
+            raise TypeError("Expected actual PerformanceRatingValidationData")
+        owned_candidate = copy.deepcopy(candidate)
+        combined = validation_data.combined
+        calibration = owned_candidate.calibration_state
+        if calibration is None:
+            raise ValueError("Validation candidate has no learned calibration")
+        dates = _history_dates(
+            combined.filter(pl.col(_VALIDATION_MARKER)), owned_candidate.column_names.start_date
+        )
+        if dates.min() <= calibration.source_end_ns:
+            raise ValueError(
+                "Validation events must be after this candidate's learned calibration evidence"
+            )
+        prepared_input = owned_candidate._prepare_prediction_sample_batch_input(combined)
         if prepared_input is None:
             raise ValueError(
                 "PerformanceRatingTuner requires PlayerPerformanceRatingGenerator prepared "
                 "validation support; slow validation transforms are not supported."
             )
-        return _PreparedValidationData(
-            combined=combined,
-            prepared_input=prepared_input,
-            preparation_generator=preparation_generator,
+        predictions = owned_candidate._predict_prepared_with_fixed_performance_predictor(
+            prepared_input
         )
+        combined = combined.with_columns(
+            [pl.Series(col, values) for col, values in predictions.items()]
+        )
+        return combined.filter(pl.col(_VALIDATION_MARKER)).drop(_VALIDATION_MARKER)
 
     def _evaluate_on_prepared_validation(
         self,
         optimized_generator: Any,
-        validation_data: _PreparedValidationData,
+        validation_data: PerformanceRatingValidationData,
     ) -> float:
-        self._apply_cached_preparation_state(
-            optimized_generator,
-            validation_data.preparation_generator,
-        )
-        predictions_by_col = optimized_generator._predict_prepared_with_fixed_performance_predictor(
-            validation_data.prepared_input
-        )
-        prediction_series = [
-            pl.Series(col, values)
-            for col, values in predictions_by_col.items()
-            if self._validation_prediction_column_needed(optimized_generator, col)
-        ]
-        combined_with_predictions = (
-            validation_data.combined.with_columns(prediction_series)
-            if prediction_series
-            else validation_data.combined
-        )
-        val_rows = combined_with_predictions.filter(pl.col(_VALIDATION_MARKER))
+        val_rows = self.validation_predictions(optimized_generator, validation_data)
         if self.validation_scorer is not None:
             return float(self.validation_scorer(val_rows, optimized_generator))
         predictions, targets, weights = self._validation_arrays(optimized_generator, val_rows)
         return _validation_loss(self.validation_loss, predictions, targets, weights)
-
-    def _validation_prediction_column_needed(self, optimized_generator: Any, col: str) -> bool:
-        if col == optimized_generator.PLAYER_PRED_PERF_COL:
-            return self.sample_target in {"offense", "both"}
-        if col == optimized_generator.PLAYER_PRED_DEF_PERF_COL:
-            return self.sample_target in {"defense", "both"}
-        return False
-
-    @staticmethod
-    def _apply_cached_preparation_state(
-        optimized_generator: Any,
-        preparation_generator: Any,
-    ) -> None:
-        optimized_generator.start_rating_generator.default_start_rating = (
-            preparation_generator.start_rating_generator.default_start_rating
-        )
-        optimized_generator.start_rating_generator.league_ratings = dict(
-            preparation_generator.start_rating_generator.league_ratings
-        )
-        optimized_generator.defense_start_rating_generator.default_start_rating = (
-            preparation_generator.defense_start_rating_generator.default_start_rating
-        )
-        optimized_generator.defense_start_rating_generator.league_ratings = dict(
-            preparation_generator.defense_start_rating_generator.league_ratings
-        )
-        optimized_generator._performance_predictor.reference_rating = (
-            preparation_generator._performance_predictor.reference_rating
-        )
-        optimized_generator._rating_mean_adjustment_target = (
-            preparation_generator._rating_mean_adjustment_target
-        )
-        if hasattr(preparation_generator, "_participation_weight_max"):
-            optimized_generator._participation_weight_max = (
-                preparation_generator._participation_weight_max
-            )
 
     def _validation_arrays(
         self,

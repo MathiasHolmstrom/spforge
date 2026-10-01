@@ -102,6 +102,7 @@ class NegativeBinomialEstimator(BaseEstimator):
         self._r_estimates = {}
         self.target = "__target"
         self._historical_game_ids = []
+        self._historical_r_features = None
         self.classes_ = np.arange(min_value, max_value + 1)
 
         super().__init__()
@@ -162,6 +163,11 @@ class NegativeBinomialEstimator(BaseEstimator):
 
     @nw.narwhalify
     def _train_internal(self, df: IntoFrameT) -> None:
+        self._historical_r_features = None
+        if self.column_names and (self.predict_granularity or self.r_specific_granularity):
+            date_column = self.column_names.start_date
+            if df.schema[date_column] not in (nw.Date, nw.Datetime):
+                df = df.with_columns(nw.col(date_column).str.to_datetime())
         positive_predicted_rows = df.filter(nw.col(self.point_estimate_pred_column) > 0)
         if self.predict_granularity:
             group_columns = list(self.predict_granularity)
@@ -206,6 +212,25 @@ class NegativeBinomialEstimator(BaseEstimator):
             )
             gran_grp = nw.from_native(
                 self._rolling_var.fit_transform(gran_grp, column_names=column_names_lag)
+            )
+            # Historical predictions reuse these pre-event inputs, never refit
+            # the post-final-event rolling state on a query/subset/reordering.
+            self._historical_r_features = nw.to_native(
+                gran_grp.select(
+                    list(
+                        dict.fromkeys(
+                            [
+                                self.column_names.match_id,
+                                *self.r_specific_granularity,
+                                self.column_names.team_id,
+                                self.column_names.update_match_id,
+                                self.column_names.start_date,
+                                self._rolling_mean.features_out[0],
+                                self._rolling_var.features_out[0],
+                            ]
+                        )
+                    )
+                ).unique()
             )
 
             def define_quantile_bins(
@@ -304,6 +329,16 @@ class NegativeBinomialEstimator(BaseEstimator):
         """Internal prediction logic using Narwhals DataFrames"""
         input_cols = df.columns
         if self.r_specific_granularity:
+            group_keys = list(
+                dict.fromkeys(
+                    [
+                        self.column_names.match_id,
+                        *self.r_specific_granularity,
+                        self.column_names.team_id,
+                        self.column_names.update_match_id,
+                    ]
+                )
+            )
             gran_grp = self._grp_to_r_granularity(df, is_train=False)
             historical_gran_group = gran_grp.filter(
                 nw.col(self.column_names.match_id).is_in(self._historical_game_ids)
@@ -312,12 +347,20 @@ class NegativeBinomialEstimator(BaseEstimator):
                 ~nw.col(self.column_names.match_id).is_in(self._historical_game_ids)
             )
             if len(historical_gran_group) > 0:
-                historical_gran_group = nw.from_native(
-                    self._rolling_mean.fit_transform(historical_gran_group)
+                if self._historical_r_features is None:
+                    raise RuntimeError(
+                        "Missing fitted historical dispersion features; refit the estimator"
+                    )
+                keys = list(dict.fromkeys([*group_keys, self.column_names.start_date]))
+                history = nw.from_native(self._historical_r_features).with_columns(
+                    nw.lit(True).alias("__known_r_context")
                 )
-                historical_gran_group = nw.from_native(
-                    self._rolling_var.fit_transform(historical_gran_group)
-                )
+                historical_gran_group = historical_gran_group.join(history, on=keys, how="left")
+                if len(historical_gran_group.filter(nw.col("__known_r_context").is_null())):
+                    raise ValueError(
+                        "Historical dispersion query does not match its fitted event context"
+                    )
+                historical_gran_group = historical_gran_group.drop("__known_r_context")
             if len(future_gran_group) > 0:
                 future_gran_group = nw.from_native(
                     self._rolling_mean.future_transform(future_gran_group)
@@ -328,7 +371,7 @@ class NegativeBinomialEstimator(BaseEstimator):
 
             if len(historical_gran_group) > 0 and len(future_gran_group) > 0:
                 gran_grp = nw.concat([historical_gran_group, future_gran_group]).unique(
-                    [self.column_names.update_match_id, *self.r_specific_granularity],
+                    group_keys,
                     maintain_order=True,
                 )
             elif len(historical_gran_group) == 0:
@@ -341,12 +384,11 @@ class NegativeBinomialEstimator(BaseEstimator):
             pred_df = df.join(
                 gran_grp.select(
                     [
-                        self.column_names.match_id,
-                        *self.r_specific_granularity,
+                        *group_keys,
                         "__predicted_r",
                     ]
                 ),
-                on=[self.column_names.match_id, *self.r_specific_granularity],
+                on=group_keys,
                 how="left",
             )
             pred_df = pred_df.with_columns(

@@ -77,9 +77,8 @@ def player_perf_generator(column_names):
 
 
 def _split(df: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
-    train_match_ids = sorted(df["mid"].unique().to_list())[:14]
-    train = df.filter(pl.col("mid").is_in(train_match_ids))
-    validation = df.filter(~pl.col("mid").is_in(train_match_ids))
+    train = df.filter(pl.col("dt") <= "2024-01-14")
+    validation = df.filter(pl.col("dt") > "2024-01-14")
     return train, validation
 
 
@@ -274,6 +273,7 @@ def test_performance_rating_generator__group_quantile_changes_new_player_start()
             features_out=[],
             non_predictor_features_out=["player_off_rating"],
         )
+        generator.fit_calibration(df.filter(pl.col("mid") == "M1"))
         result = generator.fit_transform(df)
         return float(
             result.filter((pl.col("mid") == "M3") & (pl.col("pid") == "P4"))[
@@ -362,7 +362,8 @@ def test_performance_rating_tuner__validates_both_offense_and_defense_targets(mo
         show_progress_bar=False,
     )
 
-    validation_data = tuner._prepare_validation_data(train, validation)
+    generator.fit_calibration(train)
+    validation_data = tuner.prepare_validation_data(train, validation)
     loss = tuner._evaluate_on_prepared_validation(generator, validation_data)
 
     assert loss == 0.0
@@ -425,7 +426,8 @@ def test_performance_rating_tuner__applies_sample_target_weights(monkeypatch):
         show_progress_bar=False,
     )
 
-    validation_data = tuner._prepare_validation_data(train, validation)
+    generator.fit_calibration(train)
+    validation_data = tuner.prepare_validation_data(train, validation)
     tuner._evaluate_on_prepared_validation(generator, validation_data)
 
     assert np.allclose(captured["weights"][: validation.height], 3.0)
@@ -502,12 +504,6 @@ def test_performance_rating_tuner__validation_uses_prepared_predictions(
         PlayerPerformanceRatingGenerator._predict_prepared_with_fixed_performance_predictor
     )
 
-    monkeypatch.setattr(
-        PlayerPerformanceRatingGenerator,
-        "_fit_transform_with_fixed_performance_predictor",
-        lambda self, _frame: pytest.fail("validation must use prepared predictions"),
-    )
-
     def count_prepared_predict(self, prepared_input):
         calls["prepared"] += 1
         return original_predict_prepared(self, prepared_input)
@@ -524,7 +520,8 @@ def test_performance_rating_tuner__validation_uses_prepared_predictions(
         show_progress_bar=False,
     )
 
-    validation_data = tuner._prepare_validation_data(train, validation)
+    player_perf_generator.fit_calibration(train)
+    validation_data = tuner.prepare_validation_data(train, validation)
     loss = tuner._evaluate_on_prepared_validation(player_perf_generator, validation_data)
 
     assert np.isfinite(loss)
@@ -542,18 +539,10 @@ def test_performance_rating_tuner__optimize_uses_prepared_validation_data(
         PlayerPerformanceRatingGenerator._predict_prepared_with_fixed_performance_predictor
     )
 
-    def fail_fixed_transform(self, _frame):
-        raise AssertionError("validation should use prepared predictions")
-
     def count_prepared_predict(self, prepared_input):
         calls["prepared_predict"] += 1
         return original_predict_prepared(self, prepared_input)
 
-    monkeypatch.setattr(
-        PlayerPerformanceRatingGenerator,
-        "_fit_transform_with_fixed_performance_predictor",
-        fail_fixed_transform,
-    )
     monkeypatch.setattr(
         PlayerPerformanceRatingGenerator,
         "_predict_prepared_with_fixed_performance_predictor",
@@ -618,7 +607,7 @@ def test_performance_rating_tuner__supports_team_level_validation_objective(
             },
         ]
     )
-    train = validation.with_columns(pl.lit("M0").alias("mid"))
+    train = validation.with_columns(pl.lit("M0").alias("mid"), pl.lit("2023-12-31").alias("dt"))
     player_perf_generator._performance_predictor.requires_centered_target_mean = False
     predicted_values = [11.0, 19.0, 31.0, 39.0]
 
@@ -656,7 +645,8 @@ def test_performance_rating_tuner__supports_team_level_validation_objective(
         show_progress_bar=False,
     )
 
-    validation_data = tuner._prepare_validation_data(train, validation)
+    player_perf_generator.fit_calibration(train)
+    validation_data = tuner.prepare_validation_data(train, validation)
     loss = tuner._evaluate_on_prepared_validation(player_perf_generator, validation_data)
 
     assert loss == 0.0
@@ -710,7 +700,7 @@ def test_performance_rating_tuner__supports_game_level_validation_objective(
             },
         ]
     )
-    train = validation.with_columns(pl.lit("M0").alias("mid"))
+    train = validation.with_columns(pl.lit("M0").alias("mid"), pl.lit("2023-12-31").alias("dt"))
     player_perf_generator._performance_predictor.requires_centered_target_mean = False
 
     def fake_prepared_predictions(prepared_input):
@@ -746,7 +736,8 @@ def test_performance_rating_tuner__supports_game_level_validation_objective(
         show_progress_bar=False,
     )
 
-    validation_data = tuner._prepare_validation_data(train, validation)
+    player_perf_generator.fit_calibration(train)
+    validation_data = tuner.prepare_validation_data(train, validation)
     tuner._evaluate_on_prepared_validation(player_perf_generator, validation_data)
 
     assert np.allclose(captured["predictions"], [23.0])
@@ -791,7 +782,8 @@ def test_performance_rating_tuner__uses_registered_frame_scorer(player_perf_gene
         n_trials=1,
         show_progress_bar=False,
     )
-    validation_data = tuner._prepare_validation_data(train, validation)
+    player_perf_generator.fit_calibration(train)
+    validation_data = tuner.prepare_validation_data(train, validation)
 
     score = tuner._evaluate_on_prepared_validation(
         player_perf_generator,

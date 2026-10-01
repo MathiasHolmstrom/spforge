@@ -1,3 +1,5 @@
+import pickle
+
 import pandas as pd
 import polars as pl
 import pytest
@@ -5,6 +7,71 @@ from polars.testing import assert_frame_equal
 
 from spforge import ColumnNames
 from spforge.feature_generator import BinaryOutcomeRollingMeanTransformer
+
+
+@pytest.mark.parametrize("backend", [pd.DataFrame, pl.DataFrame])
+@pytest.mark.parametrize("min_periods", [1, 2])
+def test_binary_window_expires_class_support_and_saved_query_needs_no_outcomes(
+    backend, min_periods, column_names
+):
+    history = backend(
+        {
+            "player": ["a"] * 4,
+            "team": ["A"] * 4,
+            "game": [1, 2, 3, 4],
+            "start_date": pd.date_range("2024-01-01", periods=4),
+            "score": [10.0, 20.0, 30.0, 40.0],
+            "won": [1, 0, 0, 1],
+            "prob": [0.5] * 4,
+        }
+    )
+
+    def owner():
+        return BinaryOutcomeRollingMeanTransformer(
+            features=["score"],
+            binary_column="won",
+            prob_column="prob",
+            window=2,
+            granularity=["player"],
+            min_periods=min_periods,
+        )
+
+    historical_owner = owner()
+    historical = historical_owner.fit_transform(history, column_names=column_names)
+    historical = historical if isinstance(historical, pd.DataFrame) else historical.to_pandas()
+    win, loss, weighted = historical_owner.features_out
+    # Before event 4, the last two factual events are losses 20 and 30.
+    assert pd.isna(historical.iloc[-1][win])
+    assert historical.iloc[-1][loss] == 25.0
+    assert pd.isna(historical.iloc[-1][weighted])
+    prefix = history.iloc[:3] if isinstance(history, pd.DataFrame) else history.head(3)
+    fitted = owner()
+    fitted.fit_transform(prefix, column_names=column_names)
+    saved = pickle.loads(pickle.dumps(fitted))
+    contract = saved.history_validation_contract
+    assert contract is not None
+    assert "won" in contract.historical_only_columns
+    assert "won" not in contract.future_required_columns
+    assert "prob" in contract.future_required_columns
+    query = backend(
+        {
+            "player": ["a", "a"],
+            "team": ["A", "B"],
+            "game": [4, 5],
+            "start_date": pd.to_datetime(["2024-01-04", "2024-01-05"]),
+            "prob": [0.5, 0.9],
+        }
+    )
+    state = pickle.dumps(saved)
+    future = saved.future_transform(query)
+    future = future if isinstance(future, pd.DataFrame) else future.to_pandas()
+    assert future[win].isna().all()
+    assert future[loss].tolist() == [25.0, 25.0]
+    assert future[weighted].isna().all()
+    reverse = query.iloc[::-1] if isinstance(query, pd.DataFrame) else query.reverse()
+    saved.future_transform(reverse)
+    saved.future_transform(query)
+    assert pickle.dumps(saved) == state
 
 
 @pytest.fixture
@@ -74,6 +141,11 @@ def test_binary_granularity_rolling_mean_transformer(
         )
         transformed_data = transformer.fit_transform(df=historical_df, column_names=None)
 
+    # With a declared start_date, c/d's game 4 shares 2023-01-02 with their
+    # games 2/3 and is updated atomically, seeing only 2023-01-01 outcomes.
+    # Without column names there is no declared date and row order is the
+    # event order.
+    same_date_losses = [-10.0, -10.0] if use_column_names else [-12.5, -15.0]
     if isinstance(historical_df, pd.DataFrame):
         if min_periods == 1:
             expected_df[transformer.features_out[0]] = [
@@ -97,8 +169,7 @@ def test_binary_granularity_rolling_mean_transformer(
                 None,
                 -10,
                 -10,
-                -12.5,
-                -15,
+                *same_date_losses,
             ]
             expected_df[transformer.features_out[2]] = [
                 None,
@@ -149,8 +220,7 @@ def test_binary_granularity_rolling_mean_transformer(
                             None,
                             -10.0,
                             -10.0,
-                            -12.5,
-                            -15.0,
+                            *same_date_losses,
                         ],
                     ),
                     pl.Series(
@@ -320,6 +390,8 @@ def test_binary_granularity_rolling_mean_generate_future(df, column_names, min_p
     )
 
     historical_df = transformer.fit_transform(historical_df, column_names=column_names)
+    # Games 2 and 3 share 2023-01-02, so game 3 sees only game 1 outcomes; the
+    # saved post-final state below still includes both.
     expected_historical_df[transformer.features_out[0]] = [
         None,
         None,
@@ -329,16 +401,16 @@ def test_binary_granularity_rolling_mean_generate_future(df, column_names, min_p
         10,
         None,
         None,
-        12.5,
-        12.5,
+        10,
+        10,
         None,
         None,
     ]
     expected_historical_df[transformer.features_out[1]] = (
-        [None] * 6 + [-10] * 2 + [None] * 2 + [-12.5, -15]
+        [None] * 6 + [-10] * 2 + [None] * 2 + [-10, -10]
     )
     expected_historical_df[transformer.features_out[2]] = (
-        [None] * 6 + [10, 10] + [None] * 2 + [12.5, 12.5]
+        [None] * 6 + [10, 10] + [None] * 2 + [10, 10]
     )
 
     expected_historical_df[transformer.features_out[3]] = [
@@ -350,8 +422,8 @@ def test_binary_granularity_rolling_mean_generate_future(df, column_names, min_p
         -10,
         None,
         None,
-        -13.75,
-        -13.75,
+        -10,
+        -10,
         None,
         None,
     ]
@@ -429,13 +501,14 @@ def test_binary_granularity_rolling_mean_generate_historical_opponent(df, column
             "game": ["1", "1", "2", "2", "3", "3"],
             "score_difference": [10, -10, 5, -5, 3, 3],
             "won": [1, 0, 0, 1, 1, 0],
+            # Sequential games; same-date games would be updated atomically.
             "start_date": [
                 pd.to_datetime("2023-01-01"),
                 pd.to_datetime("2023-01-01"),
-                pd.to_datetime("2023-01-01"),
-                pd.to_datetime("2023-01-01"),
-                pd.to_datetime("2023-01-01"),
-                pd.to_datetime("2023-01-01"),
+                pd.to_datetime("2023-01-02"),
+                pd.to_datetime("2023-01-02"),
+                pd.to_datetime("2023-01-03"),
+                pd.to_datetime("2023-01-03"),
             ],
             "team": ["1", "2", "1", "2", "1", "2"],
             "prob": [0.6, 0.4, 0.6, 0.4, 0.6, 0.4],

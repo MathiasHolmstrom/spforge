@@ -1,9 +1,13 @@
+from __future__ import annotations
+
 from typing import Literal
 
 import narwhals.stable.v2 as nw
 from narwhals.typing import IntoFrameT
 
+from spforge.base_feature_generator import FeatureGenerator
 from spforge.data_structures import ColumnNames
+from spforge.feature_fit import FeatureHistoryContract
 from spforge.feature_generator._base import LagGenerator
 from spforge.feature_generator._rolling_window import RollingWindowTransformer
 from spforge.feature_generator._utils import (
@@ -36,11 +40,10 @@ class RollingAgainstOpponentTransformer(LagGenerator):
             granularity=["position"],
             opponent_column="opponent_team_id"
         )
-        df = transformer.generate_historical(df)
+        df = transformer.fit_transform(df, column_names=column_names)
 
-    Use .fit_transform() to generate rolling mean for historical data.
-        The historical data is stored as instance-variables after calling .generate_historical()
-    Use .transform() to generate rolling mean for future data after having called .generate_historical()
+    fit_transform() stores completed opponent-conditioned observations.
+    future_transform() reads that saved state for each actual fixture context.
     """
 
     def __init__(
@@ -89,12 +92,60 @@ class RollingAgainstOpponentTransformer(LagGenerator):
         self.transformation = transformation
         self._transformer: LagGenerator
         self._reset_pandas_index_output = True
+        self._opponent_is_provided: bool | None = None
+
+    def __setstate__(self, state):
+        if "_opponent_is_provided" not in state:
+            raise RuntimeError(
+                "Obsolete opponent rolling history artifact; rebuild through fit_transform"
+            )
+        super().__setstate__(state)
+
+    @property
+    def history_validation_contract(self) -> FeatureHistoryContract | None:
+        contract = super().history_validation_contract
+        if contract is None or self._opponent_is_provided is None:
+            return None
+        return FeatureHistoryContract(
+            date_column=contract.date_column,
+            key_columns=contract.key_columns,
+            historical_only_columns=contract.historical_only_columns,
+            produced_columns=contract.produced_columns,
+            future_required_columns=tuple(
+                dict.fromkeys(
+                    [
+                        *contract.future_required_columns,
+                        self.team_column,
+                        *((self.opponent_column,) if self._opponent_is_provided else ()),
+                    ]
+                )
+            ),
+            # Derived-opponent empirical state belongs to the separately
+            # observed child. The composition's source grain must use actual
+            # input columns, never an invented field on its parent's frame.
+            entity_columns=tuple(
+                [
+                    *((self.opponent_column,) if self._opponent_is_provided else ()),
+                    *self.granularity,
+                ]
+            ),
+        )
+
+    @property
+    def fit_extends_retained_history(self) -> bool:
+        # Each fit builds a fresh child window owner from its own request.
+        return False
+
+    @property
+    def feature_children(self) -> tuple[FeatureGenerator, ...]:
+        transformer = getattr(self, "_transformer", None)
+        return (transformer,) if transformer is not None else ()
 
     @nw.narwhalify
     @historical_lag_transformations_wrapper
     @required_lag_column_names
     @transformation_validator
-    def fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
+    def _fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
         """
         Generates rolling mean for historical data
 
@@ -112,6 +163,7 @@ class RollingAgainstOpponentTransformer(LagGenerator):
             assert self.update_column is not None, (
                 "match_id_update_column must be set if column names is not passed"
             )
+        self._opponent_is_provided = self.opponent_column in df.columns
         if self.transformation == "rolling_mean":
             self._transformer = RollingWindowTransformer(
                 granularity=[self.opponent_column, *self.granularity],
@@ -166,35 +218,25 @@ class RollingAgainstOpponentTransformer(LagGenerator):
     @future_lag_transformations_wrapper
     @future_validator
     @transformation_validator
-    def future_transform(self, df: IntoFrameT) -> IntoFrameT:
+    def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
         """
         Generates rolling mean opponent for future data
-        Assumes that .generate_historical() has been called before
-        Ensure that a team's 2nd future match has the same rolling means as the 1st future match.
+        Scheduled future fixtures never update history. Each fixture still uses
+        its own actual opponent and scenario, not another fixture's lookup.
         :param df: Future data
         """
 
-        concat_df = self._concat_with_stored_and_calculate_feats(df=df, is_future=True)
-        concat_df = self._rename_features(concat_df)
-
-        future_matches = df.unique(subset=[self.column_names.match_id]).select(
-            [self.column_names.match_id]
+        # The saved child's lookup is row-local to the actual opponent. Preserve
+        # upstream outputs whose names happen to match the child's own outputs;
+        # only this owner's renamed features may enter the request frame.
+        transformed = self._rename_features(
+            self._concat_with_stored_and_calculate_feats(df=df, is_future=True)
         )
-        transformed_df = concat_df.join(
-            future_matches,
-            on=[self.column_names.match_id],
-            how="inner",
-        )
-        transformed_df = self._forward_fill_future_features(df=transformed_df)
-
-        cn = self.column_names
-
-        df = df.join(
-            transformed_df.select(cn.player_id, cn.team_id, cn.match_id, *self.features_out),
-            on=[cn.player_id, cn.team_id, cn.match_id],
+        return df.join(
+            transformed.select(["__row_index", *self.features_out]),
+            on="__row_index",
             how="left",
         )
-        return df
 
     def _concat_with_stored_and_calculate_feats(
         self, df: IntoFrameT, is_future: bool
@@ -203,11 +245,19 @@ class RollingAgainstOpponentTransformer(LagGenerator):
         df = df.drop(cols_to_drop)
         concat_df = df
 
-        if self.opponent_column not in concat_df.columns:
-            gt = concat_df.unique([self.update_column, self.team_column]).select(
-                [self.update_column, self.team_column]
+        if is_future and self._opponent_is_provided and self.opponent_column not in df.columns:
+            raise ValueError(
+                f"Future context requires fitted opponent column {self.opponent_column!r}"
             )
-            gt_opponent = gt.join(gt, on=self.update_column, how="left", suffix="__opp")
+
+        if self.opponent_column not in concat_df.columns:
+            context = [self.match_id_column]
+            if self.column_names:
+                context.append(self.column_names.start_date)
+            if "scenario_id" in df.columns:
+                context.append("scenario_id")
+            gt = concat_df.unique([*context, self.team_column]).select([*context, self.team_column])
+            gt_opponent = gt.join(gt, on=context, how="left", suffix="__opp")
             gt_opponent = gt_opponent.filter(
                 nw.col(self.team_column) != nw.col(f"{self.team_column}__opp")
             )
@@ -216,7 +266,7 @@ class RollingAgainstOpponentTransformer(LagGenerator):
             ).drop(f"{self.team_column}__opp")
             concat_df = concat_df.join(
                 gt_opponent,
-                on=[self.update_column, self.team_column],
+                on=[*context, self.team_column],
                 how="left",
             ).sort("__row_index")
 

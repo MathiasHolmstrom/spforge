@@ -8,6 +8,13 @@ import numpy as np
 from spforge.data_structures import PlayerRating
 
 
+def canonical_player_id(player_id: object) -> str:
+    """Return the one identifier representation used by persisted rating state."""
+    if player_id is None:
+        raise ValueError("player_id cannot be null")
+    return str(player_id)
+
+
 @dataclass(slots=True)
 class ArrayPlayerRatingState:
     ids: list[str] = field(default_factory=list)
@@ -41,12 +48,13 @@ class ArrayPlayerRatingState:
 
     def ensure_player(
         self,
-        player_id: str,
+        player_id: object,
         start_rating: float,
         league: str | None = None,
         defense_start_rating: float | None = None,
     ) -> int:
-        existing_index = self.id_to_index.get(player_id)
+        canonical_id = canonical_player_id(player_id)
+        existing_index = self.id_to_index.get(canonical_id)
         if existing_index is not None:
             if self.leagues[existing_index] is None and league is not None:
                 self.leagues[existing_index] = league
@@ -55,8 +63,8 @@ class ArrayPlayerRatingState:
         index = len(self.ids)
         if index >= self.capacity:
             self._grow(max(16, self.capacity * 2 if self.capacity else 16))
-        self.ids.append(player_id)
-        self.id_to_index[player_id] = index
+        self.ids.append(canonical_id)
+        self.id_to_index[canonical_id] = index
         self.most_recent_team_ids.append(None)
         self.leagues.append(league)
         self.off_rating[index] = float(start_rating)
@@ -70,6 +78,52 @@ class ArrayPlayerRatingState:
         self.off_last_day[index] = -1
         self.def_last_day[index] = -1
         return index
+
+    def player_index(self, player_id: object) -> int | None:
+        return self.id_to_index.get(canonical_player_id(player_id))
+
+    def known_player_ids(self) -> frozenset[str]:
+        canonical_ids = tuple(canonical_player_id(player_id) for player_id in self.ids)
+        if len(set(canonical_ids)) != len(canonical_ids):
+            raise ValueError(
+                "Rating state contains player identifiers that collide after canonicalization"
+            )
+        return frozenset(canonical_ids)
+
+    def validate(self) -> None:
+        """Read-only admission of the canonical state produced by historical fit.
+
+        IDs are canonicalized when players enter the historical owner. Serving
+        never rewrites an old representation or repairs its index.
+        """
+        if any(not isinstance(player_id, str) for player_id in self.ids):
+            raise ValueError(
+                "Persisted rating state has noncanonical player identifiers; rebuild the fitted state"
+            )
+        if len(set(self.ids)) != len(self.ids):
+            raise ValueError(
+                "Rating state contains player identifiers that collide after canonicalization"
+            )
+
+        expected_index = {player_id: index for index, player_id in enumerate(self.ids)}
+        if self.id_to_index != expected_index:
+            raise ValueError("Rating state player identifier index is inconsistent with its rows")
+
+        player_count = len(self.ids)
+        if len(self.most_recent_team_ids) != player_count or len(self.leagues) != player_count:
+            raise ValueError("Rating state metadata length does not match its player identifiers")
+        arrays = (
+            self.off_rating,
+            self.def_rating,
+            self.off_confidence,
+            self.def_confidence,
+            self.off_games,
+            self.def_games,
+            self.off_last_day,
+            self.def_last_day,
+        )
+        if any(values.shape[0] < player_count for values in arrays):
+            raise ValueError("Rating state array capacity is smaller than its player population")
 
     def _grow(self, new_capacity: int) -> None:
         old_size = len(self.ids)
@@ -112,32 +166,6 @@ class ArrayPlayerRatingState:
             new_values[:old_size] = values[:old_size]
         return new_values
 
-    def sync_from_rating_dicts(
-        self,
-        off_ratings: Mapping[str, PlayerRating],
-        def_ratings: Mapping[str, PlayerRating],
-    ) -> None:
-        self.reset()
-        for player_id, off_state in off_ratings.items():
-            def_state = def_ratings[player_id]
-            index = self.ensure_player(player_id, float(off_state.rating_value))
-            self.def_rating[index] = float(def_state.rating_value)
-            self.off_confidence[index] = float(off_state.confidence_sum)
-            self.def_confidence[index] = float(def_state.confidence_sum)
-            self.off_games[index] = float(off_state.games_played)
-            self.def_games[index] = float(def_state.games_played)
-            self.off_last_day[index] = (
-                -1
-                if off_state.last_match_day_number is None
-                else int(off_state.last_match_day_number)
-            )
-            self.def_last_day[index] = (
-                -1
-                if def_state.last_match_day_number is None
-                else int(def_state.last_match_day_number)
-            )
-            self.most_recent_team_ids[index] = off_state.most_recent_team_id
-
     def to_rating_dicts(self) -> tuple[dict[str, PlayerRating], dict[str, PlayerRating]]:
         off_ratings: dict[str, PlayerRating] = {}
         def_ratings: dict[str, PlayerRating] = {}
@@ -170,14 +198,15 @@ class ArrayRatingMapping(Mapping[str, PlayerRating]):
     use_defense_rating: bool = False
 
     def __getitem__(self, player_id: str) -> PlayerRating:
-        index = self.state.id_to_index[player_id]
+        canonical_id = canonical_player_id(player_id)
+        index = self.state.id_to_index[canonical_id]
         last_day = (
             self.state.def_last_day[index]
             if self.use_defense_rating
             else self.state.off_last_day[index]
         )
         return PlayerRating(
-            id=player_id,
+            id=canonical_id,
             rating_value=float(
                 self.state.def_rating[index]
                 if self.use_defense_rating
@@ -204,4 +233,7 @@ class ArrayRatingMapping(Mapping[str, PlayerRating]):
         return len(self.state.ids)
 
     def __contains__(self, player_id: object) -> bool:
-        return player_id in self.state.id_to_index
+        try:
+            return self.state.player_index(player_id) is not None
+        except ValueError:
+            return False

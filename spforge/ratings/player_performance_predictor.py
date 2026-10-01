@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import copy
 import math
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -272,65 +271,109 @@ class PerformancePredictor:
             raise ValueError("coef is only defined when exactly one coefficient is configured")
         return next(iter(self.coefficients.values()))
 
-    @property
-    def _reference_rating(self) -> float:
-        return self.reference_rating
-
-    @_reference_rating.setter
-    def _reference_rating(self, value: float) -> None:
-        self.reference_rating = float(value)
-
     def __setstate__(self, state: dict[str, Any]) -> None:
         self.__dict__.update(state)
-        self._ensure_compatible_state()
+        self.validate_state()
 
-    def _ensure_compatible_state(self) -> None:
-        if not hasattr(self, "coefficients"):
-            self.coefficients = {"rating_difference": DEFAULT_RATING_DIFFERENCE_COEF}
-        if not hasattr(self, "intercept"):
-            self.intercept = 0.0
-        if not hasattr(self, "sigmoid"):
-            self.sigmoid = True
-        if not hasattr(self, "min_prediction"):
-            self.min_prediction = None
-        if not hasattr(self, "max_prediction"):
-            self.max_prediction = None
-        if not hasattr(self, "reference_rating"):
-            self.reference_rating = DEFAULT_REFERENCE_RATING
-        if not hasattr(self, "requires_centered_target_mean"):
-            self.requires_centered_target_mean = True
-        if not hasattr(self, "_target_model_explicit"):
-            self._target_model_explicit = False
-        if not hasattr(self, "target_model"):
-            target_model_name = "logistic" if self.sigmoid else "linear"
-            self.target_model = _create_target_model(target_model_name)
-        if not hasattr(self, "target_model_name"):
-            self.target_model_name = self.target_model.name
-        if not hasattr(self, "fit_features"):
-            self.fit_features = []
-        if not hasattr(self, "fit_intercept"):
-            self.fit_intercept = True
-        if not hasattr(self, "fit_regularization"):
-            self.fit_regularization = 1e-6
-        if not hasattr(self, "target_mean"):
-            self.target_mean = None
-        if not hasattr(self, "target_std"):
-            self.target_std = None
-        if not hasattr(self, "target_zero_fraction"):
-            self.target_zero_fraction = None
-        if not hasattr(self, "target_min"):
-            self.target_min = None
-        if not hasattr(self, "target_max"):
-            self.target_max = None
-        if not hasattr(self, "target_diagnostics"):
-            self.target_diagnostics = None
-        if not hasattr(self, "selected_target_model"):
-            self.selected_target_model = self.target_model.name
+    def validate_state(self) -> None:
+        """Read current predictor state without repairing obsolete artifacts."""
+        required = {
+            "coefficients",
+            "intercept",
+            "sigmoid",
+            "min_prediction",
+            "max_prediction",
+            "reference_rating",
+            "requires_centered_target_mean",
+            "_target_model_explicit",
+            "target_model",
+            "target_model_name",
+            "fit_features",
+            "fit_intercept",
+            "fit_regularization",
+            "target_mean",
+            "target_std",
+            "target_zero_fraction",
+            "target_min",
+            "target_max",
+            "target_diagnostics",
+            "selected_target_model",
+        }
+        if missing := required.difference(self.__dict__):
+            raise ValueError(
+                f"obsolete performance predictor state; rebuild; missing={sorted(missing)}"
+            )
+        if not isinstance(self.coefficients, dict) or not self.coefficients:
+            raise ValueError("Performance predictor state requires nonempty coefficients")
+        if any(
+            not isinstance(feature, str) or not math.isfinite(coefficient)
+            for feature, coefficient in self.coefficients.items()
+        ):
+            raise ValueError("Performance predictor state has invalid coefficients")
+        if (
+            not all(
+                math.isfinite(value)
+                for value in (
+                    self.intercept,
+                    self.fit_regularization,
+                )
+            )
+            or self.fit_regularization < 0
+        ):
+            raise ValueError("Performance predictor state has invalid numeric parameters")
+        # An unset reference is a genuine historical-fit input: the rating
+        # owner learns it from its complete outcome population. It is not a
+        # prediction-ready value and is rejected at the prediction boundary.
+        if not math.isfinite(self.reference_rating) and not math.isnan(self.reference_rating):
+            raise ValueError("Performance predictor state has invalid reference rating")
+        for bound in (self.min_prediction, self.max_prediction):
+            if bound is not None and not math.isfinite(bound):
+                raise ValueError("Performance predictor state has invalid prediction bounds")
+        if (
+            self.min_prediction is not None
+            and self.max_prediction is not None
+            and self.min_prediction > self.max_prediction
+        ):
+            raise ValueError("Performance predictor state has reversed prediction bounds")
+        if not isinstance(self.fit_features, list) or any(
+            feature not in self.coefficients for feature in self.fit_features
+        ):
+            raise ValueError("Performance predictor state has inconsistent fit features")
+        if not isinstance(self.target_model, PerformanceTargetModel):
+            raise ValueError("Performance predictor state is missing its target model")
+        if self.target_model_name != self.target_model.name:
+            raise ValueError("Performance predictor state has inconsistent target model identity")
+        effective = self.target_model
+        if isinstance(effective, AutoTargetModel):
+            if not isinstance(getattr(effective, "selected_model", None), PerformanceTargetModel):
+                raise ValueError("Performance predictor state is missing its selected target model")
+            effective = effective.selected_model
+            valid_names = {effective.name, "auto"} if self.target_mean is None else {effective.name}
+        else:
+            valid_names = {effective.name}
+        if self.selected_target_model not in valid_names:
+            raise ValueError("Performance predictor state has inconsistent selected target model")
+        if self.sigmoid != (self.selected_target_model == "logistic"):
+            raise ValueError("Performance predictor state has inconsistent target link")
+        if isinstance(effective, ZeroInflatedLog1pTargetModel):
+            probability = getattr(effective, "nonzero_probability", None)
+            if probability is None or not math.isfinite(probability) or not 0 <= probability <= 1:
+                raise ValueError(
+                    "Performance predictor state is missing its fitted zero-inflation probability"
+                )
 
     def reset(self) -> None:
         pass
 
+    def validate_prediction_state(self) -> None:
+        self.validate_state()
+        if not math.isfinite(self.reference_rating):
+            raise ValueError(
+                "Performance predictor state is missing its fitted finite reference rating; rebuild"
+            )
+
     def fit(self, df: Any, target_column: str) -> PerformancePredictor:
+        self.validate_state()
         nw_df = df if hasattr(df, "implementation") else nw.from_native(df)
         missing = [
             feature
@@ -439,7 +482,7 @@ class PerformancePredictor:
         return self.target_model.derivative(score, prediction)
 
     def predict(self, features: Mapping[str, float]) -> float:
-        self._ensure_compatible_state()
+        self.validate_prediction_state()
         value = self.target_model.inverse(self._score(features))
         if self.min_prediction is not None:
             value = max(float(self.min_prediction), value)
@@ -459,9 +502,8 @@ class PerformancePredictor:
         Builds the standard preset features (``rating_difference``,
         ``team_rating_diff``, ``rating_over_reference``,
         ``rating_mean_over_reference``, ``rating_diff_team_from_entity``)
-        from scalar rating values and delegates to :meth:`predict`. Legacy
-        subclasses override this with bespoke feature construction; the
-        modern presets returned by :func:`create_performance_predictor`
+        from scalar rating values and delegates to :meth:`predict`. The
+        presets returned by :func:`create_performance_predictor`
         (``"difference"``, ``"mean"``, ``"ignore_opponent"``,
         ``"linear_difference"``) all consume one of these features.
         """
@@ -477,236 +519,6 @@ class PerformancePredictor:
             "rating_mean_over_reference": rating_mean - self.reference_rating,
         }
         return self.predict(features)
-
-
-def _legacy_clamp_min(max_predict_value: float | None) -> float | None:
-    if max_predict_value is None:
-        return None
-    return 1.0 - float(max_predict_value)
-
-
-def _legacy_clamp_max(max_predict_value: float | None) -> float | None:
-    if max_predict_value is None:
-        return None
-    return float(max_predict_value)
-
-
-class _LegacyRatingPlayerDifferencePerformancePredictor(PerformancePredictor):
-    def __init__(
-        self,
-        rating_diff_coef: float = DEFAULT_RATING_DIFFERENCE_COEF,
-        rating_diff_team_from_entity_coef: float = 0.0,
-        team_rating_diff_coef: float = 0.0,
-        max_predict_value: float = 1.0,
-        participation_weight_coef: float | None = None,
-    ) -> None:
-        coefficients = {"rating_difference": float(rating_diff_coef)}
-        if rating_diff_team_from_entity_coef:
-            coefficients["rating_diff_team_from_entity"] = float(rating_diff_team_from_entity_coef)
-        if team_rating_diff_coef:
-            coefficients["team_rating_diff"] = float(team_rating_diff_coef)
-        super().__init__(
-            coefficients=coefficients,
-            sigmoid=True,
-            min_prediction=_legacy_clamp_min(max_predict_value),
-            max_prediction=_legacy_clamp_max(max_predict_value),
-        )
-        self.rating_diff_coef = float(rating_diff_coef)
-        self.rating_diff_team_from_entity_coef = float(rating_diff_team_from_entity_coef)
-        self.team_rating_diff_coef = float(team_rating_diff_coef)
-        self.max_predict_value = float(max_predict_value)
-        self.participation_weight_coef = participation_weight_coef
-
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        rating_diff_coef = float(state.get("rating_diff_coef", DEFAULT_RATING_DIFFERENCE_COEF))
-        rating_diff_team_from_entity_coef = float(
-            state.get("rating_diff_team_from_entity_coef", 0.0)
-        )
-        team_rating_diff_coef = float(state.get("team_rating_diff_coef", 0.0))
-        max_predict_value = float(state.get("max_predict_value", 1.0))
-        participation_weight_coef = state.get("participation_weight_coef")
-        self.__init__(
-            rating_diff_coef=rating_diff_coef,
-            rating_diff_team_from_entity_coef=rating_diff_team_from_entity_coef,
-            team_rating_diff_coef=team_rating_diff_coef,
-            max_predict_value=max_predict_value,
-            participation_weight_coef=participation_weight_coef,
-        )
-        for key, value in state.items():
-            if not hasattr(self, key):
-                setattr(self, key, value)
-
-    def predict_performance_value(
-        self,
-        player_rating_value: float,
-        opponent_team_rating_value: float,
-        team_rating_value: float,
-        **_: Any,
-    ) -> float:
-        return self.predict(
-            {
-                "rating_difference": player_rating_value - opponent_team_rating_value,
-                "rating_diff_team_from_entity": team_rating_value - player_rating_value,
-                "team_rating_diff": team_rating_value - opponent_team_rating_value,
-            }
-        )
-
-
-class _LegacyLinearRatingDifferencePerformancePredictor(PerformancePredictor):
-    requires_centered_target_mean = False
-
-    def __init__(
-        self,
-        rating_diff_coef: float = 0.001,
-        rating_diff_team_from_entity_coef: float = 0.0,
-        team_rating_diff_coef: float = 0.0,
-        intercept: float = 0.5,
-        min_predict_value: float = 0.0,
-        max_predict_value: float = 1.0,
-    ) -> None:
-        coefficients = {"rating_difference": float(rating_diff_coef)}
-        if rating_diff_team_from_entity_coef:
-            coefficients["rating_diff_team_from_entity"] = float(rating_diff_team_from_entity_coef)
-        if team_rating_diff_coef:
-            coefficients["team_rating_diff"] = float(team_rating_diff_coef)
-        super().__init__(
-            coefficients=coefficients,
-            intercept=intercept,
-            sigmoid=False,
-            min_prediction=min_predict_value,
-            max_prediction=max_predict_value,
-            requires_centered_target_mean=False,
-        )
-        self.rating_diff_coef = float(rating_diff_coef)
-        self.rating_diff_team_from_entity_coef = float(rating_diff_team_from_entity_coef)
-        self.team_rating_diff_coef = float(team_rating_diff_coef)
-        self.min_predict_value = float(min_predict_value)
-        self.max_predict_value = float(max_predict_value)
-
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__init__(
-            rating_diff_coef=float(state.get("rating_diff_coef", 0.001)),
-            rating_diff_team_from_entity_coef=float(
-                state.get("rating_diff_team_from_entity_coef", 0.0)
-            ),
-            team_rating_diff_coef=float(state.get("team_rating_diff_coef", 0.0)),
-            intercept=float(state.get("intercept", 0.5)),
-            min_predict_value=float(state.get("min_predict_value", 0.0)),
-            max_predict_value=float(state.get("max_predict_value", 1.0)),
-        )
-        for key, value in state.items():
-            if not hasattr(self, key):
-                setattr(self, key, value)
-
-    def predict_performance_value(
-        self,
-        player_rating_value: float,
-        opponent_team_rating_value: float,
-        team_rating_value: float,
-        **_: Any,
-    ) -> float:
-        return self.predict(
-            {
-                "rating_difference": player_rating_value - opponent_team_rating_value,
-                "rating_diff_team_from_entity": team_rating_value - player_rating_value,
-                "team_rating_diff": team_rating_value - opponent_team_rating_value,
-            }
-        )
-
-
-class _LegacyPlayerRatingNonOpponentPerformancePredictor(PerformancePredictor):
-    def __init__(
-        self,
-        coef: float = DEFAULT_REFERENCE_RATING_COEF,
-        last_sample_count: int = 1500,
-        min_count_for_historical_average: int = 200,
-    ) -> None:
-        super().__init__(
-            coefficients={"rating_over_reference": float(coef)},
-            sigmoid=True,
-        )
-        self.last_sample_count = int(last_sample_count)
-        self.min_count_for_historical_average = int(min_count_for_historical_average)
-
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__init__(
-            coef=float(state.get("coef", DEFAULT_REFERENCE_RATING_COEF)),
-            last_sample_count=int(state.get("last_sample_count", 1500)),
-            min_count_for_historical_average=int(
-                state.get("min_count_for_historical_average", 200)
-            ),
-        )
-        for key, value in state.items():
-            if not hasattr(self, key):
-                setattr(self, key, value)
-
-    def predict_performance_value(
-        self,
-        player_rating_value: float,
-        *_: Any,
-        **__: Any,
-    ) -> float:
-        return self.predict({"rating_over_reference": player_rating_value - self.reference_rating})
-
-
-class _LegacyRatingMeanPerformancePredictor(PerformancePredictor):
-    def __init__(
-        self,
-        coef: float = DEFAULT_RATING_MEAN_COEF,
-        max_predict_value: float = 1.0,
-        last_sample_count: int = 1500,
-    ) -> None:
-        super().__init__(
-            coefficients={"rating_mean_over_reference": float(coef)},
-            sigmoid=True,
-            min_prediction=_legacy_clamp_min(max_predict_value),
-            max_prediction=_legacy_clamp_max(max_predict_value),
-        )
-        self.max_predict_value = float(max_predict_value)
-        self.last_sample_count = int(last_sample_count)
-        self.sum_ratings: list[float] = []
-
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        self.__init__(
-            coef=float(state.get("coef", DEFAULT_RATING_MEAN_COEF)),
-            max_predict_value=float(state.get("max_predict_value", 1.0)),
-            last_sample_count=int(state.get("last_sample_count", 1500)),
-        )
-        self.sum_ratings = list(state.get("sum_ratings", []))
-        for key, value in state.items():
-            if not hasattr(self, key):
-                setattr(self, key, value)
-
-    def reset(self) -> None:
-        self.sum_ratings = []
-
-    def predict_performance_value(
-        self,
-        player_rating_value: float,
-        opponent_team_rating_value: float,
-        *_: Any,
-        **__: Any,
-    ) -> float:
-        self.sum_ratings.append(float(player_rating_value))
-        self.sum_ratings = self.sum_ratings[-self.last_sample_count :]
-        reference_rating = sum(self.sum_ratings) / len(self.sum_ratings)
-        rating_mean = 0.5 * float(player_rating_value) + 0.5 * float(opponent_team_rating_value)
-        return self.predict({"rating_mean_over_reference": rating_mean - reference_rating})
-
-
-_legacy_aliases = {
-    "PlayerPerformancePredictor": PerformancePredictor,
-    "RatingPlayerDifferencePerformancePredictor": _LegacyRatingPlayerDifferencePerformancePredictor,
-    "LinearRatingDifferencePerformancePredictor": _LegacyLinearRatingDifferencePerformancePredictor,
-    "PlayerRatingNonOpponentPerformancePredictor": _LegacyPlayerRatingNonOpponentPerformancePredictor,
-    "RatingMeanPerformancePredictor": _LegacyRatingMeanPerformancePredictor,
-}
-_current_module = sys.modules[__name__]
-for _alias_name, _alias_class in _legacy_aliases.items():
-    if not hasattr(_current_module, _alias_name):
-        _alias_class.__name__ = _alias_name
-        _alias_class.__qualname__ = _alias_name
-        setattr(_current_module, _alias_name, _alias_class)
 
 
 def create_performance_predictor(

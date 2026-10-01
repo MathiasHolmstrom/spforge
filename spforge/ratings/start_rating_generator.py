@@ -78,8 +78,6 @@ class StartRatingGenerator:
             return self.harcoded_start_rating
 
         league = match_player.league
-        if league not in self.league_ratings:
-            self.league_ratings[league] = self.default_start_rating
 
         if league not in self._league_to_player_ids:
             self._league_to_player_ids[league] = []
@@ -138,7 +136,9 @@ class StartRatingGenerator:
         )
         region_player_count = len(new_player_ratings)
         if not self.use_league_quantile or region_player_count < self.min_count_for_percentiles:
-            start_rating = self.league_ratings[league]
+            # Configured/calibrated league starts are read-only during history;
+            # an unconfigured league starts at the default start rating.
+            start_rating = self.league_ratings.get(league, self.default_start_rating)
         else:
             start_rating = self._start_rating_value_for_above_threshold(new_player_ratings)
 

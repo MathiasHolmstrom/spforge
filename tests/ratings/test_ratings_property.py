@@ -12,6 +12,7 @@ from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
     TeamRatingGenerator,
 )
+from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
 
 @pytest.fixture
@@ -108,6 +109,7 @@ class TestPlayerRatingsProperty:
             performance_column="perf",
             column_names=player_column_names,
         )
+        calibrate_on_earlier_evidence(gen, player_df)
         gen.fit_transform(player_df)
 
         ratings = gen.player_ratings
@@ -178,6 +180,7 @@ def test_player_confidence__uses_informative_participation_weight(library):
     }
     generator = PlayerPerformanceRatingGenerator(**common_kwargs)
 
+    calibrate_on_earlier_evidence(generator, df)
     generator.fit_transform(df)
 
     rating = generator.player_ratings["P1"]
@@ -214,6 +217,7 @@ def test_player_confidence__tracks_offense_and_defense_exposure_separately(libra
         use_off_def_split=True,
     )
 
+    calibrate_on_earlier_evidence(generator, df)
     generator.fit_transform(df)
 
     rating = generator.player_ratings["P1"]

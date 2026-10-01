@@ -15,10 +15,17 @@ import polars as pl
 from narwhals.stable.v2 import DataFrame
 from narwhals.stable.v2.typing import IntoFrameT
 
+from spforge.base_feature_generator import _history_dates
 from spforge.data_structures import (
     ColumnNames,
     PlayerRating,
     PlayerRatingsResult,
+)
+from spforge.feature_fit import (
+    FeatureEvidenceCutoffError,
+    FeatureFutureExecution,
+    FeatureHistoryAdmissibility,
+    FeatureHistoryContract,
 )
 from spforge.feature_generator._utils import to_polars
 from spforge.performance_transformers._performance_manager import (
@@ -33,7 +40,6 @@ from spforge.ratings._compiled_performance_predictor import (
     MatchSideSpans,
     build_match_side_spans,
     build_prediction_sample_arrays,
-    compiled_predictor_signature,
     densify_nonnegative_indices,
     run_historical_rating_kernel,
     run_staged_historical_rating_kernel,
@@ -41,8 +47,19 @@ from spforge.ratings._compiled_performance_predictor import (
     run_weighted_mse_loss_kernel,
     scatter_historical_outputs,
 )
-from spforge.ratings._player_rating_state import ArrayPlayerRatingState, ArrayRatingMapping
+from spforge.ratings._player_rating_state import (
+    ArrayPlayerRatingState,
+    ArrayRatingMapping,
+)
 from spforge.ratings.league_identifier import LeagueIdentifer2
+from spforge.ratings.performance_calibration import (
+    PerformancePredictorFittedState,
+    PerformanceRatingCalibration,
+    PerformanceRatingSelectionEvidence,
+    calibration_source_identity,
+    calibration_source_recipe,
+    column_bindings,
+)
 from spforge.ratings.player_performance_predictor import (
     PerformancePredictor,
     PredictedPerformanceSample,
@@ -443,7 +460,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             else start_defense_harcoded_start_rating
         )
 
-        if hasattr(self._performance_predictor, "_reference_rating"):
+        if hasattr(self._performance_predictor, "reference_rating"):
             effective_start = self.start_hardcoded_start_rating
 
             if effective_start is None and self.start_league_ratings:
@@ -453,7 +470,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             if effective_start is None:
                 effective_start = 1000
 
-            self._performance_predictor._reference_rating = effective_start
+            self._performance_predictor.reference_rating = effective_start
 
         self.team_id_change_confidence_sum_decrease = team_id_change_confidence_sum_decrease
         self.column_names = column_names
@@ -571,35 +588,25 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         )
 
     def __setstate__(self, state: dict[str, Any]) -> None:
-        """Migrate persisted generators created before optional defense controls."""
-        self.__dict__.update(state)
-        if not hasattr(self, "defense_start_rating_generator"):
-            # Before independent side policies existed, this one fitted object
-            # supplied both offense and defense starts.  Clone its complete
-            # learned state so loading an old pickle preserves that behavior
-            # exactly while allowing the two sides to evolve independently.
-            self.defense_start_rating_generator = copy.deepcopy(self.start_rating_generator)
-            self.start_defense_league_ratings = copy.deepcopy(
-                getattr(self, "start_league_ratings", None)
-            )
-            self._start_defense_league_quantile = self.start_league_quantile
-            self._start_defense_min_count_for_percentiles = self.start_min_count_for_percentiles
-            self.start_defense_hardcoded_start_rating = getattr(
-                self,
-                "start_hardcoded_start_rating",
-                None,
-            )
-        defaults: dict[str, Any] = {
-            "defense_position_group_column": None,
-            "defense_participation_weight_multipliers": {},
-            "defense_update_participation_weight_multipliers": None,
-            "defense_projection_participation_weight_multipliers": None,
-            "defense_event_credit_column": None,
-            "defense_event_credit_multiplier": 0.0,
+        """Reject incomplete saved state; never manufacture historical policy."""
+        super().__setstate__(state)
+        required = {
+            "defense_start_rating_generator",
+            "start_defense_league_ratings",
+            "_start_defense_league_quantile",
+            "_start_defense_min_count_for_percentiles",
+            "start_defense_hardcoded_start_rating",
+            "defense_position_group_column",
+            "defense_participation_weight_multipliers",
+            "defense_update_participation_weight_multipliers",
+            "defense_projection_participation_weight_multipliers",
+            "defense_event_credit_column",
+            "defense_event_credit_multiplier",
         }
-        for attribute, default in defaults.items():
-            if not hasattr(self, attribute):
-                setattr(self, attribute, default)
+        if missing := required.difference(state):
+            raise RuntimeError(
+                f"{type(self).__name__}: obsolete fitted rating state; rebuild; missing={sorted(missing)}"
+            )
 
     def _create_defense_performance_manager(
         self, defense_performance_manager: PerformanceManager | None
@@ -682,6 +689,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             )
 
     def _set_participation_weight_max(self, df: DataFrame) -> None:
+        self._participation_weight_max = None
+        self._projected_participation_weight_max = None
+        self._defense_participation_weight_max = None
+        self._projected_defense_participation_weight_max = None
         if not self.scale_participation_weights:
             return
         cn = self.column_names
@@ -699,8 +710,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             q_val = pl_df[cn.projected_participation_weight].quantile(0.99, "linear")
             if q_val is not None:
                 self._projected_participation_weight_max = float(q_val)
-        elif self._participation_weight_max is not None:
-            self._projected_participation_weight_max = self._participation_weight_max
 
         if cn.defense_participation_weight and cn.defense_participation_weight in df.columns:
             q_val = (
@@ -733,27 +742,22 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             )
             if q_val is not None:
                 self._projected_defense_participation_weight_max = float(q_val)
-        elif self._defense_participation_weight_max is not None:
-            self._projected_defense_participation_weight_max = (
-                self._defense_participation_weight_max
-            )
-        elif self._projected_participation_weight_max is not None:
-            self._projected_defense_participation_weight_max = (
-                self._projected_participation_weight_max
-            )
 
     def _scale_participation_weight_columns(self, df: pl.DataFrame) -> pl.DataFrame:
         """Create internal scaled participation weight columns without mutating originals."""
         if not self.scale_participation_weights:
-            return df
-        if self._participation_weight_max is None or self._participation_weight_max <= 0:
             return df
 
         cn = self.column_names
         if not cn:
             return df
 
-        if cn.participation_weight and cn.participation_weight in df.columns:
+        if (
+            cn.participation_weight
+            and cn.participation_weight in df.columns
+            and self._participation_weight_max is not None
+            and self._participation_weight_max > 0
+        ):
             denom = float(self._participation_weight_max)
             df = df.with_columns(
                 (pl.col(cn.participation_weight) / denom).clip(0.0, 1.0).alias(_SCALED_PW)
@@ -884,6 +888,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         future_generator = copy.deepcopy(self)
         future_generator._rating_reversion_future_inference = True
         ratings = future_generator._calculate_ratings_encoded(match_df)
+        player_id_column = self.column_names.player_id
+        ratings = ratings.with_columns(pl.col(player_id_column).cast(df.schema[player_id_column]))
 
         # Keep scaled columns for now - they're needed by _add_rating_features
         cols = [
@@ -1353,9 +1359,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_reversion_lookback_periods: int = 3,
         rating_reversion_min_periods: int = 2,
         rating_reversion_min_count: float = 0.0,
+        calibration_state: PerformanceRatingCalibration | None = None,
+        selection_evidence: PerformanceRatingSelectionEvidence | None = None,
         **kwargs: Any,
     ):
         self._performance_rating_mean_target_explicit = rating_mean_adjustment_target is not None
+        self._calibration_state: PerformanceRatingCalibration | None = None
+        self._selection_evidence: PerformanceRatingSelectionEvidence | None = None
         unsupported_transform_args = {
             "auto_scale_performance",
             "performance_weights",
@@ -1494,31 +1504,383 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
         self._set_explicit_default_start_reference()
         self._refresh_compiled_performance_predictor()
+        if calibration_state is not None:
+            self.install_calibration_state(calibration_state)
+        if selection_evidence is not None:
+            self.install_selection_evidence(selection_evidence)
 
     def __setstate__(self, state: dict[str, Any]) -> None:
-        """Migrate persisted generators created before optional rating controls."""
-        parent_setstate = getattr(super(), "__setstate__", None)
-        if parent_setstate is None:
-            self.__dict__.update(state)
-        else:
-            parent_setstate(state)
-        if not hasattr(self, "_start_defense_use_league_quantile"):
-            self._start_defense_use_league_quantile = self.start_use_league_quantile
-            self.defense_start_rating_generator.use_league_quantile = self.start_use_league_quantile
-        defaults: dict[str, Any] = {
-            "rating_reversion_period_column": None,
-            "rating_reversion_count_column": None,
-            "rating_reversion_retention": 1.0,
-            "rating_reversion_lookback_periods": 3,
-            "rating_reversion_min_periods": 2,
-            "rating_reversion_min_count": 0.0,
-            "_array_period_reversion_state": None,
-            "_rating_reversion_period_codes": {},
-            "_rating_reversion_future_inference": False,
+        super().__setstate__(state)
+        required = {
+            "_calibration_state",
+            "_selection_evidence",
+            "_start_defense_use_league_quantile",
+            "rating_reversion_period_column",
+            "rating_reversion_count_column",
+            "rating_reversion_retention",
+            "rating_reversion_lookback_periods",
+            "rating_reversion_min_periods",
+            "rating_reversion_min_count",
+            "_array_period_reversion_state",
+            "_rating_reversion_period_codes",
+            "_rating_reversion_future_inference",
         }
-        for attribute, default in defaults.items():
-            if not hasattr(self, attribute):
-                setattr(self, attribute, default)
+        if missing := required.difference(state):
+            raise RuntimeError(
+                f"{type(self).__name__}: obsolete fitted rating state; rebuild; missing={sorted(missing)}"
+            )
+
+    @property
+    def calibration_state(self) -> PerformanceRatingCalibration | None:
+        return self._calibration_state
+
+    @property
+    def history_admissibility(self) -> FeatureHistoryAdmissibility:
+        state = self._require_calibration_state()
+        selected = self._selection_evidence
+        return FeatureHistoryAdmissibility(
+            available_after_ns=max(state.source_end_ns, selected.available_after_ns)
+            if selected
+            else state.source_end_ns,
+            learned_source_sha256=state.source_sha256,
+            learned_source_start_ns=state.source_start_ns,
+            learned_source_end_ns=state.source_end_ns,
+            learned_source_rows=state.source_rows,
+            selection_artifact_sha256=selected.artifact_sha256 if selected else None,
+            selected_available_after_ns=selected.available_after_ns if selected else None,
+        )
+
+    @property
+    def selection_evidence(self) -> PerformanceRatingSelectionEvidence | None:
+        return self._selection_evidence
+
+    def install_selection_evidence(self, evidence: PerformanceRatingSelectionEvidence) -> None:
+        FeatureFutureExecution.require_historical()
+        self._require_calibration_state()
+        if not isinstance(evidence, PerformanceRatingSelectionEvidence):
+            raise TypeError("Expected typed factual PerformanceRatingSelectionEvidence")
+        evidence.validate()
+        if self._array_player_state.ids:
+            raise ValueError(
+                "Cannot replace model-selection evidence underneath factual player history"
+            )
+        self._selection_evidence = evidence
+        self._feature_fit_receipt = None
+
+    def _produced_history_roles(self) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+        known = {self._suffix(str(feature)) for feature in RatingKnownFeatures}
+        # These enum values currently have no complete native production owner.
+        unsupported = {
+            self._suffix(str(feature))
+            for feature in (
+                RatingKnownFeatures.TEAM_OFF_RATING,
+                RatingKnownFeatures.TEAM_DEF_RATING,
+                RatingKnownFeatures.PLAYER_LEAGUE,
+                RatingKnownFeatures.TEAM_LEAGUE,
+                RatingKnownFeatures.OPPONENT_LEAGUE,
+                RatingUnknownFeatures.PLAYER_RATING_CHANGE,
+                RatingUnknownFeatures.RATING_MEAN,
+                RatingUnknownFeatures.PLAYER_RATING_DIFFERENCE,
+                RatingUnknownFeatures.PLAYER_RATING_DIFFERENCE_FROM_TEAM,
+            )
+        }
+        predictions = {
+            self.PLAYER_PRED_PERF_COL,
+            self.PLAYER_PRED_OFF_PERF_COL,
+            self.PLAYER_PRED_DEF_PERF_COL,
+        }
+        realized = {
+            self._suffix(str(feature))
+            for feature in (
+                RatingUnknownFeatures.PERFORMANCE,
+                RatingUnknownFeatures.TEAM_RATING,
+                RatingUnknownFeatures.OPPONENT_RATING,
+                RatingUnknownFeatures.TEAM_RATING_DIFFERENCE,
+            )
+        }
+        primary = set(self._features_out)
+        requested = tuple(dict.fromkeys(self.non_predictor_features_out))
+        if (
+            primary & unsupported
+            or not primary <= known
+            or any(
+                feature in unsupported or feature not in known | predictions | realized
+                for feature in requested
+            )
+        ):
+            return None
+        return (
+            tuple(
+                feature
+                for feature in requested
+                if feature not in primary and feature in known | predictions
+            ),
+            tuple(feature for feature in requested if feature in realized),
+        )
+
+    @property
+    def history_validation_contract(self) -> FeatureHistoryContract | None:
+        if self._calibration_state is None or (roles := self._produced_history_roles()) is None:
+            return None
+        self._require_calibration_state()
+        cn = self.column_names
+        required = [
+            cn.match_id,
+            cn.update_match_id,
+            cn.team_id,
+            cn.player_id,
+            cn.start_date,
+            *self._performance_features,
+        ]
+        required.extend(
+            column
+            for column in (
+                cn.league,
+                cn.position,
+                cn.projected_participation_weight,
+                cn.projected_defense_participation_weight,
+                cn.team_players_playing_time,
+                cn.opponent_players_playing_time,
+                self.defense_position_group_column,
+                self.rating_reversion_period_column if self.rating_reversion_enabled else None,
+            )
+            if column
+        )
+        historical_only = [
+            column
+            for column in (
+                self.performance_column,
+                self.defense_performance_column,
+                cn.participation_weight,
+                cn.defense_participation_weight,
+                self.defense_event_credit_column,
+                self.rating_reversion_count_column if self.rating_reversion_enabled else None,
+            )
+            if column and column not in required
+        ]
+        return FeatureHistoryContract(
+            date_column=cn.start_date,
+            key_columns=tuple(dict.fromkeys([cn.match_id, cn.team_id, cn.player_id])),
+            historical_only_columns=tuple(dict.fromkeys(historical_only)),
+            produced_columns=tuple(dict.fromkeys([*self._features_out, *roles[0]])),
+            future_required_columns=tuple(dict.fromkeys(required)),
+            entity_columns=(cn.player_id,),
+            additional_causal_produced_columns=roles[0],
+            historical_only_produced_columns=roles[1],
+        )
+
+    def fit_calibration(
+        self, df: IntoFrameT, column_names: ColumnNames | None = None
+    ) -> PerformanceRatingCalibration:
+        """Learn initialization on explicit evidence, independently of feature history.
+
+        This is a model-learning stage, not a history feature transform. Source
+        facts are canonically identified here; callers cannot supply a guessed
+        cutoff or receipt. No player history is learned or serialized with it.
+        """
+        FeatureFutureExecution.require_historical()
+        if self._array_player_state.ids:
+            raise ValueError("Calibration requires a fresh chronological player state")
+        self.column_names = column_names or self.column_names
+        cn = self.column_names
+        if cn is None or not cn.player_id:
+            raise ValueError("Calibration requires resolved player/event/date ColumnNames")
+        source = nw.from_native(df)
+        if isinstance(source, nw.LazyFrame):
+            source = source.collect()
+        frame = source.to_polars()
+        self._validate_projected_exposure(frame)
+        # Validate declared inputs before projecting the canonical source.
+        self._validate_performance_features(frame)
+        columns = [
+            cn.match_id,
+            cn.update_match_id,
+            cn.team_id,
+            cn.player_id,
+            cn.start_date,
+            self.performance_column,
+            *self._performance_features,
+            *self._performance_predictor.fit_features,
+        ]
+        if self.defense_performance_column:
+            columns.append(self.defense_performance_column)
+        if self.defense_position_group_column:
+            columns.append(self.defense_position_group_column)
+        for column in (
+            cn.league,
+            cn.position,
+            cn.participation_weight,
+            cn.projected_participation_weight,
+            cn.defense_participation_weight,
+            cn.projected_defense_participation_weight,
+        ):
+            if column and column in frame.columns:
+                columns.append(column)
+        frame, identity = calibration_source_identity(frame, cn, columns)
+        wrapped = nw.from_native(frame)
+        self._maybe_enable_participation_weight_scaling(wrapped)
+        self._set_participation_weight_max(wrapped)
+        self._performance_predictor.fit(wrapped, self.performance_column)
+        self._validate_predictor_target(wrapped)
+        self._prepare_rating_start_values(wrapped)
+        self._refresh_compiled_performance_predictor()
+        state = PerformanceRatingCalibration(
+            version=1,
+            **identity,
+            column_names=column_bindings(cn),
+            source_recipe=calibration_source_recipe(self),
+            performance_column=self.performance_column,
+            defense_performance_column=self.defense_performance_column,
+            use_off_def_split=self.use_off_def_split,
+            default_start_rating=self.start_rating_generator.default_start_rating,
+            league_ratings=tuple(self.start_rating_generator.league_ratings.items()),
+            default_defense_start_rating=self.defense_start_rating_generator.default_start_rating,
+            defense_league_ratings=tuple(
+                self.defense_start_rating_generator.league_ratings.items()
+            ),
+            rating_mean_adjustment_target=self._rating_mean_adjustment_target,
+            scale_participation_weights=self.scale_participation_weights,
+            participation_weight_max=self._participation_weight_max,
+            projected_participation_weight_max=self._projected_participation_weight_max,
+            defense_participation_weight_max=self._defense_participation_weight_max,
+            projected_defense_participation_weight_max=self._projected_defense_participation_weight_max,
+            predictor_state=PerformancePredictorFittedState.from_predictor(
+                self._performance_predictor
+            ),
+        )
+        state.validate()
+        self._calibration_state = state
+        self._selection_evidence = None
+        self._feature_fit_receipt = None
+        return state
+
+    def install_calibration_state(self, state: PerformanceRatingCalibration) -> None:
+        FeatureFutureExecution.require_historical()
+        if not isinstance(state, PerformanceRatingCalibration):
+            raise TypeError("Expected complete typed PerformanceRatingCalibration learned artifact")
+        state.validate()
+        if self.column_names is None or column_bindings(self.column_names) != state.column_names:
+            raise ValueError(
+                "Calibration resolved source ColumnNames differ from this rating owner"
+            )
+        if (self.performance_column, self.defense_performance_column, self.use_off_def_split) != (
+            state.performance_column,
+            state.defense_performance_column,
+            state.use_off_def_split,
+        ):
+            raise ValueError("Calibration target identity differs from this rating owner")
+        if calibration_source_recipe(self) != state.source_recipe:
+            raise ValueError(
+                "Calibration source transformation recipe differs from this rating owner"
+            )
+        if set(self._performance_predictor.coefficients) != set(
+            dict(state.predictor_state.coefficients)
+        ):
+            raise ValueError(
+                "Calibration predictor feature identity differs from this rating owner"
+            )
+        for name in (
+            "target_model_name",
+            "requires_centered_target_mean",
+            "min_prediction",
+            "max_prediction",
+        ):
+            if getattr(self._performance_predictor, name) != getattr(state.predictor_state, name):
+                raise ValueError(
+                    f"Calibration predictor configuration {name!r} differs from this rating owner"
+                )
+        if self._array_player_state.ids:
+            raise ValueError(
+                "Cannot replace learned calibration underneath existing player history"
+            )
+        self._performance_predictor = state.predictor_state.build()
+        self.performance_predictor = self._performance_predictor
+        self.start_rating_generator.default_start_rating = state.default_start_rating
+        self.start_rating_generator.league_ratings = dict(state.league_ratings)
+        self.defense_start_rating_generator.default_start_rating = (
+            state.default_defense_start_rating
+        )
+        self.defense_start_rating_generator.league_ratings = dict(state.defense_league_ratings)
+        self._rating_mean_adjustment_target = state.rating_mean_adjustment_target
+        self.scale_participation_weights = state.scale_participation_weights
+        self._participation_weight_max = state.participation_weight_max
+        self._projected_participation_weight_max = state.projected_participation_weight_max
+        self._defense_participation_weight_max = state.defense_participation_weight_max
+        self._projected_defense_participation_weight_max = (
+            state.projected_defense_participation_weight_max
+        )
+        self._calibration_state = state
+        self._selection_evidence = None
+        self._feature_fit_receipt = None
+        self._refresh_compiled_performance_predictor()
+
+    def _require_calibration_state(self) -> PerformanceRatingCalibration:
+        state = self._calibration_state
+        if state is None:
+            raise ValueError(
+                "Missing learned performance calibration; fit_calibration on earlier evidence or load a complete learned artifact"
+            )
+        state.validate()
+        if self._selection_evidence is not None:
+            self._selection_evidence.validate()
+        if column_bindings(self.column_names) != state.column_names:
+            raise ValueError("Rating column identity changed after calibration")
+        if (self.performance_column, self.defense_performance_column, self.use_off_def_split) != (
+            state.performance_column,
+            state.defense_performance_column,
+            state.use_off_def_split,
+        ):
+            raise ValueError("Rating target identity changed after calibration")
+        if calibration_source_recipe(self) != state.source_recipe:
+            raise ValueError("Rating source transformation recipe changed after calibration")
+        for name, actual in (
+            ("default_start_rating", self.start_rating_generator.default_start_rating),
+            (
+                "default_defense_start_rating",
+                self.defense_start_rating_generator.default_start_rating,
+            ),
+            ("rating_mean_adjustment_target", self._rating_mean_adjustment_target),
+            ("scale_participation_weights", self.scale_participation_weights),
+            ("participation_weight_max", self._participation_weight_max),
+            ("projected_participation_weight_max", self._projected_participation_weight_max),
+            ("defense_participation_weight_max", self._defense_participation_weight_max),
+            (
+                "projected_defense_participation_weight_max",
+                self._projected_defense_participation_weight_max,
+            ),
+        ):
+            if actual != getattr(state, name):
+                raise ValueError(
+                    f"Learned calibration parameter {name!r} changed outside its owning learning stage"
+                )
+        for name, actual in (
+            ("league_ratings", self.start_rating_generator.league_ratings),
+            ("defense_league_ratings", self.defense_start_rating_generator.league_ratings),
+        ):
+            if dict(actual) != dict(getattr(state, name)):
+                raise ValueError(
+                    f"Learned calibration parameter {name!r} changed outside its owning "
+                    "learning stage; set league starts before fit_calibration"
+                )
+        if (
+            PerformancePredictorFittedState.from_predictor(self._performance_predictor)
+            != state.predictor_state
+        ):
+            raise ValueError(
+                "Predictor parameters changed outside the owning calibration/learning stage"
+            )
+        return state
+
+    def _mask_calibration_outputs(self, frame: pl.DataFrame) -> pl.DataFrame:
+        self._require_calibration_state()
+        eligible = (
+            _history_dates(frame, self.column_names.start_date)
+            > self.history_admissibility.available_after_ns
+        )
+        return frame.with_columns(
+            pl.when(eligible).then(pl.col(feature)).otherwise(None).alias(feature)
+            for feature in set(self._features_out + self.non_predictor_features_out)
+        )
 
     @property
     def rating_reversion_enabled(self) -> bool:
@@ -1757,14 +2119,14 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         df: IntoFrameT,
         column_names: ColumnNames | None = None,
     ) -> EncodedPredictionSampleInput:
+        FeatureFutureExecution.require_historical()
         pl_df, _ = self._to_polars_eager(df)
         df = nw.from_native(pl_df)
         self.column_names = column_names if column_names else self.column_names
-        self._maybe_enable_participation_weight_scaling(df)
-        self._set_participation_weight_max(df)
+        self._require_calibration_state()
+        self._validate_projected_exposure(pl_df)
         self._validate_performance_features(pl_df)
-        self._validate_predictor_target(df)
-        self._prepare_rating_start_values(df)
+        self._refresh_compiled_performance_predictor()
         pl_df = self._scale_participation_weight_columns(pl_df)
         self._validate_compiled_historical_transform(pl_df)
         if self._array_player_state.ids:
@@ -1803,6 +2165,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self,
         prepared_input: EncodedPredictionSampleInput,
     ) -> HistoricalRatingKernelResult:
+        FeatureFutureExecution.require_historical()
+        self._refresh_compiled_performance_predictor()
         self._ensure_compiled_performance_predictor()
         state = self._new_encoded_rating_state(prepared_input.n_players)
         reversion_state = self._new_period_reversion_state(prepared_input.n_players)
@@ -2071,11 +2435,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
     def _historical_transform_encoded_direct(self, df: pl.DataFrame) -> pl.DataFrame:
         cn = self.column_names
-        if self._player_off_ratings and not self._array_player_state.ids:
-            self._array_player_state.sync_from_rating_dicts(
-                self._player_off_ratings,
-                self._player_def_ratings,
-            )
+        self._array_player_state.validate()
         self._ensure_compiled_performance_predictor()
         if not self._array_player_state.ids:
             return self._historical_transform_encoded_direct_fresh(df)
@@ -2192,7 +2552,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 for index in range(team_start, team_end):
                     pid = player_values[index]
                     league = league_values[index] if league_values is not None else None
-                    state_index = state.id_to_index.get(pid)
+                    state_index = state.player_index(pid)
                     if state_index is None:
                         offense_start, defense_start = self._array_start_ratings(
                             day_number, league, [], []
@@ -2485,7 +2845,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 work_df[cn.projected_participation_weight].to_numpy().astype(np.float64, copy=False)
             )
         else:
-            projected_participation_values = participation_values
+            # No projected exposure was declared: the kernel's documented
+            # aggregation is an intrinsic arithmetic mean, not estimated minutes.
+            projected_participation_values = np.ones(df.height, dtype=np.float64)
 
         if _SCALED_DPW in work_df.columns:
             defense_weight_values = work_df[_SCALED_DPW].to_numpy().astype(np.float64, copy=False)
@@ -2708,7 +3070,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 work_df[cn.projected_participation_weight].to_numpy().astype(np.float64, copy=False)
             )
         else:
-            projected_participation_values = participation_values
+            projected_participation_values = np.ones(df.height, dtype=np.float64)
 
         if _SCALED_DPW in work_df.columns:
             defense_weight_values = work_df[_SCALED_DPW].to_numpy().astype(np.float64, copy=False)
@@ -2910,11 +3272,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             )
 
     def _calculate_ratings_encoded(self, match_df: pl.DataFrame) -> pl.DataFrame:
-        if self._player_off_ratings and not self._array_player_state.ids:
-            self._array_player_state.sync_from_rating_dicts(
-                self._player_off_ratings,
-                self._player_def_ratings,
-            )
+        self._array_player_state.validate()
         self._ensure_compiled_performance_predictor()
 
         cn = self.column_names
@@ -2962,7 +3320,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 for team_player in stats:
                     pid = team_player[cn.player_id]
                     league = team_player.get(cn.league, None)
-                    state_index = state.id_to_index.get(pid)
+                    state_index = state.player_index(pid)
                     if state_index is None:
                         offense_start, defense_start = self._array_start_ratings(
                             day_number, league, [], []
@@ -2977,17 +3335,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                         state.leagues[state_index] = league
                     player_indices.append(state_index)
 
-                    if (
-                        self.performance_column in team_player
-                        and team_player[self.performance_column] is not None
-                    ):
-                        perf = float(team_player[self.performance_column])
-                        perf_valid = math.isfinite(perf)
-                    else:
-                        perf = math.nan
-                        perf_valid = False
-                    performance_values.append(perf)
-                    performance_valid_values.append(perf_valid)
+                    # This kernel serves hypothetical future fixtures only.
+                    # Caller-supplied outcomes must never become observations,
+                    # including updates affecting later fixtures in this batch.
+                    performance_values.append(math.nan)
+                    performance_valid_values.append(False)
 
                     if _SCALED_PW in team_player:
                         pw = float(team_player.get(_SCALED_PW, 1.0))
@@ -2996,11 +3348,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     else:
                         pw = 1.0
                     if _SCALED_PPW in team_player:
-                        ppw = float(team_player.get(_SCALED_PPW, pw))
+                        ppw = float(team_player[_SCALED_PPW])
                     elif cn.projected_participation_weight:
-                        ppw = float(team_player.get(cn.projected_participation_weight, pw))
+                        ppw = float(team_player[cn.projected_participation_weight])
                     else:
-                        ppw = pw
+                        ppw = 1.0
                     if _SCALED_DPW in team_player:
                         dpw = float(team_player.get(_SCALED_DPW, pw))
                     elif cn.defense_participation_weight:
@@ -3011,18 +3363,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     projected_participation_values.append(ppw)
                     defense_weight_values.append(dpw)
 
-                    if (
-                        self.defense_performance_column
-                        and self.defense_performance_column in team_player
-                        and team_player[self.defense_performance_column] is not None
-                    ):
-                        def_perf = float(team_player[self.defense_performance_column])
-                        def_perf_valid = math.isfinite(def_perf)
-                    else:
-                        def_perf = math.nan
-                        def_perf_valid = False
-                    defense_performance_values.append(def_perf)
-                    defense_performance_valid_values.append(def_perf_valid)
+                    defense_performance_values.append(math.nan)
+                    defense_performance_valid_values.append(False)
                     extra_rows.append(self._extract_performance_context_values(team_player))
                     if self.rating_reversion_enabled:
                         period_value = team_player[self.rating_reversion_period_column]
@@ -3283,45 +3625,39 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             ArrayRatingMapping(self._array_player_state, use_defense_rating=True),
         )
 
-    @to_polars
-    @nw.narwhalify
-    def fit_transform(
-        self,
-        df: IntoFrameT,
-        column_names: ColumnNames | None = None,
-    ) -> DataFrame | IntoFrameT:
-        return self._fit_transform(
-            df,
-            column_names=column_names,
-            fit_performance_predictor=True,
-        )
+    def known_player_ids(self) -> frozenset[str]:
+        """Return fitted identifiers under the same canonical lookup contract as inference."""
+        self._array_player_state.validate()
+        if self._feature_history_end is not None and not self._array_player_state.ids:
+            raise ValueError(
+                "Persisted player rating state is missing its fitted historical population"
+            )
+        return self._array_player_state.known_player_ids()
 
     @to_polars
     @nw.narwhalify
-    def _fit_transform_with_fixed_performance_predictor(
-        self,
-        df: IntoFrameT,
-        column_names: ColumnNames | None = None,
-    ) -> DataFrame | IntoFrameT:
-        return self._fit_transform(
-            df,
-            column_names=column_names,
-            fit_performance_predictor=False,
-        )
-
     def _fit_transform(
+        self,
+        df: IntoFrameT,
+        column_names: ColumnNames | None = None,
+    ) -> DataFrame | IntoFrameT:
+        return self._fit_history(
+            df,
+            column_names=column_names,
+        )
+
+    def _fit_history(
         self,
         df: IntoFrameT,
         *,
         column_names: ColumnNames | None,
-        fit_performance_predictor: bool,
     ) -> DataFrame | IntoFrameT:
         pl_df, was_lazy = self._to_polars_eager(df)
         df = nw.from_native(pl_df)
 
         self.column_names = column_names if column_names else self.column_names
-        self._maybe_enable_participation_weight_scaling(df)
-        self._set_participation_weight_max(df)
+        self._require_calibration_state()
+        self._validate_projected_exposure(pl_df)
 
         assert self.performance_column in df.columns, (
             f"{self.performance_column} not in df. PlayerPerformanceRatingGenerator expects "
@@ -3334,33 +3670,36 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._validate_performance_features(
             df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
         )
-        if fit_performance_predictor:
-            self._performance_predictor.fit(df, self.performance_column)
-            self._refresh_compiled_performance_predictor()
-        self._validate_predictor_target(df)
-        self._prepare_rating_start_values(df)
-        self._refresh_compiled_performance_predictor()
+        self._ensure_compiled_performance_predictor()
 
         pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
         result = self._historical_transform(pl_df)
+        performance_output = self._suffix(str(RatingUnknownFeatures.PERFORMANCE))
+        if performance_output in self.non_predictor_features_out:
+            result = result.with_columns(pl.col(self.performance_column).alias(performance_output))
+        result = self._mask_calibration_outputs(result)
         return result.lazy() if was_lazy else result
 
     @to_polars
     @nw.narwhalify
-    def transform(self, df: IntoFrameT) -> IntoFrameT:
+    def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
         pl_df, was_lazy = self._to_polars_eager(df)
+        self._require_calibration_state()
+        if (
+            first := _history_dates(pl_df, self.column_names.start_date).min()
+        ) is not None and first <= self.history_admissibility.available_after_ns:
+            raise FeatureEvidenceCutoffError(
+                "Future requests must be strictly after learned calibration evidence and selected-model evidence"
+            )
+        self._validate_projected_exposure(pl_df)
         self._validate_performance_features(pl_df)
-        self._refresh_compiled_performance_predictor()
-        result = self._historical_transform(pl_df)
-        return result.lazy() if was_lazy else result
-
-    @to_polars
-    @nw.narwhalify
-    def future_transform(self, df: IntoFrameT) -> IntoFrameT:
-        pl_df, was_lazy = self._to_polars_eager(df)
-        self._validate_performance_features(pl_df)
-        self._refresh_compiled_performance_predictor()
+        self.known_player_ids()
+        self._ensure_compiled_performance_predictor()
         result = self._future_transform(pl_df)
+        if (roles := self._produced_history_roles()) is not None:
+            result = result.with_columns(
+                pl.lit(None).cast(pl.Float64).alias(column) for column in roles[1]
+            )
         return result.lazy() if was_lazy else result
 
     def _refresh_compiled_performance_predictor(self) -> None:
@@ -3370,15 +3709,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
 
     def _ensure_compiled_performance_predictor(self) -> None:
-        signature = compiled_predictor_signature(
-            self._performance_predictor,
-            self._performance_features,
+        if self._compiled_performance_predictor is None:
+            raise ValueError(
+                "Persisted rating state is missing its fitted compiled performance predictor; rebuild fitted state"
+            )
+        self._compiled_performance_predictor.validate(
+            self._performance_predictor, self._performance_features
         )
-        if (
-            self._compiled_performance_predictor is None
-            or self._compiled_performance_predictor.signature != signature
-        ):
-            self._refresh_compiled_performance_predictor()
 
     def _validate_predictor_target(self, df: nw.DataFrame) -> None:
         perf = df[self.performance_column]
@@ -3408,6 +3745,27 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 raise ValueError(
                     f"performance coefficient feature column '{feature}' must be numeric or boolean"
                 ) from exc
+
+    def _validate_projected_exposure(self, frame: pl.DataFrame) -> None:
+        """Declared prediction-time exposure is factual context, never an outcome fallback."""
+        for column in (
+            self.column_names.projected_participation_weight,
+            self.column_names.projected_defense_participation_weight,
+        ):
+            if not column:
+                continue
+            if column not in frame.columns:
+                raise ValueError(
+                    f"Declared projected exposure {column!r} is missing; supply actual pregame predictions"
+                )
+            try:
+                values = frame[column].cast(pl.Float64, strict=True)
+            except Exception as exc:
+                raise ValueError(f"Declared projected exposure {column!r} must be numeric") from exc
+            if values.null_count() or (~values.is_finite()).any() or (values < 0).any():
+                raise ValueError(
+                    f"Declared projected exposure {column!r} must be known, finite and non-negative"
+                )
 
     def _extract_performance_context(self, source: Mapping[str, Any] | None) -> dict[str, float]:
         source = source or {}
@@ -3487,7 +3845,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
         if not should_record_sample:
             if self._compiled_performance_predictor is None:
-                self._refresh_compiled_performance_predictor()
+                raise ValueError(
+                    "Persisted rating state is missing its fitted compiled performance predictor"
+                )
             team_rating_value = self._weighted_team_rating(
                 team,
                 player.match_performance.team_players_playing_time,
@@ -3678,6 +4038,12 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
     execution is entirely array based and Numba compiled.  ``future_transform``
     only emits the unobserved primary prediction and never mutates fitted state.
     """
+
+    @property
+    def history_validation_contract(self) -> FeatureHistoryContract | None:
+        # Anchors and post-match learners require their own declared source and
+        # outcome roles; the ordinary primary-rating contract is not sufficient.
+        return None
 
     def __init__(
         self,

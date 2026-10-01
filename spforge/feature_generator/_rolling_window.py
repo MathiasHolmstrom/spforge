@@ -89,7 +89,7 @@ class RollingWindowTransformer(LagGenerator):
     @historical_lag_transformations_wrapper
     @required_lag_column_names
     @transformation_validator
-    def fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
+    def _fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
         """
         Generates rolling mean for historical data
         Stored the historical data as instance-variables so it's possible to generate future data afterwards
@@ -102,7 +102,9 @@ class RollingWindowTransformer(LagGenerator):
         if self.column_names:
             self._store_df(grouped_df=grouped, ori_df=df)
             grouped_with_feats = self._generate_features(grouped, ori_df=df)
-            self._store_future_state(grouped_with_feats)
+            # Trim only after the batch's predictors used pre-batch evidence.
+            self._retain_last_events(self.window)
+            self._store_future_state()
             df = self._merge_into_input_df(
                 df=df,
                 concat_df=grouped_with_feats,
@@ -127,7 +129,7 @@ class RollingWindowTransformer(LagGenerator):
     @future_lag_transformations_wrapper
     @future_validator
     @transformation_validator
-    def future_transform(self, df: IntoFrameT) -> IntoFrameT:
+    def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
         """
         Generates rolling mean for future data
         Assumes that .generate_historical() has been called before
@@ -154,393 +156,145 @@ class RollingWindowTransformer(LagGenerator):
         joined_df = df.join(state_df, on=self.granularity, how="left")
         return self._post_features_generated(joined_df)
 
-    def _store_future_state(self, grouped_with_feats: IntoFrameT) -> None:
-        _ = grouped_with_feats
+    def _store_future_state(self) -> None:
+        """Persist post-final window statistics from the retained final events."""
         if self._df is None:
             self._future_state_df = None
             return
 
         history_df = nw.from_native(self._df)
-        feature_state_columns = [
-            f"{self.prefix}_{feature}{self.window}" for feature in self.features
+        terms = self._window_terms()
+        aggregated = (
+            history_df.with_columns(self._term_columns(terms))
+            .group_by(self.granularity)
+            .agg(
+                [
+                    nw.col(column).sum()
+                    for feature_terms in terms.values()
+                    for column, _ in feature_terms.values()
+                ]
+            )
+        )
+        self._future_state_df = (
+            aggregated.with_columns(
+                [
+                    self._window_statistic(
+                        feature,
+                        {name: nw.col(column) for name, (column, _) in terms[feature].items()},
+                        aggregated,
+                    )
+                    for feature in self.features
+                ]
+            )
+            .select(
+                [*self.granularity, *[f"{self.prefix}_{f}{self.window}" for f in self.features]]
+            )
+            .to_native()
+        )
+
+    def _window_terms(self) -> dict[str, dict[str, tuple[str, nw.Expr]]]:
+        """Per-event additive window terms; unknown labels contribute nothing.
+
+        A label is known when it is non-null; a weighted label additionally
+        needs measured positive exposure, so an unknown label's exposure never
+        enters the denominator.
+        """
+        terms = {}
+        for index, feature in enumerate(self.features):
+            label = nw.col(feature).cast(nw.Float64)
+            known = ~label.is_null()
+            if self.scale_by_participation_weight:
+                weight = nw.col(self.column_names.participation_weight).cast(nw.Float64)
+                known = known & ~weight.is_null() & (weight > 0)
+            else:
+                weight = nw.lit(1.0)
+            known = known.fill_null(False)
+            terms[feature] = {
+                "count": (f"__window_count{index}", nw.when(known).then(1).otherwise(0)),
+                "sum": (f"__window_sum{index}", nw.when(known).then(label * weight).otherwise(0.0)),
+                "weight": (f"__window_weight{index}", nw.when(known).then(weight).otherwise(0.0)),
+            }
+            if self.aggregation == "var":
+                terms[feature]["sumsq"] = (
+                    f"__window_sumsq{index}",
+                    nw.when(known).then(label * label).otherwise(0.0),
+                )
+        return terms
+
+    @staticmethod
+    def _term_columns(terms: dict[str, dict[str, tuple[str, nw.Expr]]]) -> list[nw.Expr]:
+        return [
+            expression.alias(column)
+            for feature_terms in terms.values()
+            for column, expression in feature_terms.values()
         ]
 
-        if self.scale_by_participation_weight:
-            weight_col = self.column_names.participation_weight
-            agg_exprs = [nw.col(weight_col).sum().alias("__rolling_state_weight_sum")]
-            for feature in self.features:
-                agg_exprs.extend(
-                    [
-                        nw.col(feature).count().alias(f"__rolling_state_count_{feature}"),
-                        (nw.col(feature) * nw.col(weight_col))
-                        .sum()
-                        .alias(f"__rolling_state_weighted_sum_{feature}"),
-                    ]
-                )
-            self._future_state_df = (
-                history_df.group_by(self.granularity)
-                .agg(agg_exprs)
-                .with_columns(
-                    [
-                        self._float_output(
-                            nw.when(
-                                (nw.col(f"__rolling_state_count_{feature}") >= self.min_periods)
-                                & (nw.col("__rolling_state_weight_sum") > 0.0)
-                            ).then(
-                                nw.col(f"__rolling_state_weighted_sum_{feature}")
-                                / nw.col("__rolling_state_weight_sum")
-                            ),
-                            state_col,
-                            history_df,
-                        )
-                        for feature, state_col in zip(
-                            self.features, feature_state_columns, strict=True
-                        )
-                    ]
-                )
-                .select([*self.granularity, *feature_state_columns])
-                .to_native()
+    def _window_statistic(
+        self, feature: str, window: dict[str, nw.Expr], df: IntoFrameT
+    ) -> nw.Expr:
+        count = window["count"]
+        supported = count >= self.min_periods
+        if self.aggregation == "sum":
+            value = nw.when(supported).then(window["sum"])
+        elif self.aggregation == "mean":
+            value = nw.when(supported & (window["weight"] > 0)).then(
+                window["sum"] / window["weight"]
             )
-            return
         else:
-            agg_exprs = []
-            for feature in self.features:
-                agg_exprs.extend(
-                    [
-                        nw.col(feature).count().alias(f"__rolling_state_count_{feature}"),
-                        nw.col(feature).sum().alias(f"__rolling_state_sum_{feature}"),
-                    ]
-                )
-                if self.aggregation == "var":
-                    agg_exprs.append(
-                        (nw.col(feature) * nw.col(feature))
-                        .sum()
-                        .alias(f"__rolling_state_sumsq_{feature}")
-                    )
-
-            self._future_state_df = (
-                history_df.group_by(self.granularity)
-                .agg(agg_exprs)
-                .with_columns(
-                    [
-                        self._float_output(
-                            nw.when(
-                                nw.col(f"__rolling_state_count_{feature}") >= self.min_periods
-                            ).then(nw.col(f"__rolling_state_sum_{feature}"))
-                            if self.aggregation == "sum"
-                            else nw.when(
-                                nw.col(f"__rolling_state_count_{feature}") >= self.min_periods
-                            ).then(
-                                nw.col(f"__rolling_state_sum_{feature}")
-                                / nw.col(f"__rolling_state_count_{feature}")
-                            )
-                            if self.aggregation == "mean"
-                            else nw.when(
-                                (nw.col(f"__rolling_state_count_{feature}") >= self.min_periods)
-                                & (nw.col(f"__rolling_state_count_{feature}") > 1)
-                            ).then(
-                                (
-                                    nw.col(f"__rolling_state_sumsq_{feature}")
-                                    - (
-                                        nw.col(f"__rolling_state_sum_{feature}")
-                                        * nw.col(f"__rolling_state_sum_{feature}")
-                                        / nw.col(f"__rolling_state_count_{feature}")
-                                    )
-                                )
-                                / (nw.col(f"__rolling_state_count_{feature}") - 1)
-                            ),
-                            state_col,
-                            history_df,
-                        )
-                        for feature, state_col in zip(
-                            self.features, feature_state_columns, strict=True
-                        )
-                    ]
-                )
-                .select([*self.granularity, *feature_state_columns])
-                .to_native()
+            value = nw.when(supported & (count > 1)).then(
+                (window["sumsq"] - window["sum"] * window["sum"] / count) / (count - 1)
             )
-            return
+        return self._float_output(value, f"{self.prefix}_{feature}{self.window}", df)
 
     def _feature_window_descriptors(self) -> list[str]:
         return [f"{feature}[window={self.window}]" for feature in self.features]
 
     def _generate_features(self, df: IntoFrameT, ori_df: IntoFrameT) -> IntoFrameT:
-        if self.column_names and self._df is not None:
-            sort_col = self.column_names.start_date
+        dated = bool(self.column_names and self._df is not None)
+        if dated:
             concat_df = self._concat_with_stored(group_df=df, ori_df=ori_df)
-
+            order_by = self._event_order_columns(concat_df)
         else:
             concat_df = df
             if "__row_index" not in concat_df.columns:
                 concat_df = with_row_index_compatible(concat_df, "__row_index")
-            sort_col = "__row_index"
-        concat_df = concat_df.sort(sort_col)
-        order_by = [sort_col]
-        if self.scale_by_participation_weight:
-            weight_col = self.column_names.participation_weight
-            concat_df = concat_df.with_columns(
-                (nw.col(feature) * nw.col(weight_col)).alias(f"__scaled_{feature}")
-                for feature in self.features
-            )
-            concat_df = (
-                concat_df.with_columns(
-                    nw.col(weight_col)
-                    .cum_sum()
-                    .over(self.granularity, order_by=order_by)
-                    .alias("__rolling_weight_cumsum")
-                )
-                .with_columns(
-                    (nw.col("__rolling_weight_cumsum") - nw.col(weight_col)).alias(
-                        "__rolling_weight_prev_cumsum"
-                    )
-                )
-                .with_columns(
-                    nw.col("__rolling_weight_prev_cumsum")
-                    .shift(self.window)
-                    .over(self.granularity, order_by=order_by)
-                    .alias("__rolling_weight_prev_cumsum_lag")
-                )
-                .with_columns(
-                    nw.col("__rolling_weight_cumsum").alias("__rolling_weight_cumsum_keep")
-                )
-            )
+            order_by = ["__row_index"]
+        concat_df = concat_df.sort(order_by)
 
-            rolling_values = []
-            for feature in self.features:
-                concat_df = (
-                    concat_df.with_columns(
-                        [
-                            nw.col(feature)
-                            .cum_count()
-                            .over(self.granularity, order_by=order_by)
-                            .alias(f"__rolling_count_{feature}"),
-                            nw.col(f"__scaled_{feature}")
-                            .fill_null(0.0)
-                            .cum_sum()
-                            .over(self.granularity, order_by=order_by)
-                            .alias(f"__rolling_scaled_cumsum_{feature}"),
-                        ]
-                    )
-                    .with_columns(
-                        [
-                            (
-                                nw.col(f"__rolling_count_{feature}")
-                                - nw.col(feature).is_null().__invert__().cast(nw.Int64)
-                            ).alias(f"__rolling_prev_count_{feature}"),
-                            (
-                                nw.col(f"__rolling_scaled_cumsum_{feature}")
-                                - nw.col(f"__scaled_{feature}").fill_null(0.0)
-                            ).alias(f"__rolling_scaled_prev_cumsum_{feature}"),
-                        ]
-                    )
-                    .with_columns(
-                        [
-                            nw.col(f"__rolling_prev_count_{feature}")
-                            .shift(self.window)
-                            .over(self.granularity, order_by=order_by)
-                            .alias(f"__rolling_prev_count_lag_{feature}"),
-                            nw.col(f"__rolling_scaled_prev_cumsum_{feature}")
-                            .shift(self.window)
-                            .over(self.granularity, order_by=order_by)
-                            .alias(f"__rolling_scaled_prev_cumsum_lag_{feature}"),
-                        ]
-                    )
-                    .with_columns(
-                        [
-                            nw.col(f"__rolling_count_{feature}").alias(
-                                f"__rolling_count_keep_{feature}"
-                            ),
-                            (
-                                nw.col(f"__rolling_prev_count_{feature}")
-                                - nw.col(f"__rolling_prev_count_lag_{feature}").fill_null(0)
-                            ).alias(f"__rolling_count_window_{feature}"),
-                            (
-                                nw.col(f"__rolling_scaled_prev_cumsum_{feature}")
-                                - nw.col(f"__rolling_scaled_prev_cumsum_lag_{feature}").fill_null(0)
-                            ).alias(f"__rolling_scaled_sum_window_{feature}"),
-                        ]
-                    )
-                )
-                rolling_values.append(
-                    self._float_output(
-                        nw.when(
-                            (nw.col(f"__rolling_count_window_{feature}") >= self.min_periods)
-                            & (
-                                nw.col("__rolling_weight_prev_cumsum")
-                                - nw.col("__rolling_weight_prev_cumsum_lag").fill_null(0)
-                                > 0
-                            )
-                        ).then(
-                            nw.col(f"__rolling_scaled_sum_window_{feature}")
-                            / (
-                                nw.col("__rolling_weight_prev_cumsum")
-                                - nw.col("__rolling_weight_prev_cumsum_lag").fill_null(0)
-                            )
-                        ),
-                        f"{self.prefix}_{feature}{self.window}",
-                        concat_df,
-                    )
-                )
-            concat_df = concat_df.with_columns(rolling_values)
-
-        else:
-            rolling_values = []
-            for feature in self.features:
+        terms = self._window_terms()
+        concat_df = concat_df.with_columns(self._term_columns(terms))
+        windows = {}
+        for feature, feature_terms in terms.items():
+            windows[feature] = {}
+            for name, (column, _) in feature_terms.items():
+                # Evidence strictly before this event: cumulative minus itself,
+                # less the same quantity ``window`` events earlier.
+                previous = nw.col(column).cum_sum().over(
+                    self.granularity, order_by=order_by
+                ) - nw.col(column)
+                concat_df = concat_df.with_columns(previous.alias(f"{column}_prev"))
                 concat_df = concat_df.with_columns(
-                    [
-                        nw.col(feature)
-                        .cum_count()
-                        .over(self.granularity, order_by=order_by)
-                        .alias(f"__rolling_count_{feature}"),
-                        nw.col(feature)
-                        .fill_null(0.0)
-                        .cum_sum()
-                        .over(self.granularity, order_by=order_by)
-                        .alias(f"__rolling_cumsum_{feature}"),
-                    ]
-                ).with_columns(
-                    [
-                        (
-                            nw.col(f"__rolling_count_{feature}")
-                            - nw.col(feature).is_null().__invert__().cast(nw.Int64)
-                        ).alias(f"__rolling_prev_count_{feature}"),
-                        (
-                            nw.col(f"__rolling_cumsum_{feature}") - nw.col(feature).fill_null(0.0)
-                        ).alias(f"__rolling_prev_cumsum_{feature}"),
-                    ]
-                )
-                if self.aggregation == "var":
-                    concat_df = concat_df.with_columns(
-                        (nw.col(feature).fill_null(0.0) * nw.col(feature).fill_null(0.0))
-                        .cum_sum()
-                        .over(self.granularity, order_by=order_by)
-                        .alias(f"__rolling_sumsq_cumsum_{feature}")
-                    ).with_columns(
-                        (
-                            nw.col(f"__rolling_sumsq_cumsum_{feature}")
-                            - (nw.col(feature).fill_null(0.0) * nw.col(feature).fill_null(0.0))
-                        ).alias(f"__rolling_sumsq_prev_cumsum_{feature}")
-                    )
-
-                concat_df = concat_df.with_columns(
-                    [
-                        (
-                            nw.col(f"__rolling_prev_count_{feature}")
-                            .shift(self.window)
-                            .over(self.granularity, order_by=order_by)
-                        ).alias(f"__rolling_prev_count_lag_{feature}"),
-                        (
-                            nw.col(f"__rolling_prev_cumsum_{feature}")
-                            .shift(self.window)
-                            .over(self.granularity, order_by=order_by)
-                        ).alias(f"__rolling_prev_cumsum_lag_{feature}"),
-                    ]
-                ).with_columns(
-                    [
-                        (
-                            nw.col(f"__rolling_prev_count_{feature}")
-                            - nw.col(f"__rolling_prev_count_lag_{feature}").fill_null(0)
-                        ).alias(f"__rolling_count_window_{feature}"),
-                        (
-                            nw.col(f"__rolling_prev_cumsum_{feature}")
-                            - nw.col(f"__rolling_prev_cumsum_lag_{feature}").fill_null(0)
-                        ).alias(f"__rolling_sum_window_{feature}"),
-                    ]
-                )
-                if self.aggregation == "sum":
-                    expr = nw.when(
-                        nw.col(f"__rolling_count_window_{feature}") >= self.min_periods
-                    ).then(nw.col(f"__rolling_sum_window_{feature}"))
-                elif self.aggregation == "mean":
-                    expr = nw.when(
-                        nw.col(f"__rolling_count_window_{feature}") >= self.min_periods
-                    ).then(
-                        nw.col(f"__rolling_sum_window_{feature}")
-                        / nw.col(f"__rolling_count_window_{feature}")
-                    )
-                else:
-                    concat_df = concat_df.with_columns(
-                        nw.col(f"__rolling_sumsq_prev_cumsum_{feature}")
+                    (
+                        nw.col(f"{column}_prev")
+                        - nw.col(f"{column}_prev")
                         .shift(self.window)
                         .over(self.granularity, order_by=order_by)
-                        .alias(f"__rolling_sumsq_prev_cumsum_lag_{feature}")
-                    ).with_columns(
-                        (
-                            nw.col(f"__rolling_sumsq_prev_cumsum_{feature}")
-                            - nw.col(f"__rolling_sumsq_prev_cumsum_lag_{feature}").fill_null(0)
-                        ).alias(f"__rolling_sumsq_window_{feature}")
-                    )
-                    expr = nw.when(
-                        (nw.col(f"__rolling_count_window_{feature}") >= self.min_periods)
-                        & (nw.col(f"__rolling_count_window_{feature}") > 1)
-                    ).then(
-                        (
-                            nw.col(f"__rolling_sumsq_window_{feature}")
-                            - (
-                                nw.col(f"__rolling_sum_window_{feature}")
-                                * nw.col(f"__rolling_sum_window_{feature}")
-                                / nw.col(f"__rolling_count_window_{feature}")
-                            )
-                        )
-                        / (nw.col(f"__rolling_count_window_{feature}") - 1)
-                    )
-
-                rolling_values.append(
-                    self._float_output(expr, f"{self.prefix}_{feature}{self.window}", concat_df)
+                        .fill_null(0)
+                    ).alias(f"{column}_in_window")
                 )
-
-            concat_df = concat_df.with_columns(rolling_values)
-
-        return concat_df.with_columns(
+                windows[feature][name] = nw.col(f"{column}_in_window")
+        concat_df = concat_df.with_columns(
             [
-                nw.col(f)
-                .fill_null(strategy="forward")
-                .over(self.granularity, order_by=order_by)
-                .alias(f)
-                for f in self._entity_features_out
+                self._window_statistic(feature, windows[feature], concat_df)
+                for feature in self.features
             ]
         )
+        if dated:
+            concat_df = self._as_of_event_timestamp(concat_df, self._entity_features_out, order_by)
+        return concat_df
 
     def _float_output(self, expr: nw.Expr, alias: str, df: IntoFrameT) -> nw.Expr:
         return expr.otherwise(numeric_null_literal(df)).cast(nw.Float64).alias(alias)
-
-    def _store_df(
-        self,
-        grouped_df: IntoFrameT,
-        ori_df: nw.DataFrame | None = None,
-        additional_cols: list[str] | None = None,
-    ):
-        super()._store_df(grouped_df=grouped_df, ori_df=ori_df, additional_cols=additional_cols)
-        self._trim_stored_history_to_window()
-
-    def _trim_stored_history_to_window(self) -> None:
-        if self._df is None:
-            return
-
-        stored_df = nw.from_native(self._df)
-        if not self.granularity:
-            self._df = stored_df.tail(self.window).to_native()
-            return
-
-        sort_cols = [self.column_names.start_date]
-        if self.update_column and self.update_column in stored_df.columns:
-            sort_cols.append(self.update_column)
-
-        self._df = (
-            stored_df.sort(sort_cols)
-            .with_columns(
-                [
-                    (
-                        nw.col(sort_cols[0]).cum_count().over(self.granularity, order_by=sort_cols)
-                    ).alias("__row_num"),
-                    nw.col(sort_cols[0]).count().over(self.granularity).alias("__group_size"),
-                ]
-            )
-            .filter((nw.col("__group_size") - nw.col("__row_num")) < self.window)
-            .drop(["__row_num", "__group_size"])
-            .to_native()
-        )
 
     def reset(self) -> "RollingWindowTransformer":
         super().reset()

@@ -13,7 +13,7 @@ import pytest
 
 from spforge.data_structures import ColumnNames, GameColumnNames
 from spforge.performance_transformers._performance_manager import ColumnWeight
-from spforge.ratings import PerformancePredictor, TeamRatingGenerator
+from spforge.ratings import TeamRatingGenerator
 from spforge.ratings.enums import RatingKnownFeatures, RatingUnknownFeatures
 
 
@@ -458,6 +458,8 @@ def test_fit_transform_when_mean_predictor_used_then_prediction_reflects_mean_vs
         output_suffix="",
     )
 
+    # Incremental fits must be chronological: team_a's wins (Jan 1-3) precede
+    # team_b's (Jan 10-12).
     for i in range(3):
         df_setup = pl.DataFrame(
             {
@@ -468,6 +470,7 @@ def test_fit_transform_when_mean_predictor_used_then_prediction_reflects_mean_vs
             }
         )
         generator.fit_transform(df_setup)
+    for i in range(3):
         df_setup2 = pl.DataFrame(
             {
                 "match_id": [i + 10, i + 10],
@@ -856,13 +859,15 @@ def test_fit_transform_when_performance_is_null_then_no_rating_change(column_nam
     )
 
 
-def test_transform_when_auto_scale_performance_then_uses_correct_column(column_names):
+def test_incremental_fit_transform_when_auto_scale_performance_then_uses_correct_column(
+    column_names,
+):
     """
     When auto_scale_performance=True, the performance manager renames the column
     (e.g., 'won' -> 'performance__won'). Transform should still work by applying
     the performance manager to transform the input data.
 
-    Bug: Currently transform doesn't apply the performance manager, causing
+    Bug: Currently fit_transform doesn't apply the performance manager, causing
     a column mismatch where it looks for 'performance__won' but data has 'won'.
     This results in None being returned and defaulting to 0.0 performance.
     """
@@ -893,7 +898,7 @@ def test_transform_when_auto_scale_performance_then_uses_correct_column(column_n
 
     team_a_rating_before = generator._team_off_ratings["team_a"].rating_value
 
-    # transform with same format data (original column name 'won')
+    # fit_transform with same format data (original column name 'won')
     # team_a has good performance (0.6 > predicted ~0.5), so rating should INCREASE
     transform_df = pl.DataFrame(
         {
@@ -904,7 +909,7 @@ def test_transform_when_auto_scale_performance_then_uses_correct_column(column_n
         }
     )
 
-    generator.transform(transform_df)
+    generator.fit_transform(transform_df)
 
     team_a_rating_after = generator._team_off_ratings["team_a"].rating_value
 
@@ -912,7 +917,7 @@ def test_transform_when_auto_scale_performance_then_uses_correct_column(column_n
     # Bug: column mismatch causes perf to default to 0.0, making rating DECREASE
     assert team_a_rating_after > team_a_rating_before, (
         f"Rating should increase with good performance (0.6), but it went from "
-        f"{team_a_rating_before} to {team_a_rating_after}. This indicates transform "
+        f"{team_a_rating_before} to {team_a_rating_after}. This indicates fit_transform "
         f"is not finding the performance column (looking for '{generator.performance_column}' "
         f"but data has 'won') and defaulting to 0.0 performance."
     )
@@ -1306,11 +1311,12 @@ def test_fit_transform_when_team_rating_projected_requested_then_it_equals_team_
 
 
 @pytest.mark.parametrize("df_type", [pd.DataFrame, pl.DataFrame])
-def test_transform_when_called_then_ratings_are_updated(df_type, basic_rating_generator):
+def test_incremental_fit_transform_when_called_then_ratings_are_updated(
+    df_type, basic_rating_generator
+):
     """
-    When transform is called, then we should expect to see
-    team ratings updated because transform calls _historical_transform
-    which processes matches and applies rating changes.
+    Historical evidence enters through fit_transform, which processes matches
+    and applies rating changes.
     """
     df = df_type(
         {
@@ -1321,17 +1327,17 @@ def test_transform_when_called_then_ratings_are_updated(df_type, basic_rating_ge
         }
     )
 
-    basic_rating_generator.transform(df)
+    basic_rating_generator.fit_transform(df)
 
     team_a_off = basic_rating_generator._team_off_ratings["team_a"]
     assert team_a_off.rating_value != 1000.0
 
 
-def test_transform_when_called_after_fit_transform_then_uses_updated_ratings(
+def test_incremental_fit_transform_when_called_after_fit_transform_then_uses_updated_ratings(
     basic_rating_generator,
 ):
     """
-    When transform is called after fit_transform, then we should expect to see
+    When an incremental fit_transform follows an earlier fit_transform, then we should expect to see
     predictions use the updated ratings from fit_transform because the rating
     states persist between calls and are used for subsequent predictions.
     """
@@ -1357,17 +1363,17 @@ def test_transform_when_called_after_fit_transform_then_uses_updated_ratings(
         }
     )
 
-    result = basic_rating_generator.transform(df2)
+    result = basic_rating_generator.fit_transform(df2)
 
     team_a_row = result.filter(pl.col("team_id") == "team_a")
     assert team_a_row["team_off_rating_projected"][0] == pytest.approx(team_a_rating_after_first)
 
 
-def test_transform_when_called_without_performance_column_then_no_rating_change(column_names):
+def test_incremental_fit_with_unknown_performance_then_no_rating_change(column_names):
     """
-    When transform is called without performance column, then we should expect to see
-    ratings remain unchanged because null/missing performance means no rating update
-    (not treated as 0.0 which would cause a rating drop).
+    An incremental historical fit whose performance is unknown (null) leaves
+    ratings unchanged: a missing outcome is not treated as 0.0. Omitting the
+    declared performance column from historical evidence is a broken contract.
     """
     generator = TeamRatingGenerator(
         performance_column="won",
@@ -1396,8 +1402,10 @@ def test_transform_when_called_without_performance_column_then_no_rating_change(
             "start_date": [datetime(2024, 1, 2), datetime(2024, 1, 2)],
         }
     )
+    with pytest.raises(AssertionError, match="won not in df"):
+        generator.fit_transform(df)
 
-    generator.transform(df)
+    generator.fit_transform(df.with_columns(pl.lit(None, dtype=pl.Float64).alias("won")))
     team_a_rating_after = generator._team_off_ratings["team_a"].rating_value
 
     # Null/missing performance means no rating change
@@ -1557,13 +1565,13 @@ def test_future_transform_when_called_without_performance_column_then_works_corr
     assert "team_off_rating_projected" in result.columns
 
 
-def test_transform_vs_future_transform_when_same_match_then_transform_updates_ratings_but_future_transform_does_not(
+def test_incremental_fit_transform_vs_future_transform_when_same_match_then_fit_transform_updates_ratings_but_future_transform_does_not(
     column_names,
 ):
     """
-    When the same match is processed with transform vs future_transform,
-    then we should expect to see transform updates ratings while future_transform
-    does not, because transform uses _historical_transform which applies rating
+    When the same match is processed with fit_transform vs future_transform,
+    then we should expect to see fit_transform updates ratings while future_transform
+    does not, because fit_transform uses _historical_transform which applies rating
     updates, while future_transform uses _calculate_future_ratings which only
     computes predictions without updating ratings.
     """
@@ -1609,7 +1617,7 @@ def test_transform_vs_future_transform_when_same_match_then_transform_updates_ra
         }
     )
 
-    generator1.transform(test_df)
+    generator1.fit_transform(test_df)
     generator2.future_transform(test_df)
 
     team_a_rating_after_transform = generator1._team_off_ratings["team_a"].rating_value
@@ -1619,13 +1627,13 @@ def test_transform_vs_future_transform_when_same_match_then_transform_updates_ra
     assert team_a_rating_after_future == team_a_rating_before_2
 
 
-def test_transform_vs_future_transform_when_performance_column_missing_then_both_work_with_no_rating_change(
+def test_incremental_fit_vs_future_transform_when_performance_unknown_then_no_rating_change(
     column_names,
 ):
     """
-    When performance column is missing, then we should expect to see
-    both future_transform and transform work, and both result in no rating change
-    because null/missing performance means no update (not treated as 0.0).
+    future_transform (no outcome) and an incremental historical fit with
+    unknown (null) performance both leave ratings unchanged: a missing outcome
+    is not treated as 0.0.
     """
     generator = TeamRatingGenerator(
         performance_column="won",
@@ -1667,10 +1675,11 @@ def test_transform_vs_future_transform_when_performance_column_missing_then_both
             "match_id": [3, 3],
             "team_id": ["team_a", "team_b"],
             "start_date": [datetime(2024, 1, 3), datetime(2024, 1, 3)],
+            "won": [None, None],
         }
     )
 
-    result_transform = generator.transform(transform_df)
+    result_transform = generator.fit_transform(transform_df)
     assert result_transform is not None
 
     # Null/missing performance means no rating change
@@ -1678,12 +1687,12 @@ def test_transform_vs_future_transform_when_performance_column_missing_then_both
     assert team_a_rating_after_transform == team_a_rating_before
 
 
-def test_transform_vs_future_transform_when_games_played_then_transform_increments_but_future_transform_does_not(
+def test_incremental_fit_transform_vs_future_transform_when_games_played_then_fit_transform_increments_but_future_transform_does_not(
     column_names,
 ):
     """
     When matches are processed, then we should expect to see
-    transform increments games_played counter because it applies rating updates,
+    fit_transform increments games_played counter because it applies rating updates,
     while future_transform does not increment games_played because it doesn't
     update ratings or game counts.
     """
@@ -1729,7 +1738,7 @@ def test_transform_vs_future_transform_when_games_played_then_transform_incremen
         }
     )
 
-    generator1.transform(test_df)
+    generator1.fit_transform(test_df)
     generator2.future_transform(test_df)
 
     games_after_transform = generator1._team_off_ratings["team_a"].games_played
@@ -1739,12 +1748,12 @@ def test_transform_vs_future_transform_when_games_played_then_transform_incremen
     assert games_after_future == games_before_2
 
 
-def test_transform_vs_future_transform_when_confidence_changes_then_transform_updates_but_future_transform_does_not(
+def test_incremental_fit_transform_vs_future_transform_when_confidence_changes_then_fit_transform_updates_but_future_transform_does_not(
     column_names,
 ):
     """
     When matches are processed, then we should expect to see
-    transform updates confidence_sum because it applies rating updates including
+    fit_transform updates confidence_sum because it applies rating updates including
     confidence recalculation, while future_transform does not update confidence
     because it doesn't apply any rating updates.
     """
@@ -1790,7 +1799,7 @@ def test_transform_vs_future_transform_when_confidence_changes_then_transform_up
         }
     )
 
-    generator1.transform(test_df)
+    generator1.fit_transform(test_df)
     generator2.future_transform(test_df)
 
     conf_after_transform = generator1._team_off_ratings["team_a"].confidence_sum
@@ -1801,14 +1810,14 @@ def test_transform_vs_future_transform_when_confidence_changes_then_transform_up
     assert conf_after_future == conf_before_2
 
 
-def test_transform_vs_future_transform_when_predictions_calculated_then_both_use_same_ratings(
+def test_incremental_fit_transform_vs_future_transform_when_predictions_calculated_then_both_use_same_ratings(
     column_names,
 ):
     """
     When predictions are calculated, then we should expect to see
-    both transform and future_transform use the same current ratings for
+    both fit_transform and future_transform use the same current ratings for
     predictions, because both methods read from the same RatingState objects
-    to compute predictions, even though only transform updates them afterwards.
+    to compute predictions, even though only fit_transform updates them afterwards.
     """
     generator1 = TeamRatingGenerator(
         performance_column="won",
@@ -1852,7 +1861,7 @@ def test_transform_vs_future_transform_when_predictions_calculated_then_both_use
         }
     )
 
-    result_transform = generator1.transform(test_df)
+    result_transform = generator1.fit_transform(test_df)
     result_future = generator2.future_transform(
         test_df.select(["match_id", "team_id", "start_date"])
     )
@@ -1945,10 +1954,12 @@ def test_fit_transform_when_date_formats_vary_then_processes_successfully(
         "datetime_type",
     ],
 )
-def test_transform_when_date_formats_vary_then_processes_successfully(column_names, date_format):
+def test_incremental_fit_transform_when_date_formats_vary_then_processes_successfully(
+    column_names, date_format
+):
     """
     When date formats vary, then we should expect to see
-    transform processes successfully because _add_day_number handles all these formats.
+    fit_transform processes successfully because _add_day_number handles all these formats.
     """
     generator = TeamRatingGenerator(
         performance_column="won",
@@ -1982,7 +1993,7 @@ def test_transform_when_date_formats_vary_then_processes_successfully(column_nam
         }
     )
 
-    result = generator.transform(df)
+    result = generator.fit_transform(df)
 
     assert len(result) == 2
 
@@ -2945,12 +2956,14 @@ class TestLazyFrameSupport:
         )
         gen.fit_transform(df)
 
-        future_df = df.with_columns(pl.lit("M-FUTURE").alias("match_id"))
+        future_df = df.with_columns(
+            pl.lit("M-FUTURE").alias("match_id"), pl.lit("2024-01-02").alias("start_date")
+        )
         result = gen.future_transform(future_df.lazy())
         assert isinstance(result, pl.LazyFrame)
         assert len(result.collect()) == 2
 
-    def test_transform_lazyframe(self, column_names):
+    def test_incremental_fit_transform_lazyframe(self, column_names):
         df = pl.DataFrame(
             {
                 "match_id": ["M1", "M1"],
@@ -2966,6 +2979,9 @@ class TestLazyFrameSupport:
         )
         gen.fit_transform(df)
 
-        result = gen.transform(df.lazy())
+        later = df.with_columns(
+            pl.lit("M2").alias("match_id"), pl.lit("2024-01-02").alias("start_date")
+        )
+        result = gen.fit_transform(later.lazy())
         assert isinstance(result, pl.LazyFrame)
         assert len(result.collect()) == 2

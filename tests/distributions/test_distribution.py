@@ -1,10 +1,12 @@
+import pickle
+
 import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
 from scipy.stats import nbinom, poisson
 
-from spforge import AutoPipeline, ColumnNames
+from spforge import AutoPipeline, ColumnNames, FeatureFutureExecution
 from spforge.distributions import (
     NegativeBinomialEstimator,
     NormalDistributionPredictor,
@@ -145,7 +147,8 @@ def test_predict_granularity_aggregation(sample_data, col_names):
     np.testing.assert_array_almost_equal(probs[2], probs[3])
 
 
-def test_predict_granularity_preserves_r_specific_context(col_names):
+@pytest.mark.parametrize("date_type", ["iso", "datetime"])
+def test_predict_granularity_preserves_r_specific_context(col_names, date_type):
     """
     Test Scenario: match-level pre-aggregation keeps r-specific context needed
     for rolling dispersion estimates.
@@ -162,6 +165,8 @@ def test_predict_granularity_preserves_r_specific_context(col_names):
             "actual": [7, 10, 6, 12, 13, 9, 8, 11, 10, 6, 7, 10],
         }
     )
+    if date_type == "datetime":
+        df = df.with_columns(pl.col("start_date").str.to_datetime())
     estimator = NegativeBinomialEstimator(
         point_estimate_pred_column="pred_mean",
         max_value=10,
@@ -171,10 +176,32 @@ def test_predict_granularity_preserves_r_specific_context(col_names):
     )
 
     estimator.fit(df.drop("actual"), df["actual"])
-    probs = estimator.predict_proba(df.drop("actual"))
+    estimator = pickle.loads(pickle.dumps(estimator))
+    snapshot = pickle.dumps(estimator)
+    with FeatureFutureExecution():
+        probs = estimator.predict_proba(df.drop("actual"))
+        subset = estimator.predict_proba(df.drop("actual").tail(3).reverse())
+        future = (
+            df.drop("actual")
+            .tail(1)
+            .with_columns(
+                pl.lit(13).alias("match_id"),
+                pl.lit(13).alias("update_match_id"),
+                (
+                    pl.lit("2023-01-13")
+                    if date_type == "iso"
+                    else pl.lit(pd.Timestamp("2023-01-13"))
+                ).alias("start_date"),
+            )
+        )
+        future_probs = estimator.predict_proba(future)
 
     assert probs.shape == (len(df), 11)
     assert np.allclose(probs.sum(axis=1), 1.0)
+    np.testing.assert_allclose(subset, probs[-3:][::-1])
+    assert future_probs.shape == (1, 11)
+    assert np.allclose(future_probs.sum(axis=1), 1.0)
+    assert pickle.dumps(estimator) == snapshot
 
 
 def test_unfitted_estimator_error(sample_data):

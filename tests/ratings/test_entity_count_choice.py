@@ -101,7 +101,8 @@ def test_league_switch_applies_fitted_environment_multiplier_exactly_once() -> N
         .alias("league"),
     )
 
-    transition = generator.transform(moved)
+    # Later settled evidence continues the state through the incremental fit.
+    transition = generator.fit_transform(moved)
     environment_state_before_future = generator.environment_rating_.copy()
     same_league = generator.future_transform(
         pl.DataFrame(_match("later", 4, (0, 0), players=("r", "s"))).with_columns(
@@ -112,7 +113,8 @@ def test_league_switch_applies_fitted_environment_multiplier_exactly_once() -> N
         )
     )
     move_back = generator.future_transform(
-        pl.DataFrame(_match("return", 3, (0, 0), players=("r", "s"))).with_columns(
+        # Future queries must be strictly after the fitted day-3 evidence.
+        pl.DataFrame(_match("return", 5, (0, 0), players=("r", "s"))).with_columns(
             pl.lit("A").alias("league"),
         )
     )
@@ -182,7 +184,7 @@ def test_environment_scale_calibrates_log_multiplier_without_breaking_inverse() 
     generator.fit_transform(history)
     move = pl.DataFrame(_match("new", 2, (0, 0))).with_columns(pl.lit("B").alias("league"))
 
-    moved = generator.transform(move)
+    moved = generator.fit_transform(move)
     returned = generator.future_transform(
         pl.DataFrame(_match("return", 3, (0, 0))).with_columns(pl.lit("A").alias("league"))
     )
@@ -286,8 +288,42 @@ def test_rejects_duplicate_or_nonchronological_updates() -> None:
     generator = _generator()
     frame = pl.DataFrame(_match("m", 1, (1, 0)))
     generator.fit_transform(frame)
-    with pytest.raises(ValueError, match="after the state cursor"):
-        generator.transform(frame)
+    with pytest.raises(ValueError, match="strictly after retained history"):
+        generator.fit_transform(frame)
     duplicate = pl.concat([frame, frame])
     with pytest.raises(ValueError, match="unique"):
         _generator().fit_transform(duplicate)
+
+
+def test_incremental_fit_continues_state_exactly_like_one_complete_fit() -> None:
+    first = pl.DataFrame(_match("m1", 1, (2, 0)))
+    later = pl.concat(
+        [pl.DataFrame(_match("m2", 2, (0, 1))), pl.DataFrame(_match("m3", 3, (1, 0)))]
+    )
+    complete = _generator()
+    complete_output = complete.fit_transform(pl.concat([first, later]))
+    expected = complete_output.filter(pl.col("match_id") != "m1")
+    incremental = _generator()
+    incremental.fit_transform(first)
+    assert incremental.fit_transform(later).equals(expected)
+    assert incremental.state_identity() == complete.state_identity()
+
+    upcoming = pl.DataFrame(_match("next", 4, (0, 0)))
+    assert incremental.future_transform(upcoming).equals(complete.future_transform(upcoming))
+    with pytest.raises(ValueError, match="strictly after retained history"):
+        incremental.fit_transform(pl.DataFrame(_match("late", 3, (0, 0))))
+
+    # A complete rebuild goes through reset, never through a replay entry point.
+    incremental.reset()
+    assert incremental.fit_receipt is None
+    with pytest.raises(RuntimeError, match="successfully fitted"):
+        incremental.future_transform(upcoming)
+    assert incremental.fit_transform(pl.concat([first, later])).equals(complete_output)
+    assert incremental.state_identity() == complete.state_identity()
+
+
+def test_future_query_at_or_before_fitted_evidence_is_rejected() -> None:
+    generator = _generator()
+    generator.fit_transform(pl.DataFrame(_match("m1", 2, (1, 0))))
+    with pytest.raises(ValueError, match="strictly after fitted history"):
+        generator.future_transform(pl.DataFrame(_match("same-day", 2, (0, 0))))

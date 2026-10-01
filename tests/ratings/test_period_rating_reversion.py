@@ -10,6 +10,7 @@ from spforge.ratings import (
     RatingKnownFeatures,
     RatingUnknownFeatures,
 )
+from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
 
 def _generator(retention: float, *, min_count: float = 2.0):
@@ -39,6 +40,11 @@ def _generator(retention: float, *, min_count: float = 2.0):
             RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE,
         ],
     )
+
+
+def _fit(generator: PlayerPerformanceRatingGenerator, history: pl.DataFrame) -> pl.DataFrame:
+    calibrate_on_earlier_evidence(generator, history)
+    return generator.fit_transform(history)
 
 
 def _history() -> pl.DataFrame:
@@ -77,8 +83,8 @@ def _history() -> pl.DataFrame:
 
 def test_period_reversion_shrinks_only_after_establishment_threshold():
     history = _history()
-    incumbent = _generator(1.0).fit_transform(history)
-    reverted = _generator(0.5).fit_transform(history)
+    incumbent = _fit(_generator(1.0), history)
+    reverted = _fit(_generator(0.5), history)
 
     high_incumbent = incumbent.filter((pl.col("player") == "high") & (pl.col("season") == 2022))[
         "player_off_rating_perf"
@@ -88,7 +94,7 @@ def test_period_reversion_shrinks_only_after_establishment_threshold():
     ][0]
     assert high_reverted < high_incumbent
 
-    below_threshold = _generator(0.5, min_count=5.0).fit_transform(history)
+    below_threshold = _fit(_generator(0.5, min_count=5.0), history)
     high_below_threshold = below_threshold.filter(
         (pl.col("player") == "high") & (pl.col("season") == 2022)
     )["player_off_rating_perf"][0]
@@ -97,8 +103,8 @@ def test_period_reversion_shrinks_only_after_establishment_threshold():
 
 def test_period_reversion_anchor_is_opportunity_weighted_period_rating_mean():
     history = _history()
-    incumbent = _generator(1.0).fit_transform(history)
-    reverted = _generator(0.5).fit_transform(history)
+    incumbent = _fit(_generator(1.0), history)
+    reverted = _fit(_generator(0.5), history)
 
     high_incumbent = incumbent.filter(pl.col("player") == "high")
     prior = high_incumbent.filter(pl.col("season") < 2022)
@@ -116,8 +122,8 @@ def test_period_reversion_anchor_is_opportunity_weighted_period_rating_mean():
 
 def test_retention_one_is_exact_incumbent():
     history = _history()
-    configured = _generator(1.0).fit_transform(history)
-    incumbent = PlayerPerformanceRatingGenerator(
+    configured = _fit(_generator(1.0), history)
+    incumbent_generator = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=ColumnNames(
             player_id="player",
@@ -136,7 +142,8 @@ def test_retention_one_is_exact_incumbent():
             RatingKnownFeatures.PLAYER_OFF_RATING,
             RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE,
         ],
-    ).fit_transform(history)
+    )
+    incumbent = _fit(incumbent_generator, history)
 
     compare = [
         "player",
@@ -148,7 +155,9 @@ def test_retention_one_is_exact_incumbent():
 
 
 def test_neutral_generator_prepares_period_arrays_for_tuned_candidates():
-    prepared = _generator(1.0)._prepare_prediction_sample_batch_input(_history())
+    generator = _generator(1.0)
+    calibrate_on_earlier_evidence(generator, _history())
+    prepared = generator._prepare_prediction_sample_batch_input(_history())
 
     assert prepared is not None
     assert prepared.rating_reversion_count.sum() > 0
@@ -157,7 +166,7 @@ def test_neutral_generator_prepares_period_arrays_for_tuned_candidates():
 
 def test_serialized_generator_uses_compiled_reversion_for_future_without_outcomes():
     generator = _generator(0.5)
-    generator.fit_transform(_history().filter(pl.col("season") < 2022))
+    _fit(generator, _history().filter(pl.col("season") < 2022))
     restored = pickle.loads(pickle.dumps(generator))
     future = pl.DataFrame(
         {

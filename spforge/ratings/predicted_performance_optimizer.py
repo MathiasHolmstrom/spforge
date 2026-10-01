@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import copy
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 from narwhals.typing import IntoFrameT
 from scipy.optimize import minimize
 
+from spforge.ratings.performance_calibration import PerformancePredictorFittedState
 from spforge.ratings.player_performance_predictor import (
     PerformancePredictor,
     PredictedPerformanceSample,
@@ -31,8 +32,6 @@ _BINOMIAL_BACKTRACKING_STEPS = 8
 @runtime_checkable
 class PredictionSampleCollector(Protocol):
     def fit_transform(self, df: IntoFrameT) -> Any: ...
-
-    def _fit_transform_with_fixed_performance_predictor(self, df: IntoFrameT) -> Any: ...
 
     def enable_prediction_sample_collection(
         self,
@@ -166,20 +165,12 @@ class PredictedPerformanceOptimizer:
             else copy.deepcopy(self.rating_generator)
         )
         predictor = self._ensure_performance_predictor(working_generator)
-        should_prefit = self._should_prefit_predictor(predictor)
-        if should_prefit:
-            prefit_generator = copy.deepcopy(working_generator)
-            prefit_generator.fit_transform(df)
-            prefit_predictor = self._ensure_performance_predictor(prefit_generator)
-            self._restore_predictor_state(
-                predictor,
-                self._copy_predictor_state(prefit_predictor),
-            )
-            coefficients = dict(prefit_predictor.coefficients)
-            intercept = float(prefit_predictor.intercept)
-        else:
-            coefficients = dict(predictor.coefficients)
-            intercept = float(predictor.intercept)
+        predictor.fit_intercept = self.fit_intercept
+        if self.fit_features == []:
+            predictor.fit_features = []
+        working_generator.fit_calibration(df)
+        coefficients = dict(predictor.coefficients)
+        intercept = float(predictor.intercept)
         if self.fit_features is not None:
             missing = [f for f in self.fit_features if f not in coefficients]
             if missing:
@@ -224,6 +215,7 @@ class PredictedPerformanceOptimizer:
             result_predictor.intercept = float(intercept)
             result_predictor.fit_features = []
             result_predictor._target_model_explicit = False
+            self._retain_learned_calibration(result_generator, working_generator)
             return PredictedPerformanceOptimizationResult(
                 coefficients=dict(coefficients),
                 intercept=float(intercept),
@@ -316,6 +308,7 @@ class PredictedPerformanceOptimizer:
             self._restore_predictor_state(result_predictor, best_predictor_state)
         result_predictor.fit_features = []
         result_predictor._target_model_explicit = False
+        self._retain_learned_calibration(result_generator, working_generator)
 
         return PredictedPerformanceOptimizationResult(
             coefficients=best_coefficients,
@@ -424,6 +417,7 @@ class PredictedPerformanceOptimizer:
         result_predictor.intercept = float(best_intercept)
         result_predictor.fit_features = []
         result_predictor._target_model_explicit = False
+        self._retain_learned_calibration(result_generator, working_generator)
 
         return PredictedPerformanceOptimizationResult(
             coefficients=best_coefficients_dict,
@@ -558,17 +552,21 @@ class PredictedPerformanceOptimizer:
         if isinstance(predictor, PerformancePredictor):
             return predictor
 
-        predictor = PerformancePredictor()
-        rating_generator._performance_predictor = predictor
-        rating_generator.performance_predictor = predictor
-        return predictor
+        raise TypeError("Performance optimization requires the owning native PerformancePredictor")
 
     @staticmethod
-    def _should_prefit_predictor(predictor: PerformancePredictor) -> bool:
-        if getattr(predictor, "fit_features", []):
-            return True
-        target_model_name = predictor.target_model.name
-        return target_model_name in {"auto", "zero_inflated_log1p"}
+    def _retain_learned_calibration(result_generator, working_generator) -> None:
+        calibration = working_generator.calibration_state
+        predictor = result_generator._performance_predictor
+        # The coefficients are learned by this optimization on the same actual
+        # training source as the calibration, not by feature-history replay.
+        predictor.reference_rating = calibration.predictor_state.reference_rating
+        result_generator.install_calibration_state(
+            replace(
+                calibration,
+                predictor_state=PerformancePredictorFittedState.from_predictor(predictor),
+            )
+        )
 
     def _loss(
         self,

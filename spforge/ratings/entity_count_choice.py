@@ -278,7 +278,8 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
                 self.environment_rating_column,
                 self.environment_log_multiplier_column,
                 self.environment_multiplier_column,
-            ]
+            ],
+            history_date_column=date_column,
         )
         self._reset_state()
 
@@ -613,17 +614,19 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
         )
         return result
 
-    def fit_transform(self, df, column_names: ColumnNames | None = None):
+    def _fit_transform(self, df, column_names: ColumnNames | None = None):
+        # Incremental: settled groups strictly after the retained evidence
+        # continue the state. A complete rebuild starts with ``reset``.
         del column_names
         frame, kind = self._to_polars(df)
+        return self._restore(self._transform(frame, update_state=True), kind)
+
+    def reset(self) -> EntityCountChoiceRatingGenerator:
         self._reset_state()
-        return self._restore(self._transform(frame, update_state=True), kind)
+        self._discard_fitted_history()
+        return self
 
-    def transform(self, df):
-        frame, kind = self._to_polars(df)
-        return self._restore(self._transform(frame, update_state=True), kind)
-
-    def future_transform(self, df):
+    def _transform_future(self, df):
         frame, kind = self._to_polars(df)
         return self._restore(self._transform(frame, update_state=False), kind)
 

@@ -254,7 +254,7 @@ class CompiledPerformancePredictor:
         predictor: PerformancePredictor,
         extra_features: list[str],
     ) -> CompiledPerformancePredictor:
-        predictor._ensure_compatible_state()
+        predictor.validate_state()
         extra_feature_ids = {
             feature: _EXTRA_FEATURE_OFFSET + index for index, feature in enumerate(extra_features)
         }
@@ -270,11 +270,10 @@ class CompiledPerformancePredictor:
             feature_ids.append(feature_id)
             coefficients.append(float(coefficient))
 
-        target_model_name = getattr(predictor, "selected_target_model", predictor.target_model.name)
         target_model = predictor.target_model
-        if target_model_name == "auto":
+        if target_model.name == "auto":
             target_model = target_model.selected_model
-            target_model_name = target_model.name
+        target_model_name = target_model.name
         target_model_id = _TARGET_MODEL_IDS.get(target_model_name)
         if target_model_id is None:
             raise ValueError(
@@ -288,16 +287,7 @@ class CompiledPerformancePredictor:
             math.nan if predictor.max_prediction is None else float(predictor.max_prediction)
         )
         zero_inflated_probability = float(getattr(target_model, "nonzero_probability", 1.0))
-        signature = (
-            tuple((str(k), float(v)) for k, v in predictor.coefficients.items()),
-            float(predictor.intercept),
-            float(predictor.reference_rating),
-            target_model_name,
-            min_prediction,
-            max_prediction,
-            zero_inflated_probability,
-            tuple(extra_features),
-        )
+        signature = compiled_predictor_signature(predictor, extra_features)
         return cls(
             feature_ids=np.asarray(feature_ids, dtype=np.int64),
             coefficients=np.asarray(coefficients, dtype=np.float64),
@@ -310,6 +300,42 @@ class CompiledPerformancePredictor:
             zero_inflated_probability=zero_inflated_probability,
             signature=signature,
         )
+
+    def validate(self, predictor: PerformancePredictor, extra_features: list[str]) -> None:
+        """Admit the saved numeric cache without compiling or repairing it."""
+        predictor.validate_prediction_state()
+        expected = compiled_predictor_signature(predictor, extra_features)
+        feature_names = tuple(predictor.coefficients)
+        extra_ids = {
+            name: _EXTRA_FEATURE_OFFSET + index for index, name in enumerate(extra_features)
+        }
+        expected_ids = tuple(
+            _FEATURE_IDS[name] if name in _FEATURE_IDS else extra_ids.get(name)
+            for name in feature_names
+        )
+        numeric_signature = (
+            tuple(zip(feature_names, self.coefficients.tolist(), strict=False)),
+            self.intercept,
+            None if math.isnan(self.reference_rating) else self.reference_rating,
+            next(
+                (name for name, code in _TARGET_MODEL_IDS.items() if code == self.target_model_id),
+                None,
+            ),
+            None if math.isnan(self.min_prediction) else self.min_prediction,
+            None if math.isnan(self.max_prediction) else self.max_prediction,
+            self.zero_inflated_probability,
+            self.extra_features,
+        )
+        if (
+            self.signature != expected
+            or numeric_signature != expected
+            or self.feature_ids.ndim != 1
+            or self.coefficients.ndim != 1
+            or tuple(self.feature_ids.tolist()) != expected_ids
+        ):
+            raise ValueError(
+                "Persisted rating state has mismatched compiled performance predictor; rebuild fitted state"
+            )
 
     def predict(
         self,
@@ -1350,7 +1376,21 @@ def compiled_predictor_signature(
     predictor: PerformancePredictor,
     extra_features: list[str],
 ) -> tuple:
-    return CompiledPerformancePredictor.from_predictor(predictor, extra_features).signature
+    """Return a stable semantic signature, without constructing numeric state."""
+    predictor.validate_state()
+    target_model = predictor.target_model
+    if target_model.name == "auto":
+        target_model = target_model.selected_model
+    return (
+        tuple((str(k), float(v)) for k, v in predictor.coefficients.items()),
+        float(predictor.intercept),
+        None if math.isnan(predictor.reference_rating) else float(predictor.reference_rating),
+        target_model.name,
+        None if predictor.min_prediction is None else float(predictor.min_prediction),
+        None if predictor.max_prediction is None else float(predictor.max_prediction),
+        float(getattr(target_model, "nonzero_probability", 1.0)),
+        tuple(extra_features),
+    )
 
 
 @njit(cache=True)

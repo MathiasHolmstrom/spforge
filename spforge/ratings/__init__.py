@@ -27,6 +27,11 @@ from .league_start_rating_optimizer import (
 from .market import (
     add_aggregate_preserving_update_weight as add_aggregate_preserving_update_weight,
 )
+from .performance_calibration import (
+    PerformancePredictorFittedState as PerformancePredictorFittedState,
+    PerformanceRatingCalibration as PerformanceRatingCalibration,
+    PerformanceRatingSelectionEvidence as PerformanceRatingSelectionEvidence,
+)
 from .player_performance_predictor import (
     AutoTargetModel as AutoTargetModel,
     LinearTargetModel as LinearTargetModel,

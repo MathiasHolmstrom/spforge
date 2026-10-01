@@ -11,6 +11,7 @@ from spforge.hyperparameter_tuning._default_search_spaces import (
 from spforge.hyperparameter_tuning._performance_rating_tuner import (
     PerformanceRatingTuner,
     PerformanceRatingTunerResult,
+    PerformanceRatingValidationData,
     PerformanceRatingValidationObjective,
     PerformanceRatingValidationScorer,
 )
@@ -27,6 +28,7 @@ __all__ = [
     "PerformanceRatingTuner",
     "PerformanceRatingTunerResult",
     "PerformanceRatingValidationObjective",
+    "PerformanceRatingValidationData",
     "PerformanceRatingValidationScorer",
     "EstimatorHyperparameterTuner",
     "BoostingStageConfig",

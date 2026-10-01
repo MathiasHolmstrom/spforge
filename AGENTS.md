@@ -11,12 +11,20 @@ pandas and Polars through Narwhals.
 - Preserve pandas and Polars support through the existing Narwhals boundaries.
 - Keep sklearn-compatible public interfaces and export public classes and enums
   from the owning module's `__init__.py`.
-- Treat persisted pickle compatibility as a release contract. Any state added
-  to a persisted class must include a deterministic `__setstate__` migration
-  that preserves the prior version's behavior and an owner-boundary regression
-  test that loads state shaped like the older pickle. Never require consumers
-  to discard, retune, or regenerate an otherwise valid artifact solely because
-  a new attribute was introduced.
+- Obsolete fitted feature/history artifacts are rejected, never migrated or
+  reconstructed. Rebuild them through the owning historical pipeline. There
+  are no backwards-compatibility aliases, fallback feature states, or dual
+  serving paths for this contract.
+- `FeatureGenerator.fit_transform` and `future_transform` are shared lifecycle
+  entry points. Implement `_fit_transform` and `_transform_future` instead;
+  do not bypass the templates by directly invoking their private hooks.
+- Future inference reads persisted fitted state only. Fitting or reconstructing
+  history during future inference is forbidden. Latest-state queries must be
+  strictly after the fitted history cutoff, not equal to it. Persist the state
+  after consuming the final observed event, not its shifted training feature.
+- Empirical-history generators must prove persisted next-event feature parity,
+  same-event label invariance, and read-only repeated/reordered future calls;
+  shape/schema tests alone are insufficient.
 - Fail explicitly on broken contracts. Do not introduce silent fallbacks.
 - Prefer capability protocols over concrete implementation-type checks. When a
   protocol requires named properties, check those documented properties rather

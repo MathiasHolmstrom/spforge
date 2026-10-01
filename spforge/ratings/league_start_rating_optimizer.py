@@ -99,6 +99,14 @@ def _masked_binomial_loss(
 
 
 class LeagueStartRatingOptimizer:
+    """Search league start ratings on explicit evidence.
+
+    ``optimize`` returns the selected ``league_ratings``; it never rewrites the
+    supplied rating owner. League starts are learned calibration parameters:
+    construct the owner with ``start_league_ratings=result.league_ratings``
+    and learn its calibration (``fit_calibration``), which binds them.
+    """
+
     def __init__(
         self,
         rating_generator: object,
@@ -305,7 +313,6 @@ class LeagueStartRatingOptimizer:
         league_ratings = {
             league: float(value) for league, value in zip(league_names, best_vector, strict=True)
         }
-        self._set_league_ratings(self.rating_generator, league_ratings)
         return LeagueStartRatingOptimizationResult(
             league_ratings=league_ratings,
             initial_loss=float(initial_loss),
@@ -503,7 +510,6 @@ class LeagueStartRatingOptimizer:
                 gen, league_ratings, error_summary, league_key
             )
 
-        self._set_league_ratings(self.rating_generator, league_ratings)
         return LeagueStartRatingOptimizationResult(
             league_ratings=league_ratings,
             iteration_errors=iteration_errors,
@@ -645,6 +651,13 @@ class LeagueStartRatingOptimizer:
     def _set_league_ratings(
         self, rating_generator: object, league_ratings: dict[Any, float]
     ) -> None:
+        # Only the optimizer's own candidate copies are rewritten. League
+        # starts of a calibrated owner belong to its learned calibration.
+        if getattr(rating_generator, "calibration_state", None) is not None:
+            raise ValueError(
+                "League start ratings are part of learned calibration; build the owner with "
+                "the selected start_league_ratings and fit_calibration"
+            )
         start_gen = getattr(rating_generator, "start_rating_generator", None)
         if start_gen is None or not hasattr(start_gen, "league_ratings"):
             raise ValueError("rating_generator must define start_rating_generator.league_ratings")

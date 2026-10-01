@@ -12,7 +12,7 @@ class FeatureGeneratorPipeline(FeatureGenerator):
     """
     Pipeline of rating_generators, lag_generators and transformers to be applied to a dataframe
     For historical data use fit_transform
-    For future data use transform.
+    For future data use future_transform with persisted fitted children.
     """
 
     def __init__(
@@ -21,11 +21,30 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         column_names: ColumnNames,
         auto_aggregate_to_team: bool = False,
     ):
+        invalid = [
+            type(generator).__name__
+            for generator in feature_generators
+            if not isinstance(generator, FeatureGenerator)
+        ]
+        if invalid:
+            raise TypeError(
+                f"Feature pipeline children must use the shared FeatureGenerator lifecycle: {invalid}"
+            )
         _features_out = list(chain.from_iterable(t.features_out for t in feature_generators))
         super().__init__(features_out=_features_out)
         self.column_names = column_names
         self.feature_generators = feature_generators
         self.auto_aggregate_to_team = bool(auto_aggregate_to_team)
+
+    @property
+    def feature_children(self) -> tuple[FeatureGenerator, ...]:
+        return tuple(self.feature_generators)
+
+    @property
+    def requires_fit(self) -> bool:
+        # Pipelines own composition, not learned state. A newly assembled
+        # pipeline is current only if every state-owning child has a receipt.
+        return False
 
     def _aggregate_to_team_level(
         self, df: nw.DataFrame, preferred_weight_col: str | None, fallback_weight_col: str | None
@@ -90,7 +109,7 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         return len(df)
 
     @nw.narwhalify
-    def fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
+    def _fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
         """
         Fit and transform the pipeline on historical data
         :param df: Either polars or Pandas dataframe
@@ -126,11 +145,7 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         return df
 
     @nw.narwhalify
-    def transform(self, df: IntoFrameT) -> IntoFrameT:
-        """
-        Transform the pipeline on future data
-        :param df: Either polars or Pandas dataframe
-        """
+    def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
         expected_feats_added = []
         dup_feats = []
         feats_not_added = []
@@ -138,42 +153,7 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         for transformer in self.feature_generators:
             pre_row_count = self._maybe_row_count(df)
             native_df = df.to_native()
-            df = nw.from_native(transformer.transform(native_df))
-            if pre_row_count is not None:
-                assert len(df) == pre_row_count
-            for f in transformer.features_out:
-                if f in expected_feats_added:
-                    dup_feats.append(f)
-                if f not in df.columns:
-                    feats_not_added.append(f)
-
-            assert len(feats_not_added) == 0, f"Features not added: {feats_not_added}"
-            assert len(dup_feats) == 0, f"Duplicate features: {dup_feats}"
-            expected_feats_added.extend(transformer.features_out)
-
-        if self.auto_aggregate_to_team:
-            return self._aggregate_to_team_level(
-                df,
-                self.column_names.projected_participation_weight,
-                self.column_names.participation_weight,
-            )
-
-        return df
-
-    @nw.narwhalify
-    def future_transform(self, df: IntoFrameT) -> IntoFrameT:
-        expected_feats_added = []
-        dup_feats = []
-        feats_not_added = []
-
-        for transformer in self.feature_generators:
-            pre_row_count = self._maybe_row_count(df)
-            if hasattr(transformer, "future_transform") and callable(transformer.future_transform):
-                native_df = df.to_native()
-                df = nw.from_native(transformer.future_transform(native_df))
-            else:
-                native_df = df.to_native()
-                df = nw.from_native(transformer.transform(native_df))
+            df = nw.from_native(transformer.future_transform(native_df))
             if pre_row_count is not None:
                 assert len(df) == pre_row_count
             for f in transformer.features_out:

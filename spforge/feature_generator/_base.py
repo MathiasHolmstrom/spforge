@@ -5,10 +5,47 @@ from narwhals.typing import IntoFrameT
 
 from spforge.base_feature_generator import FeatureGenerator
 from spforge.data_structures import ColumnNames
+from spforge.feature_fit import FeatureHistoryContract
 from spforge.feature_generator._utils import numeric_null_literal
 
 
 class LagGenerator(FeatureGenerator):
+    @property
+    def history_validation_contract(self) -> FeatureHistoryContract | None:
+        if not self.column_names or not self.unique_constraint or not self.history_date_column:
+            return None
+        required = tuple(
+            dict.fromkeys(
+                [
+                    *self.unique_constraint,
+                    *self.granularity,
+                    self.history_date_column,
+                    *((self.update_column,) if self.update_column else ()),
+                    *((self.column_names.team_id,) if self.add_opponent else ()),
+                ]
+            )
+        )
+        historical_only = tuple(
+            dict.fromkeys(
+                [
+                    *self.features,
+                    *(
+                        (self.column_names.participation_weight,)
+                        if self.scale_by_participation_weight
+                        else ()
+                    ),
+                ]
+            )
+        )
+        return FeatureHistoryContract(
+            date_column=self.history_date_column,
+            key_columns=tuple(self.unique_constraint),
+            historical_only_columns=historical_only,
+            produced_columns=tuple(self.features_out),
+            future_required_columns=required,
+            entity_columns=tuple(self.granularity),
+        )
+
     def __init__(
         self,
         granularity: list[str],
@@ -156,13 +193,7 @@ class LagGenerator(FeatureGenerator):
 
         sort_cols = [self.column_names.start_date, self.column_names.update_match_id]
 
-        df = df.with_columns(
-            [
-                nw.col(feature).cast(nw.Float64).alias(feature)
-                for feature in self.features
-                if feature in df.columns
-            ]
-        )
+        df = self._cast_history_features(df)
 
         df = df.select([c for c in df.columns if c not in self.features_out])
         cols = [c for c in self._df.columns if c in df.columns]
@@ -176,10 +207,7 @@ class LagGenerator(FeatureGenerator):
             if col in df.columns and stored_df.schema[col] != df.schema[col]:
                 df = df.with_columns(df[col].cast(stored_df.schema[col]))
 
-        concat_df = nw.concat(
-            [stored_df, df.select(cols)],
-            how="diagonal",
-        ).sort(sort_cols)
+        concat_df = self._concat_history_frames([stored_df, df.select(cols)]).sort(sort_cols)
 
         if (
             self.update_column
@@ -213,13 +241,7 @@ class LagGenerator(FeatureGenerator):
             else grouped_df
         )
 
-        df = df.with_columns(
-            [
-                nw.col(feature).cast(nw.Float64).alias(feature)
-                for feature in self.features
-                if feature in df.columns
-            ]
-        )
+        df = self._cast_history_features(df)
 
         cols = list(
             {
@@ -245,7 +267,7 @@ class LagGenerator(FeatureGenerator):
         if self._df is None:
             self._df = df.select(cols)
         else:
-            self._df = nw.concat([nw.from_native(self._df), df.select(cols)], how="diagonal")
+            self._df = self._concat_history_frames([nw.from_native(self._df), df.select(cols)])
 
         storage_unique_constraint = self._create_storage_unique_constraint()
 
@@ -256,6 +278,63 @@ class LagGenerator(FeatureGenerator):
             keep="last",
         ).to_native()
 
+    def _event_order_columns(self, df: IntoFrameT) -> list[str]:
+        """Deterministic total event order shared by history and saved state.
+
+        Timestamp first, then the declared update and match identifiers, so
+        ties never depend on input row order or a backend's unstable sort.
+        """
+        candidates = [self.column_names.start_date, self.update_column, self.column_names.match_id]
+        return [column for column in dict.fromkeys(candidates) if column and column in df.columns]
+
+    def _as_of_event_timestamp(
+        self, df: IntoFrameT, columns: list[str], order_by: list[str], *, from_last: bool = False
+    ) -> IntoFrameT:
+        """Update an entity's same-timestamp events atomically.
+
+        Each row's feature was computed from the events ordered before it. The
+        first event of an entity's timestamp has seen exactly the evidence
+        strictly before that timestamp, which is also all a future query at that
+        timestamp can see; every event at the timestamp receives that value.
+        Forward-looking features symmetrically take the last event's value.
+        """
+        partition = [*self.granularity, self.column_names.start_date]
+        return df.with_columns(
+            [
+                (nw.col(column).last() if from_last else nw.col(column).first())
+                .over(partition, order_by=order_by)
+                .alias(column)
+                for column in columns
+            ]
+        )
+
+    def _retain_last_events(self, count: int) -> None:
+        """Trim retained state to each entity's final ``count`` ordered events.
+
+        Call only after the current batch's historical features are computed:
+        they still need the pre-batch evidence this discards.
+        """
+        if self._df is None or count <= 0:
+            return
+        stored_df = nw.from_native(self._df)
+        order_by = self._event_order_columns(stored_df)
+        if not self.granularity:
+            self._df = stored_df.sort(order_by).tail(count).to_native()
+            return
+        self._df = (
+            stored_df.with_columns(
+                nw.col(order_by[0])
+                .cum_count()
+                .over(self.granularity, order_by=order_by)
+                .alias("__row_num"),
+                nw.col(order_by[0]).count().over(self.granularity).alias("__group_size"),
+            )
+            .filter((nw.col("__group_size") - nw.col("__row_num")) < count)
+            .drop(["__row_num", "__group_size"])
+            .sort(order_by)
+            .to_native()
+        )
+
     def _create_storage_unique_constraint(self) -> list[str]:
         storage_unique_constraint = (
             self.group_to_granularity.copy() or self.unique_constraint.copy()
@@ -264,15 +343,28 @@ class LagGenerator(FeatureGenerator):
             storage_unique_constraint.append(self.update_column)
         return storage_unique_constraint
 
+    def _cast_history_features(self, df: IntoFrameT) -> IntoFrameT:
+        return df.with_columns(
+            [
+                nw.col(feature).cast(nw.Float64).alias(feature)
+                for feature in self.features
+                if feature in df.columns
+            ]
+        )
+
+    def _concat_history_frames(self, frames: list[IntoFrameT]) -> IntoFrameT:
+        return nw.concat(frames, how="diagonal")
+
+    def _aggregates_to_group_granularity(self) -> bool:
+        return bool(self.group_to_granularity) and not (
+            self.unique_constraint
+            and sorted(self.unique_constraint) == sorted(self.group_to_granularity)
+        )
+
     def _group_to_granularity_level(
         self, df: IntoFrameT, sort_col, additional_cols: list[str] | None = None
     ) -> IntoFrameT:
-        if (
-            self.group_to_granularity
-            and self.unique_constraint
-            and sorted(self.unique_constraint) == sorted(self.group_to_granularity)
-            or not self.group_to_granularity
-        ):
+        if not self._aggregates_to_group_granularity():
             return df
         aggr_cols = [f for f in self.features if f in df.columns]
         if self.scale_by_participation_weight:
@@ -283,7 +375,7 @@ class LagGenerator(FeatureGenerator):
 
         return (
             df.group_by(self.group_to_granularity)
-            .agg([nw.col(c).mean() for c in aggr_cols] + [nw.col(sort_col).min()])
+            .agg([nw.col(column).mean() for column in aggr_cols] + [nw.col(sort_col).min()])
             .sort(sort_col)
         )
 
@@ -540,11 +632,9 @@ class LagGenerator(FeatureGenerator):
 
         return df.sort("__row_index")
 
-    def transform(self, df: IntoFrameT) -> IntoFrameT:
-        return self.future_transform(df)
-
     def reset(self) -> "LagGenerator":
         self._df = None
+        self._discard_fitted_history()
         return self
 
     @property

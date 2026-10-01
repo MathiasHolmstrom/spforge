@@ -1,0 +1,196 @@
+"""Event-order semantics shared by the native empirical history owners.
+
+Historical features are the state a fitted owner would serve for that event:
+an incremental chronological fit equals a complete fit, same-timestamp events
+of one entity are updated atomically, and ties are ordered deterministically.
+"""
+
+import pickle
+
+import pandas as pd
+import polars as pl
+import pytest
+
+from spforge import ColumnNames
+from spforge.feature_generator import (
+    BinaryOutcomeRollingMeanTransformer,
+    LagTransformer,
+    RollingMeanDaysTransformer,
+    RollingWindowTransformer,
+)
+
+COLUMNS = ColumnNames(match_id="game", team_id="team", player_id="player", start_date="start_date")
+
+OWNERS = {
+    "lag": lambda: LagTransformer(features=["points"], lag_length=2, granularity=["player"]),
+    "rolling_window": lambda: RollingWindowTransformer(
+        features=["points"], window=3, granularity=["player"]
+    ),
+    "binary": lambda: BinaryOutcomeRollingMeanTransformer(
+        features=["points"], binary_column="won", window=3, granularity=["player"]
+    ),
+    "rolling_days": lambda: RollingMeanDaysTransformer(
+        features=["points"], days=5, granularity=["player"], add_count=True
+    ),
+}
+
+
+def _events(games, days, points, won=None, player="a"):
+    return pl.DataFrame(
+        {
+            "player": [player] * len(games),
+            "game": games,
+            "team": [1] * len(games),
+            "points": [float(value) for value in points],
+            "won": won if won is not None else [game % 2 for game in games],
+            "start_date": [pd.Timestamp(day) for day in days],
+        }
+    )
+
+
+def _native(frame: pl.DataFrame, backend: str):
+    return frame.to_pandas() if backend == "pandas" else frame
+
+
+def _polars(frame) -> pl.DataFrame:
+    return pl.from_pandas(frame) if isinstance(frame, pd.DataFrame) else frame
+
+
+def _features(frame, owner) -> pl.DataFrame:
+    return _polars(frame).sort("game").select(["game", *owner.features_out])
+
+
+def _future(frame: pl.DataFrame) -> pl.DataFrame:
+    return frame.drop("points", "won")
+
+
+B1 = _events([1, 2, 3, 4], ["2023-01-01", "2023-01-02", "2023-01-09", "2023-01-10"], [1, 2, 3, 4])
+B2 = _events([5, 6, 7], ["2023-01-11", "2023-01-12", "2023-01-30"], [5, 6, 7])
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+@pytest.mark.parametrize("name", list(OWNERS))
+def test_chronological_incremental_fit_equals_complete_fit(name, backend):
+    complete = OWNERS[name]()
+    complete_out = _features(
+        complete.fit_transform(_native(pl.concat([B1, B2]), backend), column_names=COLUMNS),
+        complete,
+    )
+    incremental = OWNERS[name]()
+    incremental.fit_transform(_native(B1, backend), column_names=COLUMNS)
+    incremental_out = _features(
+        incremental.fit_transform(_native(B2, backend), column_names=COLUMNS), incremental
+    )
+    assert incremental_out.to_dicts() == complete_out.filter(pl.col("game") >= 5).to_dicts()
+
+    upcoming = _future(_events([8], ["2023-02-01"], [0]))
+    restored = pickle.loads(pickle.dumps(incremental))
+    assert (
+        _features(restored.future_transform(_native(upcoming, backend)), restored).to_dicts()
+        == _features(complete.future_transform(_native(upcoming, backend)), complete).to_dicts()
+    )
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+def test_incremental_window_values_are_independently_correct(backend):
+    window = OWNERS["rolling_window"]()
+    window.fit_transform(_native(B1, backend), column_names=COLUMNS)
+    out = _features(window.fit_transform(_native(B2, backend), column_names=COLUMNS), window)
+    # Mean of the three preceding events: (2,3,4), (3,4,5), (4,5,6).
+    assert out["rolling_mean_points3"].to_list() == [3.0, 4.0, 5.0]
+
+    days = OWNERS["rolling_days"]()
+    days.fit_transform(_native(B1, backend), column_names=COLUMNS)
+    out = _features(days.fit_transform(_native(B2, backend), column_names=COLUMNS), days)
+    # [date-5d, date): game5 sees games 3,4; game6 sees 3,4,5; game7 sees none.
+    assert out["rolling_mean_days_points5"].to_list() == [3.5, 4.0, None]
+    assert out["rolling_mean_days_count5"].to_list() == [2, 3, 0]
+
+    binary = OWNERS["binary"]()
+    binary.fit_transform(_native(B1, backend), column_names=COLUMNS)
+    out = _features(binary.fit_transform(_native(B2, backend), column_names=COLUMNS), binary)
+    # won = game % 2. Wins/losses among the preceding three events:
+    # game5: W{3} L{2,4}; game6: W{3,5} L{4}; game7: W{5} L{4,6}.
+    assert out["rolling_mean_binary_points3_1"].to_list() == [3.0, 4.0, 5.0]
+    assert out["rolling_mean_binary_points3_0"].to_list() == [3.0, 4.0, 5.0]
+
+
+# Games 2 and 3 share one timestamp: neither may see the other's outcome.
+SAME_TIME = _events(
+    [1, 2, 3], ["2023-01-01", "2023-01-02", "2023-01-02"], [1, 2, 30], won=[1, 1, 1]
+)
+EXPECTED_SAME_TIME = {
+    "lag": {"lag_points1": 1.0, "lag_points2": None},
+    "rolling_window": {"rolling_mean_points3": 1.0},
+    "binary": {"rolling_mean_binary_points3_1": 1.0, "rolling_mean_binary_points3_0": None},
+    "rolling_days": {"rolling_mean_days_points5": 1.0, "rolling_mean_days_count5": 1},
+}
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+@pytest.mark.parametrize("name", list(OWNERS))
+def test_same_timestamp_events_are_updated_atomically(name, backend):
+    expected = EXPECTED_SAME_TIME[name]
+    for frame in [SAME_TIME, SAME_TIME.reverse()]:
+        owner = OWNERS[name]()
+        out = _features(owner.fit_transform(_native(frame, backend), column_names=COLUMNS), owner)
+        for game in [2, 3]:
+            row = out.filter(pl.col("game") == game).drop("game").to_dicts()[0]
+            assert row == expected
+
+    perturbed = SAME_TIME.with_columns(
+        pl.when(pl.col("game") == 2).then(-500.0).otherwise(pl.col("points")).alias("points")
+    )
+    owner = OWNERS[name]()
+    out = _features(owner.fit_transform(_native(perturbed, backend), column_names=COLUMNS), owner)
+    assert out.filter(pl.col("game") == 3).drop("game").to_dicts()[0] == expected
+
+    # The served pre-event state from the earlier evidence is identical.
+    prefix = OWNERS[name]()
+    prefix.fit_transform(_native(SAME_TIME.head(1), backend), column_names=COLUMNS)
+    served = _features(
+        prefix.future_transform(_native(_future(SAME_TIME.tail(2)), backend)), prefix
+    )
+    assert served.drop("game").to_dicts() == [expected, expected]
+
+
+# Two prior events at one timestamp are ordered by the declared event ids.
+TIED = _events(
+    [1, 3, 2, 4],
+    ["2023-01-01", "2023-01-02", "2023-01-02", "2023-01-03"],
+    [1, 30, 2, 4],
+    won=[1, 1, 1, 1],
+)
+TIE_OWNERS = {
+    "lag": lambda: LagTransformer(features=["points"], lag_length=2, granularity=["player"]),
+    "rolling_window": lambda: RollingWindowTransformer(
+        features=["points"], window=1, granularity=["player"]
+    ),
+    "binary": lambda: BinaryOutcomeRollingMeanTransformer(
+        features=["points"], binary_column="won", window=1, granularity=["player"]
+    ),
+}
+EXPECTED_TIED = {
+    "lag": {"lag_points1": 30.0, "lag_points2": 2.0},
+    "rolling_window": {"rolling_mean_points1": 30.0},
+    "binary": {"rolling_mean_binary_points1_1": 30.0, "rolling_mean_binary_points1_0": None},
+}
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+@pytest.mark.parametrize("name", list(TIE_OWNERS))
+def test_same_timestamp_ties_are_ordered_deterministically_in_history_and_state(name, backend):
+    expected = EXPECTED_TIED[name]
+    for frame in [TIED, TIED.sort("game"), TIED.reverse()]:
+        owner = TIE_OWNERS[name]()
+        out = _features(owner.fit_transform(_native(frame, backend), column_names=COLUMNS), owner)
+        assert out.filter(pl.col("game") == 4).drop("game").to_dicts() == [expected]
+
+        prefix = TIE_OWNERS[name]()
+        prefix.fit_transform(
+            _native(frame.filter(pl.col("game") != 4), backend), column_names=COLUMNS
+        )
+        served = prefix.future_transform(
+            _native(_future(TIED.filter(pl.col("game") == 4)), backend)
+        )
+        assert _features(served, prefix).drop("game").to_dicts() == [expected]

@@ -12,6 +12,7 @@ from spforge.ratings import (
     StagedTeamPerformanceRatingGenerator,
 )
 from spforge.ratings.goal_market import solve_goal_market_distribution
+from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
 
 def _dixon_coles_market(
@@ -142,6 +143,7 @@ def test_market_anchor_projects_same_state_to_probability_tolerance(frame_type: 
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
     )
 
+    calibrate_on_earlier_evidence(generator, frame)
     transformed = generator.fit_transform(frame)
     if isinstance(transformed, pd.DataFrame):
         transformed = pl.from_pandas(transformed)
@@ -195,6 +197,7 @@ def test_historical_replay_accepts_absent_market_phase_when_anchor_weight_is_zer
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
     )
 
+    calibrate_on_earlier_evidence(generator, frame)
     transformed = generator.fit_transform(frame)
     predictions = transformed.sort(["game_id", "player_id"])["player_predicted_performance_market"]
 
@@ -262,6 +265,7 @@ def test_market_anchor_rating_change_multiplier_controls_persisted_move(
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
     )
 
+    calibrate_on_earlier_evidence(generator, pl.DataFrame(rows))
     transformed = generator.fit_transform(pl.DataFrame(rows))
     home = transformed.filter(pl.col("team_id") == "home").sort("game_id")
 
@@ -336,6 +340,7 @@ def test_staged_rating_keeps_player_state_after_league_transfer() -> None:
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
     )
 
+    calibrate_on_earlier_evidence(generator, pl.DataFrame(rows))
     transformed = generator.fit_transform(pl.DataFrame(rows))
     transferred = transformed.filter(pl.col("player_id") == "transferred_player").sort("game_id")
 
@@ -416,6 +421,7 @@ def test_market_anchor_uses_updated_probability_tolerance() -> None:
     )
     generator.anchor_probability_tolerance = 0.05
 
+    calibrate_on_earlier_evidence(generator, pl.DataFrame(rows))
     transformed = generator.fit_transform(pl.DataFrame(rows))
     home = transformed.filter(pl.col("team_id") == "home").sort("game_id")
 
@@ -463,6 +469,7 @@ def test_staged_future_transform_does_not_consume_unobserved_market() -> None:
         output_suffix="market",
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
     )
+    calibrate_on_earlier_evidence(generator, historical)
     generator.fit_transform(historical)
     before = {key: value.offense_rating for key, value in generator.player_ratings.items()}
     future = historical.with_columns(
@@ -540,6 +547,7 @@ def test_staged_team_rating_uses_team_contract_without_player_ids(
         non_predictor_features_out=[RatingUnknownFeatures.TEAM_PREDICTED_PERFORMANCE],
     )
 
+    calibrate_on_earlier_evidence(generator, frame)
     transformed = generator.fit_transform(frame)
     if isinstance(transformed, pd.DataFrame):
         transformed = pl.from_pandas(transformed)
@@ -592,6 +600,7 @@ def test_staged_coefficient_fit_pass_does_not_apply_market_anchor() -> None:
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
     )
 
+    calibrate_on_earlier_evidence(generator, historical)
     transformed = generator.coefficient_fit_generator().fit_transform(historical)
     home = transformed.filter(pl.col("team_id") == "home").sort("game_id")
 
@@ -653,6 +662,7 @@ def test_linear_team_pair_anchor_projects_shared_environment_to_tolerance(
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
     )
 
+    calibrate_on_earlier_evidence(generator, frame)
     transformed = generator.fit_transform(frame)
     if isinstance(transformed, pd.DataFrame):
         transformed = pl.from_pandas(transformed)
@@ -707,6 +717,7 @@ def test_linear_team_pair_anchor_rejects_player_rating_terms() -> None:
         }
     )
 
+    calibrate_on_earlier_evidence(generator, frame)
     with pytest.raises(ValueError, match="only support team, opponent"):
         generator.fit_transform(frame)
 
@@ -773,6 +784,7 @@ def test_linear_offense_defense_pair_anchor_projects_both_goal_expectations() ->
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
     )
 
+    calibrate_on_earlier_evidence(generator, pl.DataFrame(rows))
     transformed = generator.fit_transform(pl.DataFrame(rows))
     second = transformed.filter(pl.col("game_id") == 2)
     predictions = (
@@ -885,6 +897,7 @@ def test_goal_market_anchor_uses_complete_1x2_and_total_inside_staged_kernel() -
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
     )
 
+    calibrate_on_earlier_evidence(generator, pl.DataFrame(rows))
     transformed = generator.fit_transform(pl.DataFrame(rows))
     predictions = (
         transformed.filter(pl.col("game_id") == 2)
@@ -1013,6 +1026,7 @@ def test_linear_entity_anchor_projects_each_player_independently(
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
     )
 
+    calibrate_on_earlier_evidence(generator, frame)
     transformed = generator.fit_transform(frame)
     if isinstance(transformed, pd.DataFrame):
         transformed = pl.from_pandas(transformed)
@@ -1067,5 +1081,6 @@ def test_linear_entity_anchor_requires_player_rating_term() -> None:
         }
     )
 
+    calibrate_on_earlier_evidence(generator, frame)
     with pytest.raises(ValueError, match="non-zero player_rating term"):
         generator.fit_transform(frame)

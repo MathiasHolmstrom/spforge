@@ -9,6 +9,7 @@ from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
     TeamRatingGenerator,
 )
+from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
 
 def _team_df():
@@ -136,8 +137,10 @@ def test_league_start_rating_optimizer__prepared_pprg_minimizes_cross_league_los
         min_step=1e-4,
     )
 
+    train = _performance_df(start_day=0, n_matches=4)
+    calibrate_on_earlier_evidence(generator, train)
     result = optimizer.optimize(
-        _performance_df(start_day=0, n_matches=4),
+        train,
         validation=_performance_df(start_day=100, n_matches=4),
     )
 
@@ -147,3 +150,86 @@ def test_league_start_rating_optimizer__prepared_pprg_minimizes_cross_league_los
     assert result.best_loss < result.initial_loss
     assert result.league_ratings["strong"] > 0.65
     assert result.league_ratings["weak"] < 0.35
+
+
+def _league_generator(start_league_ratings):
+    return PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=ColumnNames(
+            player_id="pid",
+            team_id="tid",
+            match_id="mid",
+            start_date="date",
+            league="league",
+            participation_weight="pw",
+        ),
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            target_model="linear",
+            min_prediction=0.0,
+            max_prediction=1.0,
+            requires_centered_target_mean=False,
+        ),
+        start_league_ratings=start_league_ratings,
+        start_use_league_quantile=False,
+        use_off_def_split=False,
+        rating_change_multiplier_offense=0.0,
+        rating_change_multiplier_defense=0.0,
+        confidence_weight=0.0,
+        rating_mean_adjustment_enabled=False,
+    )
+
+
+def test_league_start_ratings_are_bound_by_learned_calibration():
+    history = _performance_df(start_day=0, n_matches=4)
+    generator = _league_generator({"strong": 0.5, "weak": 0.5})
+    state = calibrate_on_earlier_evidence(generator, history)
+    assert dict(state.league_ratings) == {"strong": 0.5, "weak": 0.5}
+
+    generator.start_rating_generator.league_ratings["strong"] = 0.9
+    with pytest.raises(ValueError, match="'league_ratings' changed outside"):
+        generator.fit_transform(history)
+
+
+def test_league_start_rating_optimizer_never_rewrites_calibrated_state():
+    train = _performance_df(start_day=0, n_matches=4)
+    generator = _league_generator({"strong": 0.5, "weak": 0.5})
+    calibrate_on_earlier_evidence(generator, train)
+    result = LeagueStartRatingOptimizer(
+        rating_generator=generator,
+        n_iterations=16,
+        min_cross_region_rows=1,
+        min_rating=0.0,
+        max_rating=1.0,
+        initial_step=0.1,
+        min_step=1e-4,
+    ).optimize(train, validation=_performance_df(start_day=100, n_matches=4))
+    assert result.league_ratings["strong"] > 0.65
+
+    # The optimized starts are a result, not a mutation of calibrated state.
+    assert generator.start_rating_generator.league_ratings == {"strong": 0.5, "weak": 0.5}
+    assert generator.start_league_ratings == {"strong": 0.5, "weak": 0.5}
+
+    # They enter a rating owner explicitly before its calibration, which then
+    # binds them; history and future use exactly those starts.
+    selected = _league_generator(result.league_ratings)
+    state = calibrate_on_earlier_evidence(selected, train)
+    assert dict(state.league_ratings) == result.league_ratings
+    selected.fit_transform(_performance_df(start_day=200, n_matches=1))
+    assert selected.start_rating_generator.league_ratings == result.league_ratings
+    with pytest.raises(ValueError, match="part of learned calibration"):
+        LeagueStartRatingOptimizer(rating_generator=selected)._set_league_ratings(
+            selected, {"strong": 0.5, "weak": 0.5}
+        )
+
+
+def test_unseen_league_in_history_keeps_calibrated_league_starts_intact():
+    history = _performance_df(start_day=0, n_matches=4)
+    generator = _league_generator({"strong": 0.5, "weak": 0.5})
+    calibrate_on_earlier_evidence(generator, history)
+    unseen = _performance_df(start_day=10, n_matches=1).assign(league="new")
+    generator.fit_transform(pd.concat([history, unseen]))
+    assert generator.start_rating_generator.league_ratings == {"strong": 0.5, "weak": 0.5}
+    upcoming = _performance_df(start_day=20, n_matches=1).drop(columns=["perf"])
+    generator.future_transform(upcoming)

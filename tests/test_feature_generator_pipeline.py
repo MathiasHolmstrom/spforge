@@ -1,9 +1,138 @@
+import pickle
+
 import pandas as pd
 import polars as pl
 import pytest
 
-from spforge import ColumnNames, FeatureGeneratorPipeline
+from spforge import (
+    ColumnNames,
+    FeatureGenerator,
+    FeatureGeneratorPipeline,
+    StatelessFeatureGenerator,
+)
 from spforge.feature_generator import LagTransformer, RollingWindowTransformer
+
+
+@pytest.mark.parametrize("frame_type", [pd.DataFrame, pl.DataFrame])
+def test_obsolete_fitted_pipeline_pickle_without_receipts_is_rejected(frame_type):
+    columns = ColumnNames(
+        match_id="game_id", player_id="player_id", team_id="team_id", start_date="date"
+    )
+    pipeline = FeatureGeneratorPipeline(
+        feature_generators=[
+            LagTransformer(features=["points"], lag_length=1, granularity=["player_id"])
+        ],
+        column_names=columns,
+    )
+    pipeline.fit_transform(
+        frame_type(
+            {
+                "game_id": [1, 1, 2, 2],
+                "player_id": ["p1", "p2", "p1", "p2"],
+                "team_id": ["A", "B", "A", "B"],
+                "date": pd.to_datetime(["2023-01-01", "2023-01-01", "2023-01-02", "2023-01-02"]),
+                "points": [10.0, 15.0, 12.0, 18.0],
+            }
+        )
+    )
+    # Shape the serialized object as the release before refresh receipts existed.
+    for state in (pipeline, *pipeline.feature_children):
+        del state.__dict__["_feature_fit_receipt"]
+    with pytest.raises(RuntimeError, match="obsolete.*fitted.*rebuild"):
+        pickle.loads(pickle.dumps(pipeline))
+
+
+def test_future_entrypoint_cannot_be_overridden():
+    with pytest.raises(TypeError, match="future_transform owns the shared lifecycle"):
+
+        class BypassedFutureLifecycle(FeatureGenerator):
+            def _fit_transform(self, df, column_names=None):
+                return df
+
+            def future_transform(self, df):
+                return df
+
+
+@pytest.mark.parametrize("frame_type", [pd.DataFrame, pl.DataFrame])
+@pytest.mark.parametrize("request_date", ["2023-01-01", "2023-01-02"])
+def test_persisted_future_state_rejects_request_at_or_before_history_cutoff(
+    frame_type, request_date
+):
+    columns = ColumnNames(
+        match_id="game_id", player_id="player_id", team_id="team_id", start_date="date"
+    )
+    pipeline = FeatureGeneratorPipeline(
+        feature_generators=[
+            LagTransformer(features=["points"], lag_length=1, granularity=["player_id"])
+        ],
+        column_names=columns,
+    )
+    pipeline.fit_transform(
+        frame_type(
+            {
+                "game_id": [1, 2],
+                "player_id": ["p1", "p1"],
+                "team_id": ["A", "A"],
+                "date": pd.to_datetime(["2023-01-01", "2023-01-02"]),
+                "points": [10.0, 12.0],
+            }
+        )
+    )
+    restored = pickle.loads(pickle.dumps(pipeline))
+    with pytest.raises(ValueError, match="strictly after.*history"):
+        restored.future_transform(
+            frame_type(
+                {
+                    "game_id": [3],
+                    "player_id": ["p1"],
+                    "team_id": ["A"],
+                    "date": pd.to_datetime([request_date]),
+                }
+            )
+        )
+
+
+def test_future_scope_cannot_refit_another_generator():
+    class RefittingFuture(LagTransformer):
+        def _transform_future(self, df):
+            self.other.fit_transform(df)
+            return df
+
+    other = FeatureGeneratorPipeline(
+        feature_generators=[],
+        column_names=ColumnNames(
+            match_id="game_id",
+            team_id="team_id",
+            start_date="date",
+        ),
+    )
+    generator = RefittingFuture(features=["points"], lag_length=1, granularity=["player_id"])
+    generator.other = other
+    generator.fit_transform(
+        pl.DataFrame(
+            {
+                "game_id": [1],
+                "team_id": ["A"],
+                "player_id": ["p1"],
+                "date": pd.to_datetime(["2023-01-01"]),
+                "points": [12.0],
+            }
+        ),
+        column_names=ColumnNames(
+            match_id="game_id", team_id="team_id", player_id="player_id", start_date="date"
+        ),
+    )
+    with pytest.raises(RuntimeError, match="fitting.*future"):
+        generator.future_transform(
+            pl.DataFrame(
+                {
+                    "game_id": [2],
+                    "team_id": ["A"],
+                    "player_id": ["p1"],
+                    "date": pd.to_datetime(["2023-01-02"]),
+                }
+            )
+        )
 
 
 @pytest.fixture
@@ -16,26 +145,14 @@ def column_names():
     )
 
 
-class PolarsOnlyGenerator:
+class PolarsOnlyGenerator(StatelessFeatureGenerator):
     def __init__(self):
-        self._features_out = ["polars_only_feature"]
+        super().__init__(features_out=["polars_only_feature"])
 
-    @property
-    def features_out(self):
-        return self._features_out
-
-    def fit_transform(self, df, column_names=None):
+    def _transform_future(self, df):
         if not isinstance(df, pl.DataFrame):
             raise TypeError("Expected polars DataFrame")
         return df.with_columns((pl.col("points") * 2).alias("polars_only_feature"))
-
-    def transform(self, df):
-        if not isinstance(df, pl.DataFrame):
-            raise TypeError("Expected polars DataFrame")
-        return df.with_columns((pl.col("points") * 2).alias("polars_only_feature"))
-
-    def future_transform(self, df):
-        return self.transform(df)
 
 
 def test_feature_generator_pipeline__passes_native_polars_to_custom_generator(column_names):
@@ -92,7 +209,9 @@ def test_feature_generator_pipeline__fit_transform_preserves_row_count(df_type, 
 
 
 @pytest.mark.parametrize("df_type", [pd.DataFrame, pl.DataFrame])
-def test_feature_generator_pipeline__transform_preserves_row_count(df_type, column_names):
+def test_feature_generator_pipeline__incremental_fit_transform_preserves_row_count(
+    df_type, column_names
+):
     """FeatureGeneratorPipeline.transform should preserve row count."""
     data = df_type(
         {
@@ -118,7 +237,7 @@ def test_feature_generator_pipeline__transform_preserves_row_count(df_type, colu
     # Fit on initial data
     pipeline.fit_transform(data, column_names=column_names)
 
-    # Transform on new data
+    # Later observed evidence enters through an incremental historical fit.
     new_data = df_type(
         {
             "game_id": [3, 3, 4, 4],
@@ -130,7 +249,7 @@ def test_feature_generator_pipeline__transform_preserves_row_count(df_type, colu
     )
 
     initial_row_count = len(new_data)
-    result = pipeline.transform(new_data)
+    result = pipeline.fit_transform(new_data, column_names=column_names)
 
     assert len(result) == initial_row_count
 
@@ -627,23 +746,12 @@ def test_feature_generator_pipeline__future_transform_no_state_mutation(df_type,
         }
     )
 
+    fitted_state = pickle.dumps(pipeline)
     result_future = pipeline.future_transform(future_data)
 
-    # Call transform to verify state is still from fit_transform, not future_transform
-    # If future_transform mutated state, this would give different results
-    new_data = df_type(
-        {
-            "game_id": [3, 3],
-            "team_id": ["A", "B"],
-            "player_id": ["p1", "p2"],
-            "date": pd.to_datetime(["2023-01-03", "2023-01-03"]),
-            "points": [14, 20],
-        }
-    )
-
-    result_transform = pipeline.transform(new_data)
-
-    # Both future_transform and transform should produce results
-    # The key is that future_transform didn't break the state
+    # A repeated future query reads the same persisted state, which the first
+    # query did not mutate.
+    assert pickle.dumps(pipeline) == fitted_state
+    repeated = pipeline.future_transform(future_data)
     assert "lag_points1" in result_future.columns
-    assert "lag_points1" in result_transform.columns
+    assert list(result_future["lag_points1"]) == list(repeated["lag_points1"])

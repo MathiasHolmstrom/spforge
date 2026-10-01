@@ -1,4 +1,5 @@
 import narwhals.stable.v2 as nw
+import pandas as pd
 from narwhals.typing import IntoFrameT
 
 from spforge.data_structures import ColumnNames
@@ -16,6 +17,13 @@ _MISSING_STATE_MSG = "No stored lag state found. Call fit_transform() before fut
 
 
 class LagTransformer(LagGenerator):
+    """Lag numeric observations or preserve declared atomic categorical/temporal labels.
+
+    Numeric history retains the shared Float64 output contract. Nonnumeric
+    observations retain their dtype and cannot be averaged across conflicting
+    labels or used in opponent means.
+    """
+
     def __init__(
         self,
         features: list[str],
@@ -47,16 +55,148 @@ class LagTransformer(LagGenerator):
         self._df = None
         self._future_state_df = None
 
+    def _cast_history_features(self, df: IntoFrameT) -> IntoFrameT:
+        numeric = []
+        nullable = {}
+        for feature in self.features:
+            if feature not in df.columns:
+                continue
+            dtype = df.schema[feature]
+            if dtype.is_numeric():
+                numeric.append(feature)
+            elif not isinstance(
+                dtype,
+                (nw.String, nw.Categorical, nw.Enum, nw.Boolean, nw.Date, nw.Datetime, nw.Duration),
+            ):
+                raise ValueError(f"Lag feature {feature!r} requires an atomic dtype, not {dtype}")
+            elif self.add_opponent:
+                raise ValueError(f"Nonnumeric lag feature {feature!r} has no opponent mean")
+            elif dtype == nw.String:
+                nullable[feature] = pd.StringDtype()
+            elif dtype == nw.Boolean:
+                nullable[feature] = pd.BooleanDtype()
+        df = df.with_columns([nw.col(feature).cast(nw.Float64) for feature in numeric])
+        native = nw.to_native(df)
+        if isinstance(native, pd.DataFrame):
+            for feature in self.features:
+                if feature not in native.columns:
+                    continue
+                dtype = native[feature].dtype
+                if isinstance(dtype, pd.CategoricalDtype) and (
+                    dtype.categories.empty
+                    or all(isinstance(value, str) for value in dtype.categories)
+                ):
+                    # An empty categorical vocabulary is still a typed label
+                    # domain, not an untyped Null Arrow array. Preserve that
+                    # domain without adding a fictitious category/observation.
+                    nullable[feature] = pd.CategoricalDtype(
+                        categories=pd.Index(dtype.categories, dtype="string"), ordered=dtype.ordered
+                    )
+        if nullable and isinstance(native, pd.DataFrame):
+            # Object strings/all-null shifted columns have no persisted dtype;
+            # nullable pandas types preserve labels and unknowns without
+            # converting None into the literal string "None".
+            df = nw.from_native(native.astype(nullable))
+        return df
+
+    def _concat_history_frames(self, frames: list[IntoFrameT]) -> IntoFrameT:
+        """Append label history only under one declared label type.
+
+        Open (unordered) pandas categoricals with the same category type grow
+        their vocabulary. Any other change, including a different closed
+        domain (ordered categorical/Enum), is a different label type: there is
+        no correct merged order, so it fails instead of coercing labels.
+        """
+        native = [nw.to_native(frame) for frame in frames]
+        union = {}
+        for feature in self.features:
+            dtypes = [
+                frame[feature].dtype if isinstance(frame, pd.DataFrame) else frame.schema[feature]
+                for frame in native
+                if feature in frame.columns
+            ]
+            if not dtypes or all(
+                nw.from_native(frame).schema[feature].is_numeric()
+                for frame in native
+                if feature in frame.columns
+            ):
+                continue
+            open_categoricals = (
+                all(
+                    isinstance(dtype, pd.CategoricalDtype) and not dtype.ordered for dtype in dtypes
+                )
+                and len({dtype.categories.dtype for dtype in dtypes}) == 1
+            )
+            if open_categoricals:
+                union[feature] = pd.api.types.union_categoricals(
+                    [frame[feature] for frame in native if feature in frame.columns]
+                ).dtype
+            elif any(dtype != dtypes[0] for dtype in dtypes[1:]):
+                raise ValueError(
+                    f"Lag feature {feature!r} label type changed across fits "
+                    f"({dtypes[0]} vs {next(d for d in dtypes if d != dtypes[0])}); "
+                    "rebuild the history with one declared label type"
+                )
+        if union:
+            frames = [
+                nw.from_native(
+                    frame.astype(
+                        {
+                            column: dtype
+                            for column, dtype in union.items()
+                            if column in frame.columns
+                        }
+                    )
+                )
+                for frame in native
+            ]
+        return super()._concat_history_frames(frames)
+
+    def _group_to_granularity_level(
+        self, df: IntoFrameT, sort_col, additional_cols: list[str] | None = None
+    ) -> IntoFrameT:
+        labels = [
+            feature
+            for feature in self.features
+            if feature in df.columns and not df.schema[feature].is_numeric()
+        ]
+        if not labels or not self._aggregates_to_group_granularity():
+            return super()._group_to_granularity_level(
+                df, sort_col=sort_col, additional_cols=additional_cols
+            )
+        grouped = super()._group_to_granularity_level(
+            df.drop(labels), sort_col=sort_col, additional_cols=additional_cols
+        )
+        keys = self.group_to_granularity
+        for label in labels:
+            # A null label is a missing observation, not a disagreeing value:
+            # the event's label is its consistent observed (non-null) value.
+            observed = df.filter(~nw.col(label).is_null()).select([*keys, label]).unique()
+            conflicts = observed.group_by(keys).agg(nw.len().alias("__labels"))
+            conflicts = conflicts.filter(nw.col("__labels") > 1)
+            if isinstance(conflicts, nw.LazyFrame):
+                conflicts = conflicts.collect()
+            if len(conflicts):
+                raise ValueError(
+                    "Nonnumeric lag observations disagree within the declared event grain"
+                )
+            grouped = grouped.join(observed, on=keys, how="left")
+        return grouped.sort(sort_col)
+
     @nw.narwhalify
     @historical_lag_transformations_wrapper
     @required_lag_column_names
     @transformation_validator
-    def fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
+    def _fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
         grouped = self._maybe_group(df)
         if self.column_names:
             self._store_df(grouped, ori_df=df)
-            self._store_future_state()
             df_with_feats = self._generate_features(grouped, ori_df=df)
+            # Current-batch historical predictors still need pre-update
+            # evidence. Trim only after computing them, then retain the final
+            # completed observations for future queries.
+            self._retain_last_events(self.lag_length)
+            self._store_future_state()
             df = self._merge_into_input_df(df=df, concat_df=df_with_feats)
 
         else:
@@ -81,7 +221,7 @@ class LagTransformer(LagGenerator):
     @future_lag_transformations_wrapper
     @future_validator
     @transformation_validator
-    def future_transform(self, df: IntoFrameT) -> IntoFrameT:
+    def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
         return self._future_transform_from_state(df)
 
     def _future_transform_from_state(self, df: IntoFrameT) -> IntoFrameT:
@@ -99,9 +239,7 @@ class LagTransformer(LagGenerator):
             return
 
         history_df = nw.from_native(self._df)
-        sort_cols = [self.column_names.start_date]
-        if self.update_column and self.update_column in history_df.columns:
-            sort_cols.append(self.update_column)
+        sort_cols = self._event_order_columns(history_df)
 
         ranked = with_row_index_compatible(
             history_df.sort(sort_cols), "__state_order"
@@ -129,72 +267,31 @@ class LagTransformer(LagGenerator):
         )
 
     def _generate_features(self, df: IntoFrameT, ori_df: IntoFrameT) -> IntoFrameT:
-        if self.column_names and self._df is not None:
-            sort_col = self.column_names.start_date
-            concat_df = self._concat_with_stored(group_df=df, ori_df=ori_df).sort(sort_col)
+        dated = bool(self.column_names and self._df is not None)
+        if dated:
+            concat_df = self._concat_with_stored(group_df=df, ori_df=ori_df)
+            order_by = self._event_order_columns(concat_df)
         else:
-            sort_col = "__row_index"
-            concat_df = df.sort("__row_index")
+            order_by = ["__row_index"]
+            concat_df = df
+        concat_df = concat_df.sort(order_by)
 
+        lag_columns = []
         for feature_name in self.features:
             for lag in range(1, self.lag_length + 1):
                 output_column_name = f"{self.prefix}_{feature_name}{lag}"
-                if self.future_lag:
-                    concat_df = concat_df.with_columns(
-                        nw.col(feature_name)
-                        .shift(-lag)
-                        .over(self.granularity, order_by=[sort_col])
-                        .alias(output_column_name)
-                    )
-                else:
-                    concat_df = concat_df.with_columns(
-                        nw.col(feature_name)
-                        .shift(lag)
-                        .over(self.granularity, order_by=[sort_col])
-                        .alias(output_column_name)
-                    )
-
-        return concat_df
-
-    def _store_df(
-        self,
-        grouped_df: IntoFrameT,
-        ori_df: nw.DataFrame | None = None,
-        additional_cols: list[str] | None = None,
-    ):
-        super()._store_df(grouped_df=grouped_df, ori_df=ori_df, additional_cols=additional_cols)
-        self._trim_stored_history_for_lags()
-
-    def _trim_stored_history_for_lags(self) -> None:
-        if self._df is None:
-            return
-
-        if self.lag_length <= 0:
-            return
-
-        stored_df = nw.from_native(self._df)
-        if not self.granularity:
-            self._df = stored_df.tail(self.lag_length).to_native()
-            return
-
-        sort_cols = [self.column_names.start_date]
-        if self.update_column and self.update_column in stored_df.columns:
-            sort_cols.append(self.update_column)
-
-        self._df = (
-            stored_df.sort(sort_cols)
-            .with_columns(
-                [
-                    (
-                        nw.col(sort_cols[0]).cum_count().over(self.granularity, order_by=sort_cols)
-                    ).alias("__row_num"),
-                    nw.col(sort_cols[0]).count().over(self.granularity).alias("__group_size"),
-                ]
+                lag_columns.append(output_column_name)
+                concat_df = concat_df.with_columns(
+                    nw.col(feature_name)
+                    .shift(-lag if self.future_lag else lag)
+                    .over(self.granularity, order_by=order_by)
+                    .alias(output_column_name)
+                )
+        if dated:
+            concat_df = self._as_of_event_timestamp(
+                concat_df, lag_columns, order_by, from_last=self.future_lag
             )
-            .filter((nw.col("__group_size") - nw.col("__row_num")) < self.lag_length)
-            .drop(["__row_num", "__group_size"])
-            .to_native()
-        )
+        return concat_df
 
     def reset(self) -> "LagTransformer":
         super().reset()

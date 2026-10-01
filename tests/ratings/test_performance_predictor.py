@@ -25,12 +25,9 @@ from spforge.ratings._compiled_performance_predictor import (
     _update_rating_relation_matrix,
 )
 from spforge.ratings.player_performance_predictor import (
-    LinearRatingDifferencePerformancePredictor,
-    PlayerRatingNonOpponentPerformancePredictor,
-    RatingMeanPerformancePredictor,
-    RatingPlayerDifferencePerformancePredictor,
     create_performance_predictor,
 )
+from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
 
 def test_initialize_side_start_ratings_caches_each_side_quantile_once(monkeypatch):
@@ -161,7 +158,9 @@ def test_team_performance_rating_generator__matches_player_generator_with_team_e
         ],
     )
 
+    calibrate_on_earlier_evidence(team_generator, df)
     team_out = team_generator.fit_transform(df)
+    calibrate_on_earlier_evidence(player_generator, player_df)
     player_out = player_generator.fit_transform(player_df)
 
     expected = player_out.select(
@@ -255,6 +254,29 @@ def test_compiled_performance_predictor__matches_mapping_predictor(target_model)
     assert prediction == pytest.approx(predictor.predict(features))
 
 
+def test_compiled_performance_predictor__uses_fitted_auto_zero_inflation_probability():
+    predictor = PerformancePredictor(
+        coefficients={"player_rating": 1.0},
+        intercept=float(np.log(4.0)),
+        target_model="auto",
+        fit_intercept=False,
+        requires_centered_target_mean=False,
+    )
+    predictor.fit(pl.DataFrame({"outcome": [0.0, 0.0, 0.0, 3.0]}), "outcome")
+    restored = pickle.loads(pickle.dumps(predictor))
+    saved_bytes = pickle.dumps(restored)
+    compiled = CompiledPerformancePredictor.from_predictor(restored, [])
+    # One nonzero of four observations, times a conditional expectation of 3.
+    assert restored.predict({"player_rating": 0.0}) == pytest.approx(0.75)
+    assert compiled.predict(
+        player_rating_value=0.0,
+        team_rating_value=0.0,
+        opponent_rating_value=0.0,
+        extra_values=np.empty(0, dtype=np.float64),
+    ) == pytest.approx(0.75)
+    assert pickle.dumps(restored) == saved_bytes
+
+
 def test_compiled_performance_predictor__positive_opponent_coefficient_increases_expectation():
     predictor = PerformancePredictor(
         coefficients={"opponent_team_rating": 0.75},
@@ -280,26 +302,39 @@ def test_compiled_performance_predictor__positive_opponent_coefficient_increases
     assert higher - lower == pytest.approx(0.75 * (0.8 - 0.4))
 
 
-def test_performance_predictor__unpickles_state_without_target_model_fields():
-    predictor = PerformancePredictor(coefficients={"rating_difference": 0.01})
-    for attr in [
-        "_target_model_explicit",
-        "target_model_name",
-        "target_model",
-        "fit_features",
-        "fit_intercept",
-        "fit_regularization",
-        "selected_target_model",
-    ]:
-        delattr(predictor, attr)
-
+@pytest.mark.parametrize(
+    "removed",
+    ["target_model", "selected_target_model", "coefficients", "target_diagnostics", "fit_features"],
+)
+def test_performance_predictor__current_fit_roundtrip_rejects_obsolete_saved_state(removed):
+    predictor = PerformancePredictor(
+        coefficients={"rating_difference": 0.01},
+        intercept=0.4,
+        target_model="linear",
+        fit_intercept=False,
+        requires_centered_target_mean=False,
+    )
+    predictor.fit(pl.DataFrame({"outcome": [0.2, 0.4, 0.6]}), "outcome")
     restored = pickle.loads(pickle.dumps(predictor))
+    saved_bytes = pickle.dumps(restored)
+    assert restored.predict({"rating_difference": 2.0}) == pytest.approx(0.42)
+    assert restored.predict({"rating_difference": 2.0}) == pytest.approx(0.42)
+    assert pickle.dumps(restored) == saved_bytes
 
-    assert restored.predict({"rating_difference": 0.0}) == pytest.approx(0.5)
-    assert restored.selected_target_model == "logistic"
+    del predictor.__dict__[removed]
+    with pytest.raises(ValueError, match="obsolete.*predictor state.*rebuild"):
+        pickle.loads(pickle.dumps(predictor))
 
 
-def test_player_rating__legacy_pickle_preserves_shared_start_policy_predictions():
+@pytest.mark.parametrize(
+    "removed",
+    [
+        "_feature_fit_receipt",
+        "defense_start_rating_generator",
+        "_start_defense_use_league_quantile",
+    ],
+)
+def test_player_rating__obsolete_pickle_cannot_reconstruct_start_state(removed):
     column_names = ColumnNames(
         player_id="pid",
         team_id="tid",
@@ -338,116 +373,116 @@ def test_player_rating__legacy_pickle_preserves_shared_start_policy_predictions(
             "dt": ["2024-01-03", "2024-01-03"],
         }
     )
+    calibrate_on_earlier_evidence(generator, history)
     generator.fit_transform(history)
     expected = generator.future_transform(future)
+    assert_frame_equal(pickle.loads(pickle.dumps(generator)).future_transform(future), expected)
+
+    del generator.__dict__[removed]
+    with pytest.raises(RuntimeError, match="obsolete.*fitted.*rebuild"):
+        pickle.loads(pickle.dumps(generator))
+
+
+def test_player_rating__future_transform_uses_fitted_state_across_id_scalar_types():
+    column_names = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+    )
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=column_names,
+        use_off_def_split=False,
+        start_harcoded_start_rating=0.5,
+        rating_change_multiplier_offense=0.2,
+        confidence_weight=0.0,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+    )
+    history = pl.DataFrame(
+        {
+            "pid": ["100", "200", "100", "200"],
+            "tid": ["a", "b", "a", "b"],
+            "mid": ["m1", "m1", "m2", "m2"],
+            "dt": ["2024-01-01", "2024-01-01", "2024-01-02", "2024-01-02"],
+            "perf": [0.9, 0.1, 0.8, 0.2],
+        }
+    )
+    future_strings = pl.DataFrame(
+        {
+            "pid": ["100", "200"],
+            "tid": ["a", "b"],
+            "mid": ["m3", "m3"],
+            "dt": ["2024-01-03", "2024-01-03"],
+        }
+    )
+    future_integers = future_strings.with_columns(pl.col("pid").cast(pl.Int64))
+    calibrate_on_earlier_evidence(generator, history)
+    generator.fit_transform(history)
+
+    expected = generator.future_transform(future_strings).sort("tid")
+    actual = generator.future_transform(future_integers).sort("tid")
+
+    assert actual["player_off_rating_perf"].to_list() == pytest.approx(
+        expected["player_off_rating_perf"].to_list()
+    )
+
+
+def test_player_rating__rejects_noncanonical_saved_array_state_without_repair():
+    column_names = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+    )
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=column_names,
+        use_off_def_split=False,
+        start_harcoded_start_rating=0.5,
+        rating_change_multiplier_offense=0.2,
+        confidence_weight=0.0,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+    )
+    history = pl.DataFrame(
+        {
+            "pid": ["100", "200", "100", "200"],
+            "tid": ["a", "b", "a", "b"],
+            "mid": ["m1", "m1", "m2", "m2"],
+            "dt": ["2024-01-01", "2024-01-01", "2024-01-02", "2024-01-02"],
+            "perf": [0.9, 0.1, 0.8, 0.2],
+        }
+    )
+    future = pl.DataFrame(
+        {
+            "pid": ["100", "200"],
+            "tid": ["a", "b"],
+            "mid": ["m3", "m3"],
+            "dt": ["2024-01-03", "2024-01-03"],
+        }
+    )
+    calibrate_on_earlier_evidence(generator, history)
+    generator.fit_transform(history)
+    expected = generator.future_transform(future).sort("tid")
 
     legacy = copy.deepcopy(generator)
-    for attribute in (
-        "defense_start_rating_generator",
-        "start_defense_league_ratings",
-        "_start_defense_league_quantile",
-        "_start_defense_min_count_for_percentiles",
-        "start_defense_hardcoded_start_rating",
-        "_start_defense_use_league_quantile",
-    ):
-        legacy.__dict__.pop(attribute, None)
+    legacy._array_player_state.ids = [
+        int(player_id) for player_id in legacy._array_player_state.ids
+    ]
+    legacy._array_player_state.id_to_index = {
+        player_id: index for index, player_id in enumerate(legacy._array_player_state.ids)
+    }
     restored = pickle.loads(pickle.dumps(legacy))
 
-    assert_frame_equal(restored.future_transform(future), expected)
-    assert restored.defense_start_rating_generator is not restored.start_rating_generator
-    assert restored.start_defense_league_quantile == restored.start_league_quantile
-    assert (
-        restored.start_defense_min_count_for_percentiles == restored.start_min_count_for_percentiles
+    assert_frame_equal(
+        pickle.loads(pickle.dumps(generator)).future_transform(future).sort("tid"), expected
     )
-    assert restored.start_defense_use_league_quantile == restored.start_use_league_quantile
-
-
-def test_legacy_rating_difference_predictor__unpickles_as_current_predictor():
-    predictor = RatingPlayerDifferencePerformancePredictor.__new__(
-        RatingPlayerDifferencePerformancePredictor
-    )
-    predictor.rating_diff_coef = 0.01
-    predictor.rating_diff_team_from_entity_coef = 0.02
-    predictor.team_rating_diff_coef = 0.03
-    predictor.max_predict_value = 0.9
-    predictor.participation_weight_coef = None
-
-    restored = pickle.loads(pickle.dumps(predictor))
-
-    assert isinstance(restored, PerformancePredictor)
-    assert restored.coefficients == {
-        "rating_difference": pytest.approx(0.01),
-        "rating_diff_team_from_entity": pytest.approx(0.02),
-        "team_rating_diff": pytest.approx(0.03),
-    }
-    assert restored.predict(
-        {
-            "rating_difference": 0.0,
-            "rating_diff_team_from_entity": 0.0,
-            "team_rating_diff": -1000.0,
-        }
-    ) == pytest.approx(0.1)
-
-
-def test_legacy_linear_rating_difference_predictor__unpickles_as_current_predictor():
-    restored = LinearRatingDifferencePerformancePredictor.__new__(
-        LinearRatingDifferencePerformancePredictor
-    )
-    restored.__setstate__(
-        {
-            "rating_diff_coef": 0.01,
-            "rating_diff_team_from_entity_coef": 0.02,
-            "team_rating_diff_coef": 0.03,
-            "intercept": 0.4,
-            "min_predict_value": 0.1,
-            "max_predict_value": 0.9,
-        }
-    )
-
-    assert isinstance(restored, PerformancePredictor)
-    assert restored.sigmoid is False
-    assert restored.requires_centered_target_mean is False
-    assert restored.predict(
-        {
-            "rating_difference": 1.0,
-            "rating_diff_team_from_entity": 2.0,
-            "team_rating_diff": 3.0,
-        }
-    ) == pytest.approx(0.54)
-
-
-def test_legacy_non_opponent_predictor__unpickles_with_read_only_coef_property():
-    restored = PlayerRatingNonOpponentPerformancePredictor.__new__(
-        PlayerRatingNonOpponentPerformancePredictor
-    )
-    restored.__setstate__(
-        {
-            "coef": 0.002,
-            "last_sample_count": 123,
-            "min_count_for_historical_average": 12,
-        }
-    )
-
-    assert isinstance(restored, PerformancePredictor)
-    assert restored.coef == pytest.approx(0.002)
-    assert restored.predict({"rating_over_reference": 0.0}) == pytest.approx(0.5)
-
-
-def test_legacy_rating_mean_predictor__unpickles_with_read_only_coef_property():
-    restored = RatingMeanPerformancePredictor.__new__(RatingMeanPerformancePredictor)
-    restored.__setstate__(
-        {
-            "coef": 0.003,
-            "max_predict_value": 0.8,
-            "last_sample_count": 50,
-            "sum_ratings": [990.0, 1010.0],
-        }
-    )
-
-    assert isinstance(restored, PerformancePredictor)
-    assert restored.coef == pytest.approx(0.003)
-    assert restored.min_prediction == pytest.approx(0.2)
-    assert restored.max_prediction == pytest.approx(0.8)
+    saved_bytes = pickle.dumps(restored)
+    with pytest.raises(ValueError, match="noncanonical player identifiers"):
+        restored.future_transform(future)
+    assert pickle.dumps(restored) == saved_bytes
 
 
 def test_performance_predictor_fit__learns_linear_context_coefficient():
@@ -602,7 +637,7 @@ def test_create_performance_predictor__explicit_coefficients_override_predictor_
     assert resolved.requires_centered_target_mean is False
 
 
-def test_create_performance_predictor__max_predict_value_keeps_legacy_lower_clamp():
+def test_create_performance_predictor__max_predict_value_sets_symmetric_lower_clamp():
     predictor = create_performance_predictor("difference", max_predict_value=0.9)
 
     assert predictor.predict({"rating_difference": -1000.0}) == pytest.approx(0.1)
@@ -629,6 +664,7 @@ def test_performance_rating_generator__coefficients_override_preset_side_effects
         rating_mean_adjustment_enabled=False,
     )
 
+    calibrate_on_earlier_evidence(gen, df)
     out = gen.fit_transform(df)
 
     assert out.height == 2
@@ -695,6 +731,7 @@ def test_performance_rating_generator__performance_features_affect_rating_delta(
         features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
     )
 
+    calibrate_on_earlier_evidence(gen, df)
     out = gen.fit_transform(df)
 
     assert out.filter(pl.col("pid") == "P1")["player_predicted_performance_perf"][0] == 0.4
@@ -728,6 +765,7 @@ def test_performance_rating_generator__prefits_context_coefficients_before_ratin
         rating_mean_adjustment_enabled=False,
     )
 
+    calibrate_on_earlier_evidence(gen, df)
     gen.fit_transform(df)
 
     assert gen._performance_predictor.coefficients["home"] == pytest.approx(1.0)
@@ -770,6 +808,14 @@ def test_performance_features__missing_or_non_numeric_raises():
     )
     bad_df = missing_df.with_columns(pl.lit("yes").alias("is_playoffs"))
 
+    # Performance features are consumed by both learning and factual history.
+    with pytest.raises(ValueError, match="is_playoffs"):
+        calibrate_on_earlier_evidence(gen, missing_df)
+    with pytest.raises(ValueError, match="numeric"):
+        calibrate_on_earlier_evidence(gen, bad_df)
+    assert gen.calibration_state is None
+
+    calibrate_on_earlier_evidence(gen, missing_df.with_columns(pl.lit(0.0).alias("is_playoffs")))
     with pytest.raises(ValueError, match="is_playoffs"):
         gen.fit_transform(missing_df)
     with pytest.raises(ValueError, match="numeric"):
@@ -794,6 +840,7 @@ def test_performance_coefficients__built_ins_do_not_require_dataframe_columns():
         }
     )
 
+    calibrate_on_earlier_evidence(gen, df)
     assert gen.fit_transform(df).height == 2
 
 
@@ -827,6 +874,7 @@ def test_performance_rating_generator__linear_predictor_accepts_unbounded_perfor
         rating_mean_adjustment_enabled=False,
     )
 
+    calibrate_on_earlier_evidence(gen, df)
     out = gen.fit_transform(df)
 
     assert out.height == 2
@@ -850,8 +898,10 @@ def test_performance_rating_generator__sigmoid_predictor_rejects_unbounded_perfo
         rating_mean_adjustment_enabled=False,
     )
 
+    # The target is consumed by the predictor-learning stage, which owns its domain.
     with pytest.raises(ValueError, match="logistic performance target"):
-        gen.fit_transform(df)
+        calibrate_on_earlier_evidence(gen, df)
+    assert gen.calibration_state is None
 
 
 def test_predicted_performance_optimizer__updates_intercept():
@@ -969,7 +1019,7 @@ def test_predicted_performance_optimizer__binomial_uses_prepared_numba_path(
 
     monkeypatch.setattr(
         gen,
-        "_fit_transform_with_fixed_performance_predictor",
+        "fit_transform",
         fail_slow_transform,
     )
 
@@ -1096,8 +1146,6 @@ def test_predicted_performance_optimizer__fit_features_respected_in_prepared_pat
     initial_opponent = gen._performance_predictor.coefficients["opponent_team_rating"]
     initial_player = gen._performance_predictor.coefficients["player_rating"]
 
-    assert gen._prepare_prediction_sample_batch_input(df) is not None
-
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
         learning_rate=0.01,
@@ -1193,6 +1241,7 @@ def test_performance_rating_generator__prediction_samples_are_offense_only():
     )
 
     gen.enable_prediction_sample_collection(True)
+    calibrate_on_earlier_evidence(gen, df)
     gen.fit_transform(df)
 
     assert len(gen.prediction_samples) == df.height
@@ -1234,6 +1283,7 @@ def test_performance_rating_generator__uses_compiled_prediction_without_sample_c
     def fail_build_features(*_args, **_kwargs):
         raise AssertionError("mapping feature path should not run without sample collection")
 
+    calibrate_on_earlier_evidence(gen, df)
     monkeypatch.setattr(gen, "_build_performance_features", fail_build_features)
 
     out = gen.fit_transform(df)
@@ -1241,7 +1291,10 @@ def test_performance_rating_generator__uses_compiled_prediction_without_sample_c
     assert out.height == df.height
 
 
-def test_performance_rating_generator__refreshes_compiled_predictor_after_coefficient_change():
+@pytest.mark.parametrize(
+    "damage", ["missing", "mismatched", "compiled_coefficients", "nonfinite_reference"]
+)
+def test_performance_rating_generator__rejects_invalid_saved_compiled_predictor(damage):
     cn = ColumnNames(
         player_id="pid",
         team_id="tid",
@@ -1276,22 +1329,44 @@ def test_performance_rating_generator__refreshes_compiled_predictor_after_coeffi
             coefficients={"rating_difference": 0.0},
             intercept=0.0,
             target_model="linear",
+            reference_rating=np.nan,
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
+    calibrate_on_earlier_evidence(gen, train_df)
     gen.fit_transform(train_df)
+    assert gen.performance_predictor.reference_rating == pytest.approx(0.5)
 
-    before = gen.future_transform(future_df).sort("pid")
-    gen.performance_predictor.coefficients["rating_difference"] = 0.001
-    after = gen.future_transform(future_df).sort("pid")
-
+    restored = pickle.loads(pickle.dumps(gen))
+    saved_bytes = pickle.dumps(restored)
+    before = restored.future_transform(future_df).sort("pid")
     pred_col = "player_predicted_performance_perf"
     assert before[pred_col].to_list() == pytest.approx([0.5, 0.5])
-    assert after[pred_col].to_list() != pytest.approx(before[pred_col].to_list())
-    assert after[pred_col].to_list()[0] > before[pred_col].to_list()[0]
-    assert after[pred_col].to_list()[1] < before[pred_col].to_list()[1]
+    assert_frame_equal(restored.future_transform(future_df.reverse()).sort("pid"), before)
+    assert pickle.dumps(restored) == saved_bytes
+    if damage == "missing":
+        restored._compiled_performance_predictor = None
+    elif damage == "mismatched":
+        restored.performance_predictor.coefficients["rating_difference"] = 0.001
+    elif damage == "compiled_coefficients":
+        restored._compiled_performance_predictor.coefficients[0] = 0.001
+    else:
+        restored.performance_predictor.reference_rating = np.nan
+    restored = pickle.loads(pickle.dumps(restored))
+    damaged_bytes = pickle.dumps(restored)
+    # Saved predictor parameters are learned calibration state; changing them is
+    # rejected by the calibration owner before the compiled-kernel check.
+    expected = {
+        "missing": "compiled performance predictor",
+        "mismatched": "Predictor parameters changed outside the owning calibration",
+        "compiled_coefficients": "compiled performance predictor",
+        "nonfinite_reference": "fitted finite reference rating",
+    }[damage]
+    with pytest.raises(ValueError, match=expected):
+        restored.future_transform(future_df)
+    assert pickle.dumps(restored) == damaged_bytes
 
 
 def test_performance_rating_generator__uses_encoded_path_with_sample_collection(monkeypatch):
@@ -1327,6 +1402,7 @@ def test_performance_rating_generator__uses_encoded_path_with_sample_collection(
     def fail_build_features(*_args, **_kwargs):
         raise AssertionError("mapping feature path should not run during sample collection")
 
+    calibrate_on_earlier_evidence(gen, df)
     monkeypatch.setattr(gen, "_build_performance_features", fail_build_features)
 
     gen.enable_prediction_sample_collection(True)
@@ -1371,6 +1447,7 @@ def test_performance_rating_generator__encoded_path_supports_integer_ids():
         features_out=[RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED],
     )
 
+    calibrate_on_earlier_evidence(gen, df)
     out = gen.fit_transform(df)
 
     assert out.height == df.height
@@ -1447,7 +1524,7 @@ def test_predicted_performance_optimizer__uses_target_model_derivative():
             "tid": ["T1", "T2"],
             "mid": ["M1", "M1"],
             "dt": ["2024-05-01", "2024-05-01"],
-            "perf": [4.0, 4.0],
+            "perf": [4.0, 8.0],
             "pw": [1.0, 1.0],
         }
     )
@@ -1471,7 +1548,9 @@ def test_predicted_performance_optimizer__uses_target_model_derivative():
 
     result = optimizer.optimize(df)
 
-    assert result.loss_history[-1] < result.loss_history[0]
+    initial_prediction = np.sqrt(5.0 * 9.0) - 1.0
+    assert result.loss_history[0] == pytest.approx(4.0 + (initial_prediction - 6.0) ** 2)
+    assert 4.0 <= result.loss_history[-1] < result.loss_history[0]
 
 
 def test_predicted_performance_optimizer__rejects_non_offense_sample_target():
@@ -1755,6 +1834,7 @@ def test_performance_rating_generator__off_def_split_uses_continuous_defense_tar
         features_out=[RatingKnownFeatures.PLAYER_DEF_RATING],
     )
 
+    calibrate_on_earlier_evidence(gen, df)
     out = gen.fit_transform(df).sort(["mid", "tid"])
 
     a_pre_m2_def = out.filter((pl.col("mid") == "M2") & (pl.col("tid") == "A"))[
@@ -1816,6 +1896,7 @@ def test_performance_rating_generator__retains_defense_only_state_between_matche
         features_out=[RatingKnownFeatures.PLAYER_DEF_RATING],
     )
 
+    calibrate_on_earlier_evidence(generator, df)
     transformed = generator.fit_transform(df)
     result = pl.from_pandas(transformed) if frame_type == "pandas" else transformed
     second_match_defense = result.filter((pl.col("mid") == "M2") & (pl.col("pid") == "da"))[
@@ -1882,6 +1963,7 @@ def test_performance_rating_generator__weights_defense_updates_by_position_group
                 "back": 1.0,
             },
         )
+        calibrate_on_earlier_evidence(generator, frame)
         transformed = generator.fit_transform(frame)
         result = pl.from_pandas(transformed) if frame_type == "pandas" else transformed
         return float(
@@ -1949,7 +2031,9 @@ def test_performance_rating_generator__rating_update_propagates_through_prior_gr
         rating_update_relation_update_rate=0.5,
     )
 
+    calibrate_on_earlier_evidence(baseline, df)
     baseline_out = baseline.fit_transform(df).sort(["mid", "pid"])
+    calibrate_on_earlier_evidence(propagated, df)
     propagated_out = propagated.fit_transform(df).sort(["mid", "pid"])
 
     baseline_b_rating = baseline_out.filter((pl.col("mid") == "M3") & (pl.col("pid") == "B"))[
@@ -2021,7 +2105,9 @@ def test_performance_rating_generator__relation_update_connects_opponents_of_opp
         rating_update_relation_update_rate=0.5,
     )
 
+    calibrate_on_earlier_evidence(baseline, df)
     baseline_out = baseline.fit_transform(df).sort(["mid", "pid"])
+    calibrate_on_earlier_evidence(propagated, df)
     propagated_out = propagated.fit_transform(df).sort(["mid", "pid"])
 
     baseline_a_rating = baseline_out.filter((pl.col("mid") == "M4") & (pl.col("pid") == "A"))[
@@ -2088,7 +2174,9 @@ def test_performance_rating_generator__schedule_overlap_propagates_external_shoc
         rating_update_propagation_cross_weight_power=1.0,
     )
 
+    calibrate_on_earlier_evidence(baseline, df)
     baseline_out = baseline.fit_transform(df).sort(["mid", "pid"])
+    calibrate_on_earlier_evidence(propagated, df)
     propagated_out = propagated.fit_transform(df).sort(["mid", "pid"])
 
     baseline_b_rating = baseline_out.filter((pl.col("mid") == "M3") & (pl.col("pid") == "B"))[
@@ -2156,7 +2244,9 @@ def test_performance_rating_generator__schedule_overlap_decay_reduces_stale_shoc
         rating_update_relation_decay_days=30.0,
     )
 
+    calibrate_on_earlier_evidence(no_decay, df)
     no_decay_out = no_decay.fit_transform(df).sort(["mid", "pid"])
+    calibrate_on_earlier_evidence(decayed, df)
     decayed_out = decayed.fit_transform(df).sort(["mid", "pid"])
 
     no_decay_b_rating = no_decay_out.filter((pl.col("mid") == "M3") & (pl.col("pid") == "B"))[
@@ -2231,7 +2321,9 @@ def test_performance_rating_generator__schedule_overlap_gate_suppresses_local_re
         rating_update_propagation_cross_weight_power=1.0,
     )
 
+    calibrate_on_earlier_evidence(ungated, df)
     ungated_out = ungated.fit_transform(df).sort(["mid", "pid"])
+    calibrate_on_earlier_evidence(gated, df)
     gated_out = gated.fit_transform(df).sort(["mid", "pid"])
 
     ungated_c_rating = ungated_out.filter((pl.col("mid") == "M4") & (pl.col("pid") == "C"))[
@@ -2360,6 +2452,7 @@ def test_performance_rating_generator__uses_independent_offense_defense_start_qu
         ],
     )
 
+    calibrate_on_earlier_evidence(generator, frame)
     result = generator.fit_transform(frame)
 
     new_player = result.filter(pl.col("player") == "new").row(0, named=True)
@@ -2399,6 +2492,7 @@ def test_performance_rating_generator__compiled_kernel_batches_shared_update_ids
         non_predictor_features_out=[RatingKnownFeatures.PLAYER_RATING],
     )
 
+    calibrate_on_earlier_evidence(generator, frame)
     result = generator.fit_transform(frame)
 
     player_a_ratings = result.filter(pl.col("player") == "a")["player_rating_performance"].to_list()

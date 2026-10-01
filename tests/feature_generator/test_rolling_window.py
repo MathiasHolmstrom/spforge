@@ -1146,3 +1146,81 @@ def test_add_opponent_with_custom_unique_constraint_preserves_row_count(column_n
         "add_opponent join should not inflate rows when unique_constraint "
         "differs from the default (match_id, team_id, player_id)."
     )
+
+
+def _null_label_history(backend):
+    frame = pl.DataFrame(
+        {
+            "player": ["a"] * 4,
+            "game": [1, 2, 3, 4],
+            "team": [1] * 4,
+            "points": [10.0, None, 20.0, 0.0],
+            "pw": [1.0, 2.0, 3.0, 1.0],
+            "start_date": pd.to_datetime(["2023-01-01", "2023-01-02", "2023-01-03", "2023-01-04"]),
+        }
+    )
+    return frame.to_pandas() if backend == "pandas" else frame
+
+
+def _as_polars(frame):
+    return pl.from_pandas(frame) if isinstance(frame, pd.DataFrame) else frame
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+def test_weighted_window_excludes_exposure_of_unknown_labels(backend):
+    columns = ColumnNames(
+        match_id="game",
+        team_id="team",
+        player_id="player",
+        start_date="start_date",
+        participation_weight="pw",
+    )
+
+    def owner():
+        return RollingWindowTransformer(
+            features=["points"],
+            window=3,
+            granularity=["player"],
+            scale_by_participation_weight=True,
+        )
+
+    history = _null_label_history(backend)
+    out = _as_polars(owner().fit_transform(history, column_names=columns)).sort("game")
+    # The unknown label of game 2 contributes neither value nor exposure:
+    # game 3 = 10*1/1, game 4 = (10*1 + 20*3) / (1 + 3).
+    assert out["rolling_mean_points3"].to_list() == [None, 10.0, 10.0, 17.5]
+
+    prefix = owner()
+    prefix.fit_transform(
+        _as_polars(history).head(3).pipe(lambda f: f.to_pandas() if backend == "pandas" else f),
+        column_names=columns,
+    )
+    upcoming = _as_polars(history).tail(1).drop("points", "pw")
+    served = _as_polars(
+        prefix.future_transform(upcoming.to_pandas() if backend == "pandas" else upcoming)
+    )
+    assert served["rolling_mean_points3"].to_list() == [17.5]
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+def test_window_without_known_labels_is_unknown_not_carried_from_older_window(backend):
+    columns = ColumnNames(
+        match_id="game", team_id="team", player_id="player", start_date="start_date"
+    )
+    history = _as_polars(_null_label_history(backend)).with_columns(
+        pl.Series("points", [10.0, None, None, 5.0])
+    )
+
+    def native(frame):
+        return frame.to_pandas() if backend == "pandas" else frame
+
+    def owner():
+        return RollingWindowTransformer(features=["points"], window=2, granularity=["player"])
+
+    out = _as_polars(owner().fit_transform(native(history), column_names=columns)).sort("game")
+    # Game 4's window (games 2-3) has no known label: unknown, as served.
+    assert out["rolling_mean_points2"].to_list() == [None, 10.0, 10.0, None]
+    prefix = owner()
+    prefix.fit_transform(native(history.head(3)), column_names=columns)
+    served = _as_polars(prefix.future_transform(native(history.tail(1).drop("points", "pw"))))
+    assert served["rolling_mean_points2"].to_list() == [None]

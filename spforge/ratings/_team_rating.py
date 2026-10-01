@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import inspect
 import math
+from dataclasses import replace
 from typing import Literal
 
 import narwhals.stable.v2 as nw
@@ -132,9 +133,64 @@ class TeamPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             for source, target in self._OUTPUT_ALIASES.items()
         }
 
+    @property
+    def features_out(self):
+        renames = getattr(self, "_team_output_renames", {})
+        return [renames.get(column, column) for column in self._features_out]
+
+    @property
+    def history_validation_contract(self):
+        if self._game_column_names is not None:
+            # A wide-game row expands into two source observations; it needs a
+            # truthful source-normalization replay contract, not team-row metadata.
+            return None
+        contract = super().history_validation_contract
+        if contract is None:
+            return None
+        entity = TEAM_PERFORMANCE_ENTITY_ID_COL
+
+        def renamed(columns):
+            return tuple(self._team_output_renames.get(column, column) for column in columns)
+
+        return replace(
+            contract,
+            key_columns=tuple(column for column in contract.key_columns if column != entity),
+            future_required_columns=tuple(
+                column for column in contract.future_required_columns if column != entity
+            ),
+            entity_columns=(self.column_names.team_id,),
+            produced_columns=renamed(contract.produced_columns),
+            additional_causal_produced_columns=renamed(contract.additional_causal_produced_columns),
+            historical_only_produced_columns=renamed(contract.historical_only_produced_columns),
+        )
+
+    def _team_learning_source(self, df: IntoFrameT, column_names: ColumnNames | None = None):
+        source = nw.from_native(df)
+        if isinstance(source, nw.LazyFrame):
+            source = source.collect()
+        frame = source.to_polars()
+        if self._game_column_names is not None:
+            frame = self._convert_game_to_game_team(frame, self._game_column_names)
+            column_names = None
+        elif column_names is not None:
+            column_names = _team_column_names_to_entity_column_names(column_names)
+        return frame.with_columns(
+            pl.col((column_names or self.column_names).team_id).alias(
+                TEAM_PERFORMANCE_ENTITY_ID_COL
+            )
+        ), column_names
+
+    def fit_calibration(self, df: IntoFrameT, column_names: ColumnNames | None = None):
+        frame, names = self._team_learning_source(df, column_names)
+        return super().fit_calibration(frame, names)
+
+    def _prepare_prediction_sample_batch_input(self, df: IntoFrameT):
+        frame, _ = self._team_learning_source(df)
+        return super()._prepare_prediction_sample_batch_input(frame)
+
     @to_polars
     @nw.narwhalify
-    def fit_transform(
+    def _fit_transform(
         self, df: IntoFrameT, column_names: ColumnNames | None = None
     ) -> DataFrame | IntoFrameT:
         pl_df, was_lazy = self._to_polars_eager(df)
@@ -144,27 +200,17 @@ class TeamPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         elif column_names is not None:
             column_names = _team_column_names_to_entity_column_names(column_names)
         pl_df = self._with_team_entity_id(pl_df)
-        result = super().fit_transform(pl_df, column_names)
+        result = super()._fit_transform(pl_df, column_names)
         return self._restore_team_output(result, was_lazy=was_lazy)
 
     @to_polars
     @nw.narwhalify
-    def transform(self, df: IntoFrameT) -> IntoFrameT:
+    def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
         pl_df, was_lazy = self._to_polars_eager(df)
         if self._game_column_names is not None:
             pl_df = self._convert_game_to_game_team(pl_df, self._game_column_names)
         pl_df = self._with_team_entity_id(pl_df)
-        result = super().transform(pl_df)
-        return self._restore_team_output(result, was_lazy=was_lazy)
-
-    @to_polars
-    @nw.narwhalify
-    def future_transform(self, df: IntoFrameT) -> IntoFrameT:
-        pl_df, was_lazy = self._to_polars_eager(df)
-        if self._game_column_names is not None:
-            pl_df = self._convert_game_to_game_team(pl_df, self._game_column_names)
-        pl_df = self._with_team_entity_id(pl_df)
-        result = super().future_transform(pl_df)
+        result = super()._transform_future(pl_df)
         return self._restore_team_output(result, was_lazy=was_lazy)
 
     def _with_team_entity_id(self, df: pl.DataFrame) -> pl.DataFrame:
@@ -351,13 +397,13 @@ class TeamRatingGenerator(RatingGenerator):
 
     @to_polars
     @nw.narwhalify
-    def fit_transform(
+    def _fit_transform(
         self, df: IntoFrameT, column_names: ColumnNames | None = None
     ) -> DataFrame | IntoFrameT:
         pl_df, was_lazy = self._to_polars_eager(df)
         if self._game_column_names is not None:
             pl_df = self._convert_game_to_game_team(pl_df, self._game_column_names)
-        result = super().fit_transform(pl_df, column_names)
+        result = super()._fit_transform(pl_df, column_names)
         native = (
             result if isinstance(result, (pl.DataFrame, pl.LazyFrame)) else nw.to_native(result)
         )
@@ -367,25 +413,11 @@ class TeamRatingGenerator(RatingGenerator):
 
     @to_polars
     @nw.narwhalify
-    def transform(self, df: IntoFrameT) -> IntoFrameT:
+    def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
         pl_df, was_lazy = self._to_polars_eager(df)
         if self._game_column_names is not None:
             pl_df = self._convert_game_to_game_team(pl_df, self._game_column_names)
-        result = super().transform(pl_df)
-        native = (
-            result if isinstance(result, (pl.DataFrame, pl.LazyFrame)) else nw.to_native(result)
-        )
-        if was_lazy and isinstance(native, pl.DataFrame):
-            return native.lazy()
-        return result
-
-    @to_polars
-    @nw.narwhalify
-    def future_transform(self, df: IntoFrameT) -> IntoFrameT:
-        pl_df, was_lazy = self._to_polars_eager(df)
-        if self._game_column_names is not None:
-            pl_df = self._convert_game_to_game_team(pl_df, self._game_column_names)
-        result = super().future_transform(pl_df)
+        result = super()._transform_future(pl_df)
         native = (
             result if isinstance(result, (pl.DataFrame, pl.LazyFrame)) else nw.to_native(result)
         )

@@ -31,8 +31,21 @@ def test_nba_feature_generators__lazyframe_historical_and_future():
     df = df.with_columns((pl.col("minutes") / pl.lit(48.25)).alias("minutes_ratio"))
 
     all_games = df[column_names.match_id].unique(maintain_order=True).to_list()
-    historical_games = all_games[:-5]
-    future_games = all_games[-5:]
+    # Sample dates have day precision: keep the whole boundary date future,
+    # never use another game's same-date outcome as already observed evidence.
+    cutoff = df.filter(pl.col(column_names.match_id).is_in(all_games[-5:]))[
+        column_names.start_date
+    ].min()
+    historical_games = (
+        df.filter(pl.col(column_names.start_date) < cutoff)[column_names.match_id]
+        .unique()
+        .to_list()
+    )
+    future_games = (
+        df.filter(pl.col(column_names.start_date) >= cutoff)[column_names.match_id]
+        .unique()
+        .to_list()
+    )
 
     historical_df = df.filter(pl.col(column_names.match_id).is_in(historical_games)).lazy()
     future_df = df.filter(pl.col(column_names.match_id).is_in(future_games)).lazy()

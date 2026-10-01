@@ -11,6 +11,16 @@ from spforge.feature_generator._utils import with_row_index_compatible
 
 
 class RegressorFeatureGenerator(FeatureGenerator):
+    """Learned estimator predictions as features.
+
+    Historical rows receive only forward-chaining out-of-fold predictions from
+    an estimator trained on strictly earlier matches. Rows that only ever
+    train an estimator (before the first validation cut) have no out-of-fold
+    prediction and stay null; an in-sample fit of a row's own target is never
+    emitted as its history feature. Future rows use the estimator refit on the
+    complete history.
+    """
+
     def __init__(
         self,
         estimator: AutoPipeline,
@@ -30,6 +40,11 @@ class RegressorFeatureGenerator(FeatureGenerator):
         self.min_validation_date = min_validation_date
         self.features = features
         self._is_fitted = False
+
+    @property
+    def fit_extends_retained_history(self) -> bool:
+        # Each fit refits the estimator on its own complete request.
+        return False
 
     def _materialize_if_lazy(self, df: IntoFrameT) -> IntoFrameT:
         native = nw.to_native(df)
@@ -88,7 +103,7 @@ class RegressorFeatureGenerator(FeatureGenerator):
         return df.select(output_cols)
 
     @nw.narwhalify
-    def fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
+    def _fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
         self.column_names = column_names or self.column_names
         if self.column_names is None:
             raise ValueError("column_names must be provided before calling fit_transform.")
@@ -101,7 +116,7 @@ class RegressorFeatureGenerator(FeatureGenerator):
             df = with_row_index_compatible(df, "__row_index")
 
         cv = self._build_cross_validator(df)
-        pred_df = nw.from_native(cv.generate_validation_df(df, add_training_predictions=True))
+        pred_df = nw.from_native(cv.generate_validation_df(df, add_training_predictions=False))
         if "is_validation" in pred_df.columns:
             pred_df = pred_df.drop("is_validation")
 
@@ -114,11 +129,7 @@ class RegressorFeatureGenerator(FeatureGenerator):
         return df_with_pred
 
     @nw.narwhalify
-    def transform(self, df: IntoFrameT) -> IntoFrameT:
-        return self._predict(df)
-
-    @nw.narwhalify
-    def future_transform(self, df: IntoFrameT) -> IntoFrameT:
+    def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
         return self._predict(df)
 
     def _predict(self, df: IntoFrameT) -> IntoFrameT:

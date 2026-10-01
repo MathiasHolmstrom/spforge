@@ -1,7 +1,9 @@
 import narwhals.stable.v2 as nw
+import polars as pl
 from narwhals.typing import IntoFrameT
 
 from spforge.data_structures import ColumnNames
+from spforge.feature_fit import FeatureHistoryContract
 from spforge.feature_generator._base import LagGenerator
 from spforge.feature_generator._utils import (
     future_lag_transformations_wrapper,
@@ -15,6 +17,37 @@ from spforge.feature_generator._utils import (
 
 
 class BinaryOutcomeRollingMeanTransformer(LagGenerator):
+    """Class-conditional means within the last ``window`` factual observations.
+
+    ``min_periods`` applies separately to each feature/outcome's valid labels.
+    A class with expired or insufficient support is unknown, not carried from
+    an older window. ``prob_column`` is current prediction context; the realized
+    binary outcome and target features are historical-only evidence.
+    """
+
+    @property
+    def history_validation_contract(self) -> FeatureHistoryContract | None:
+        contract = super().history_validation_contract
+        if contract is None:
+            return None
+        return FeatureHistoryContract(
+            date_column=contract.date_column,
+            key_columns=contract.key_columns,
+            historical_only_columns=tuple(
+                dict.fromkeys([*contract.historical_only_columns, self.binary_column])
+            ),
+            produced_columns=contract.produced_columns,
+            future_required_columns=tuple(
+                dict.fromkeys(
+                    [
+                        *contract.future_required_columns,
+                        *((self.prob_column,) if self.prob_column else ()),
+                    ]
+                )
+            ),
+            entity_columns=contract.entity_columns,
+        )
+
     def __init__(
         self,
         features: list[str],
@@ -43,6 +76,10 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
         self.binary_column = binary_column
         self.prob_column = prob_column
         self.column_names = column_names
+        self._binary_future_state: pl.DataFrame | None = None
+        self._binary_state_version = 1
+        self._weighted_features_out = {}
+        self._weighted_features_out_opponent = {}
         for feature_name in self.features:
             feature1 = f"{self.prefix}_{feature_name}{self.window}_1"
             feature2 = f"{self.prefix}_{feature_name}{self.window}_0"
@@ -56,8 +93,6 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
                 self._features_out.append(f"{self.prefix}_{feature_name}{self.window}_0_opponent")
 
         if self.prob_column:
-            self._weighted_features_out = {}
-            self._weighted_features_out_opponent = {}
             for feature_name in self.features:
                 self._weighted_features_out[feature_name] = (
                     f"{self.prefix}_{feature_name}_{self.prob_column}{self.window}"
@@ -77,11 +112,18 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
 
         self._estimator_features_out = self._features_out.copy()
 
+    def __setstate__(self, state):
+        if state.get("_binary_state_version") != 1 or "_binary_future_state" not in state:
+            raise RuntimeError(
+                "Obsolete binary rolling history artifact; rebuild through fit_transform"
+            )
+        super().__setstate__(state)
+
     @nw.narwhalify
     @historical_lag_transformations_wrapper
     @required_lag_column_names
     @transformation_validator
-    def fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
+    def _fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
         if df.schema[self.binary_column] in [nw.Float64, nw.Float32]:
             df = df.with_columns(nw.col(self.binary_column).cast(nw.Int64))
 
@@ -92,6 +134,9 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
         if self.column_names:
             self._store_df(grouped_df=grouped, ori_df=df, additional_cols=add_cols)
             grouped_with_feats = self._generate_features(grouped, ori_df=df)
+            # Trim only after the batch's predictors used pre-batch evidence.
+            self._retain_last_events(self.window)
+            self._store_binary_future_state()
             df = self._merge_into_input_df(
                 df=df,
                 concat_df=grouped_with_feats,
@@ -108,60 +153,89 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
                 how="left",
             ).unique("__row_index")
 
-        df = self._post_features_generated(df)
+        if self.update_column != self.match_id_column:
+            for feature in self._entity_features_out:
+                df = self._equalize_values_within_update_id(df, feature)
+        if self.column_names:
+            df = self._add_query_opponents(df)
         return self._add_weighted_prob(df)
 
     @nw.narwhalify
     @future_lag_transformations_wrapper
     @future_validator
     @transformation_validator
-    def future_transform(self, df: IntoFrameT) -> IntoFrameT:
-        if self.binary_column in df.columns and df.schema[self.binary_column] in [
-            nw.Float64,
-            nw.Float32,
-        ]:
-            df = df.with_columns(nw.col(self.binary_column).cast(nw.Int64))
-        add_cols = (
-            [self.binary_column, self.prob_column] if self.prob_column else [self.binary_column]
-        )
-        sort_col = self.column_names.start_date if self.column_names else "__row_index"
-        grouped = self._group_to_granularity_level(
-            df=df, sort_col=sort_col, additional_cols=add_cols
-        )
-        grouped_df_with_feats = self._generate_features(df=grouped, ori_df=df)
-        df = self._merge_into_input_df(df=df, concat_df=grouped_df_with_feats)
-        df = self._post_features_generated(df)
-        df = self._forward_fill_future_features(df=df)
-        return self._add_weighted_prob(df)
+    def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
+        if self._binary_future_state is None:
+            raise ValueError("Missing fitted binary rolling state; rebuild history artifact")
+        state = self._align_backend(df, nw.from_native(self._binary_future_state))
+        df = df.join(state, on=self.granularity, how="left")
+        return self._add_weighted_prob(self._add_query_opponents(df))
 
-    def _get_known_future_features(self) -> list[str]:
-        known_future_features = []
-        if self.prob_column:
-            for _idx, feature_name in enumerate(self.features):
-                weighted_prob_feat_name = (
-                    f"{self.prefix}_{feature_name}_{self.prob_column}{self.window}"
+    def _store_binary_future_state(self) -> None:
+        # Store post-final sufficient means, not shifted features or a history
+        # replay recipe. Each class needs its own actual observed support.
+        history = nw.from_native(self._df)
+        if isinstance(history, nw.LazyFrame):
+            history = history.collect()
+        expressions = []
+        for feature in self.features:
+            for outcome in (1, 0):
+                value = pl.when(pl.col(self.binary_column) == outcome).then(pl.col(feature))
+                expressions.append(
+                    pl.when(value.count() >= self.min_periods)
+                    .then(value.mean())
+                    .otherwise(None)
+                    .cast(pl.Float64)
+                    .alias(f"{self.prefix}_{feature}{self.window}_{outcome}")
                 )
-                known_future_features.append(weighted_prob_feat_name)
+        self._binary_future_state = history.to_polars().group_by(self.granularity).agg(expressions)
 
-        return known_future_features
+    def _add_query_opponents(self, df: IntoFrameT) -> IntoFrameT:
+        if not self.add_opponent:
+            return df
+        context = [self.column_names.match_id, self.column_names.start_date]
+        if "scenario_id" in df.columns:
+            context.append("scenario_id")
+        team = self.column_names.team_id
+        identity = list(dict.fromkeys([*self.unique_constraint, *context, team]))
+        participants = df.select([*identity, *self._entity_features_out]).unique()
+        opponent = (
+            participants.group_by([*context, team])
+            .agg(nw.col(self._entity_features_out).mean())
+            .rename(
+                {
+                    team: "__opponent_team_id",
+                    **{f: f"{f}_opponent" for f in self._entity_features_out},
+                }
+            )
+        )
+        rows = (
+            df.select(["__row_index", *context, team])
+            .join(opponent, on=context, how="left")
+            .filter(nw.col(team) != nw.col("__opponent_team_id"))
+        )
+        return df.join(
+            rows.select(["__row_index", *[f"{f}_opponent" for f in self._entity_features_out]]),
+            on="__row_index",
+            how="left",
+        )
 
     def _generate_features(self, df: IntoFrameT, ori_df: IntoFrameT) -> IntoFrameT:
-        if self.column_names and self._df is not None:
-            sort_col = self.column_names.start_date
+        dated = bool(self.column_names and self._df is not None)
+        if dated:
             add_cols = (
                 [self.binary_column, self.prob_column] if self.prob_column else [self.binary_column]
             )
             concat_df = self._concat_with_stored(
                 group_df=df, ori_df=ori_df, additional_cols=add_cols
             )
+            order_by = self._event_order_columns(concat_df)
         else:
             concat_df = df
             if "__row_index" not in concat_df.columns:
                 concat_df = with_row_index_compatible(concat_df, "__row_index")
-            sort_col = "__row_index"
-        concat_df = concat_df.sort(sort_col)
-        order_by = [sort_col]
-        feats_added = []
+            order_by = ["__row_index"]
+        concat_df = concat_df.sort(order_by)
 
         for feature in self.features:
             concat_df = concat_df.with_columns(
@@ -284,58 +358,9 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
                 )
             )
 
-            feats_added.extend(
-                [
-                    f"{self.prefix}_{feature}{self.window}_1",
-                    f"{self.prefix}_{feature}{self.window}_0",
-                ]
-            )
-
-        concat_df = concat_df.with_columns(
-            [
-                nw.col(feats_added)
-                .fill_null(strategy="forward")
-                .over(self.granularity, order_by=order_by)
-            ]
-        )
+        if dated:
+            concat_df = self._as_of_event_timestamp(concat_df, self._entity_features_out, order_by)
         return concat_df
-
-    def _store_df(
-        self,
-        grouped_df: IntoFrameT,
-        ori_df: nw.DataFrame | None = None,
-        additional_cols: list[str] | None = None,
-    ):
-        super()._store_df(grouped_df=grouped_df, ori_df=ori_df, additional_cols=additional_cols)
-        self._trim_stored_history_to_window()
-
-    def _trim_stored_history_to_window(self) -> None:
-        if self._df is None:
-            return
-
-        stored_df = nw.from_native(self._df)
-        if not self.granularity:
-            self._df = stored_df.tail(self.window).to_native()
-            return
-
-        sort_cols = [self.column_names.start_date]
-        if self.update_column and self.update_column in stored_df.columns:
-            sort_cols.append(self.update_column)
-
-        self._df = (
-            stored_df.sort(sort_cols)
-            .with_columns(
-                [
-                    (
-                        nw.col(sort_cols[0]).cum_count().over(self.granularity, order_by=sort_cols)
-                    ).alias("__row_num"),
-                    nw.col(sort_cols[0]).count().over(self.granularity).alias("__group_size"),
-                ]
-            )
-            .filter((nw.col("__group_size") - nw.col("__row_num")) < self.window)
-            .drop(["__row_num", "__group_size"])
-            .to_native()
-        )
 
     def _add_weighted_prob(self, transformed_df: IntoFrameT) -> IntoFrameT:
         if self.prob_column:
