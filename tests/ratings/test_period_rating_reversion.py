@@ -13,7 +13,7 @@ from spforge.ratings import (
 from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
 
-def _generator(retention: float, *, min_count: float = 2.0):
+def _generator(retention: float, *, min_count: float = 2.0, features_out=None):
     return PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=ColumnNames(
@@ -35,7 +35,8 @@ def _generator(retention: float, *, min_count: float = 2.0):
         rating_reversion_lookback_periods=2,
         rating_reversion_min_periods=2,
         rating_reversion_min_count=min_count,
-        features_out=[
+        features_out=features_out
+        or [
             RatingKnownFeatures.PLAYER_OFF_RATING,
             RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE,
         ],
@@ -184,3 +185,38 @@ def test_serialized_generator_uses_compiled_reversion_for_future_without_outcome
     assert "opportunities" not in result.columns
     assert result["player_off_rating_perf"].null_count() == 0
     assert result["player_predicted_off_performance_perf"].null_count() == 0
+
+
+def test_reversion_columns_are_required_exactly_when_reversion_changes_ratings():
+    history = _history()
+    # Retention 1.0 keeps every rating unchanged: the configured period/count
+    # columns are consumed by neither fit nor future, so neither declares them.
+    known_only = [RatingKnownFeatures.PLAYER_OFF_RATING]
+    noop = _generator(1.0, features_out=known_only)
+    calibrate_on_earlier_evidence(noop, history)
+    contract = noop.history_validation_contract
+    assert "season" not in contract.future_required_columns
+    assert "season" not in contract.historical_only_columns
+    without_period = noop.fit_transform(history.drop("season"))
+    with_period = _fit(_generator(1.0, features_out=known_only), history)
+    pl_testing.assert_frame_equal(
+        without_period.select("game", "player", "player_off_rating_perf"),
+        with_period.select("game", "player", "player_off_rating_perf"),
+    )
+    upcoming = pl.DataFrame(
+        {
+            "player": ["high", "low"],
+            "team": ["A", "B"],
+            "game": ["2023-1", "2023-1"],
+            "date": ["2023-09-01", "2023-09-01"],
+        }
+    )
+    noop.future_transform(upcoming)
+
+    # Real reversion consumes them in both fit and future, and declares them.
+    reverting = _generator(0.5, features_out=known_only)
+    calibrate_on_earlier_evidence(reverting, history)
+    contract = reverting.history_validation_contract
+    assert "season" in contract.future_required_columns
+    with pytest.raises(ValueError, match="season"):
+        reverting.fit_transform(history.drop("season"))

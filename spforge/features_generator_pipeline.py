@@ -124,7 +124,12 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         for transformer in self.feature_generators:
             pre_row_count = self._maybe_row_count(df)
             native_df = df.to_native()
-            df = nw.from_native(transformer.fit_transform(native_df, column_names=column_names))
+            # A child that declares its own column contract (e.g. a rating with
+            # its own participation weights) keeps it; others inherit the parent's.
+            child_column_names = getattr(transformer, "column_names", None) or column_names
+            df = nw.from_native(
+                transformer.fit_transform(native_df, column_names=child_column_names)
+            )
             if pre_row_count is not None:
                 assert len(df) == pre_row_count
             for f in transformer.features_out:

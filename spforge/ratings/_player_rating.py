@@ -1689,7 +1689,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if isinstance(source, nw.LazyFrame):
             source = source.collect()
         frame = source.to_polars()
-        self._validate_projected_exposure(frame)
+        self.validate_projected_exposure(frame)
         # Validate declared inputs before projecting the canonical source.
         self._validate_performance_features(frame)
         columns = [
@@ -1961,7 +1961,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         return code
 
     def _encoded_rating_reversion_arrays(self, df: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-        if not self.rating_reversion_configured:
+        # Historical fit consumes period/count evidence exactly when reversion
+        # can change a rating (retention < 1), matching the declared history
+        # contract and future requirements. At retention 1.0 configured
+        # columns are inert. (Tuning preparation separately encodes configured
+        # columns so candidate retentions can be evaluated.)
+        if not self.rating_reversion_enabled:
             return (
                 np.zeros(df.height, dtype=np.int64),
                 np.zeros(df.height, dtype=np.float64),
@@ -2124,7 +2129,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         df = nw.from_native(pl_df)
         self.column_names = column_names if column_names else self.column_names
         self._require_calibration_state()
-        self._validate_projected_exposure(pl_df)
+        self.validate_projected_exposure(pl_df)
         self._validate_performance_features(pl_df)
         self._refresh_compiled_performance_predictor()
         pl_df = self._scale_participation_weight_columns(pl_df)
@@ -3657,7 +3662,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
         self.column_names = column_names if column_names else self.column_names
         self._require_calibration_state()
-        self._validate_projected_exposure(pl_df)
+        self.validate_projected_exposure(pl_df)
 
         assert self.performance_column in df.columns, (
             f"{self.performance_column} not in df. PlayerPerformanceRatingGenerator expects "
@@ -3691,7 +3696,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise FeatureEvidenceCutoffError(
                 "Future requests must be strictly after learned calibration evidence and selected-model evidence"
             )
-        self._validate_projected_exposure(pl_df)
+        self.validate_projected_exposure(pl_df)
         self._validate_performance_features(pl_df)
         self.known_player_ids()
         self._ensure_compiled_performance_predictor()
@@ -3746,7 +3751,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     f"performance coefficient feature column '{feature}' must be numeric or boolean"
                 ) from exc
 
-    def _validate_projected_exposure(self, frame: pl.DataFrame) -> None:
+    def validate_projected_exposure(self, frame: pl.DataFrame) -> None:
         """Declared prediction-time exposure is factual context, never an outcome fallback."""
         for column in (
             self.column_names.projected_participation_weight,

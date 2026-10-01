@@ -229,6 +229,13 @@ class PerformanceRatingTuner:
 
         train_pl = self._to_polars(train)
         validation_pl = self._to_polars(validation)
+        validate_exposure = getattr(self.rating_generator, "validate_projected_exposure", None)
+        if not callable(validate_exposure):
+            raise TypeError(
+                "Performance rating tuning requires the projected-exposure input contract"
+            )
+        validate_exposure(train_pl)
+        validate_exposure(validation_pl)
         validation_data = self.prepare_validation_data(train_pl, validation_pl)
 
         study = optuna.create_study(
