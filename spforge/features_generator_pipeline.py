@@ -1,10 +1,12 @@
+from collections.abc import Mapping
 from itertools import chain
+from typing import Any
 
 import narwhals.stable.v2 as nw
 import polars as pl
 from narwhals.typing import IntoFrameT
 
-from spforge.base_feature_generator import FeatureGenerator
+from spforge.base_feature_generator import FeatureGenerator, StatelessFeatureGenerator
 from spforge.data_structures import ColumnNames
 
 
@@ -15,10 +17,24 @@ class FeatureGeneratorPipeline(FeatureGenerator):
     For future data use future_transform with persisted fitted children.
     """
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        for name in (
+            "_fit_transform",
+            "_transform_future",
+            "_execute_steps",
+            "_aggregate_to_team_level",
+            "_maybe_row_count",
+        ):
+            if getattr(cls, name) is not getattr(FeatureGeneratorPipeline, name):
+                raise TypeError(
+                    f"{cls.__name__} cannot override the shared pipeline execution method {name}"
+                )
+
     def __init__(
         self,
         feature_generators: list[FeatureGenerator],
-        column_names: ColumnNames,
+        column_names: ColumnNames | None,
         auto_aggregate_to_team: bool = False,
     ):
         invalid = [
@@ -37,8 +53,29 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         self.auto_aggregate_to_team = bool(auto_aggregate_to_team)
 
     @property
+    def scenario_identity_columns(self) -> tuple[str, ...]:
+        """Optional declared match/scenario request identity, not fitted history."""
+        return ()
+
+    @property
+    def output_projection(self) -> StatelessFeatureGenerator | None:
+        """Declared pure terminal projection; never a second execution loop.
+
+        A model table may select/filter/aggregate at its configured grain after
+        its row-preserving feature steps. Its stateless owner validates that
+        output contract and uses the same calculation in both modes.
+        """
+        return None
+
+    @property
+    def features_out(self) -> list[str]:
+        projection = self.output_projection
+        return projection.features_out if projection is not None else self._features_out
+
+    @property
     def feature_children(self) -> tuple[FeatureGenerator, ...]:
-        return tuple(self.feature_generators)
+        projection = self.output_projection
+        return (*self.feature_generators, *((projection,) if projection is not None else ()))
 
     @property
     def requires_fit(self) -> bool:
@@ -65,7 +102,7 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         if missing_cols:
             raise ValueError(f"Missing columns for auto_aggregate_to_team: {missing_cols}")
 
-        agg_cols = [c for c in self.features_out if c in df.columns]
+        agg_cols = [c for c in self._features_out if c in df.columns]
         if not agg_cols:
             return df.select(group_cols).unique().sort(group_cols)
 
@@ -109,73 +146,113 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         return len(df)
 
     @nw.narwhalify
-    def _fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
-        """
-        Fit and transform the pipeline on historical data
-        :param df: Either polars or Pandas dataframe
-        """
-        column_names = column_names or self.column_names
-        self.column_names = column_names
-
-        expected_feats_added = []
-        dup_feats = []
-        feats_not_added = []
-
-        for transformer in self.feature_generators:
-            pre_row_count = self._maybe_row_count(df)
-            native_df = df.to_native()
-            # A child that declares its own column contract (e.g. a rating with
-            # its own participation weights) keeps it; others inherit the parent's.
-            child_column_names = getattr(transformer, "column_names", None) or column_names
-            df = nw.from_native(
-                transformer.fit_transform(native_df, column_names=child_column_names)
-            )
-            if pre_row_count is not None:
-                assert len(df) == pre_row_count
-            for f in transformer.features_out:
-                if f in expected_feats_added:
-                    dup_feats.append(f)
-                if f not in df.columns:
-                    feats_not_added.append(f)
-
-            assert len(feats_not_added) == 0, f"Features not added: {feats_not_added}"
-            assert len(dup_feats) == 0, f"Duplicate features: {dup_feats}"
-            expected_feats_added.extend(transformer.features_out)
-
-        if self.auto_aggregate_to_team:
-            return self._aggregate_to_team_level(
-                df, column_names.participation_weight, column_names.projected_participation_weight
-            )
-
-        return df
+    def _fit_transform(
+        self,
+        df: IntoFrameT,
+        column_names: ColumnNames | None = None,
+        *,
+        generator_fit_kwargs: Mapping[Any, Mapping[str, Any]] | None = None,
+    ) -> IntoFrameT:
+        self.column_names = column_names or self.column_names
+        return FeatureGeneratorPipeline._execute_steps(
+            self, df, historical=True, generator_fit_kwargs=generator_fit_kwargs
+        )
 
     @nw.narwhalify
     def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
-        expected_feats_added = []
-        dup_feats = []
-        feats_not_added = []
+        return FeatureGeneratorPipeline._execute_steps(self, df, historical=False)
+
+    def _execute_steps(
+        self,
+        df: nw.DataFrame,
+        *,
+        historical: bool,
+        generator_fit_kwargs: Mapping[Any, Mapping[str, Any]] | None = None,
+    ) -> nw.DataFrame:
+        contract = getattr(self, "serving_contract", None)
+        if contract is not None:
+            validate = contract.validate_historical if historical else contract.validate_future
+            validate(df.to_native(), owner=type(self).__name__)
+        original = df
+        restore_column = None
+        identity = self.scenario_identity_columns
+        if identity and len(identity) != 2:
+            raise ValueError("Scenario identity requires match and scenario columns")
+        if identity and set(identity).issubset(df.columns):
+            match_column, scenario_column = identity
+            restore_column = f"__original_{match_column}_before_scenario_future_transform"
+            if restore_column in df.columns:
+                raise ValueError("Scenario identity temporary column already exists")
+            df = df.with_columns(
+                nw.col(match_column).alias(restore_column),
+                (
+                    nw.col(match_column).cast(nw.String)
+                    + "::scenario::"
+                    + nw.col(scenario_column).cast(nw.String)
+                ).alias(match_column),
+            )
+        fit_inputs = dict(generator_fit_kwargs or {})
+        if set(fit_inputs) - set(self.feature_generators):
+            raise ValueError(
+                "Historical fit inputs must identify exact owned feature-generator instances"
+            )
+        if any("column_names" in inputs for inputs in fit_inputs.values()):
+            raise ValueError(
+                "Historical fit inputs cannot replace configured column-name contracts"
+            )
+        produced = set()
 
         for transformer in self.feature_generators:
-            pre_row_count = self._maybe_row_count(df)
+            pre_row_count = FeatureGeneratorPipeline._maybe_row_count(self, df)
             native_df = df.to_native()
-            df = nw.from_native(transformer.future_transform(native_df))
-            if pre_row_count is not None:
-                assert len(df) == pre_row_count
-            for f in transformer.features_out:
-                if f in expected_feats_added:
-                    dup_feats.append(f)
-                if f not in df.columns:
-                    feats_not_added.append(f)
-
-            assert len(feats_not_added) == 0, f"Features not added: {feats_not_added}"
-            assert len(dup_feats) == 0, f"Duplicate features: {dup_feats}"
-            expected_feats_added.extend(transformer.features_out)
+            if historical:
+                child_columns = getattr(transformer, "column_names", None) or self.column_names
+                result = transformer.fit_transform(
+                    native_df, column_names=child_columns, **fit_inputs.get(transformer, {})
+                )
+            else:
+                result = transformer.future_transform(native_df)
+            df = nw.from_native(result)
+            if pre_row_count is not None and len(df) != pre_row_count:
+                raise ValueError(f"{type(transformer).__name__} changed pipeline row count")
+            missing = set(transformer.features_out) - set(df.columns)
+            duplicates = produced.intersection(transformer.features_out)
+            if missing or duplicates:
+                raise ValueError(
+                    f"Invalid pipeline outputs: missing={sorted(missing)}, duplicate={sorted(duplicates)}"
+                )
+            produced.update(transformer.features_out)
 
         if self.auto_aggregate_to_team:
-            return self._aggregate_to_team_level(
-                df,
-                self.column_names.projected_participation_weight,
+            weights = (
                 self.column_names.participation_weight,
+                self.column_names.projected_participation_weight,
+            )
+            df = FeatureGeneratorPipeline._aggregate_to_team_level(
+                self, df, *(weights if historical else weights[::-1])
+            )
+
+        if restore_column is not None:
+            if restore_column not in df.columns:
+                raise ValueError("Feature pipeline did not preserve scenario identity")
+            df = df.with_columns(nw.col(restore_column).alias(match_column)).drop(restore_column)
+
+        projection = self.output_projection
+        if projection is not None:
+            if not isinstance(projection, StatelessFeatureGenerator):
+                raise TypeError(
+                    "Pipeline output projection must use the shared stateless feature lifecycle"
+                )
+            projected = (
+                projection.fit_transform(df.to_native())
+                if historical
+                else projection.future_transform(df.to_native())
+            )
+            df = nw.from_native(projected)
+
+        if contract is not None and not historical:
+            contract.validate_future_output(
+                original.to_native(), df.to_native(), owner=type(self).__name__
             )
 
         return df

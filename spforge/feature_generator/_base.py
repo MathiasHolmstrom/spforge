@@ -418,7 +418,7 @@ class LagGenerator(FeatureGenerator):
         transformed_df = (
             df.select(ori_cols).join(join_frame, on=join_cols, how="left").sort(sort_cols)
         )
-        return transformed_df.select(list(set(ori_cols + features_out)))
+        return transformed_df.select(list(dict.fromkeys(ori_cols + features_out)))
 
     def _add_opponent_features(self, df: IntoFrameT) -> IntoFrameT:
         team_features = df.group_by(

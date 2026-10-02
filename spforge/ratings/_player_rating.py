@@ -6,7 +6,7 @@ import json
 import logging
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 import narwhals.stable.v2 as nw
@@ -743,8 +743,14 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             if q_val is not None:
                 self._projected_defense_participation_weight_max = float(q_val)
 
-    def _scale_participation_weight_columns(self, df: pl.DataFrame) -> pl.DataFrame:
-        """Create internal scaled participation weight columns without mutating originals."""
+    def _scale_participation_weight_columns(
+        self, df: pl.DataFrame, *, realized: bool
+    ) -> pl.DataFrame:
+        """Create internal scaled participation weight columns without mutating originals.
+
+        ``realized`` rows are historical updates; only they carry observed
+        defensive event credit. Future rows never read it.
+        """
         if not self.scale_participation_weights:
             return df
 
@@ -790,7 +796,12 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         ):
             denom = float(self._defense_participation_weight_max)
             df = df.with_columns(
-                (self._defense_realized_weight_expression(cn.defense_participation_weight) / denom)
+                (
+                    self._defense_realized_weight_expression(
+                        cn.defense_participation_weight, with_event_credit=realized
+                    )
+                    / denom
+                )
                 .clip(0.0, 1.0)
                 .alias(_SCALED_DPW)
             )
@@ -848,7 +859,9 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             )
         return expr * multiplier
 
-    def _defense_realized_weight_expression(self, weight_column: str) -> pl.Expr:
+    def _defense_realized_weight_expression(
+        self, weight_column: str, *, with_event_credit: bool = True
+    ) -> pl.Expr:
         """Apply position responsibility and observed event credit to updates.
 
         Event credit deliberately affects only realized defensive update
@@ -859,7 +872,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             weight_column,
             multipliers=self._defense_update_multipliers(),
         )
-        if not self.defense_event_credit_column:
+        if not self.defense_event_credit_column or not with_event_credit:
             return expr
         return expr + (
             pl.col(self.defense_event_credit_column).cast(pl.Float64)
@@ -883,7 +896,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             raise ValueError(
                 f"Future rating reversion requires column {self.rating_reversion_period_column!r}"
             )
-        df = self._scale_participation_weight_columns(df)
+        df = self._scale_participation_weight_columns(df, realized=False)
         match_df = self._create_match_df(df)
         future_generator = copy.deepcopy(self)
         future_generator._rating_reversion_future_inference = True
@@ -1635,12 +1648,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         required.extend(
             column
             for column in (
-                cn.league,
-                cn.position,
                 cn.projected_participation_weight,
                 cn.projected_defense_participation_weight,
-                cn.team_players_playing_time,
-                cn.opponent_players_playing_time,
                 self.defense_position_group_column,
                 self.rating_reversion_period_column if self.rating_reversion_enabled else None,
             )
@@ -1667,6 +1676,16 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             entity_columns=(cn.player_id,),
             additional_causal_produced_columns=roles[0],
             historical_only_produced_columns=roles[1],
+            optional_future_columns=tuple(
+                column
+                for column in (
+                    cn.league,
+                    cn.position,
+                    cn.team_players_playing_time,
+                    cn.opponent_players_playing_time,
+                )
+                if column and column not in required and column not in historical_only
+            ),
         )
 
     def fit_calibration(
@@ -1706,6 +1725,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             columns.append(self.defense_performance_column)
         if self.defense_position_group_column:
             columns.append(self.defense_position_group_column)
+        if self.defense_event_credit_column:
+            columns.append(self.defense_event_credit_column)
         for column in (
             cn.league,
             cn.position,
@@ -2132,7 +2153,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self.validate_projected_exposure(pl_df)
         self._validate_performance_features(pl_df)
         self._refresh_compiled_performance_predictor()
-        pl_df = self._scale_participation_weight_columns(pl_df)
+        pl_df = self._scale_participation_weight_columns(pl_df, realized=True)
         self._validate_compiled_historical_transform(pl_df)
         if self._array_player_state.ids:
             raise ValueError("Prediction batch preparation requires a fresh rating state")
@@ -2407,7 +2428,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
     def _historical_transform(self, df: pl.DataFrame) -> pl.DataFrame:
         self._validate_compiled_historical_transform(df)
-        df = self._scale_participation_weight_columns(df)
+        df = self._scale_participation_weight_columns(df, realized=True)
         return self._historical_transform_encoded_direct(df)
 
     def _validate_compiled_historical_transform(self, df: pl.DataFrame) -> None:
@@ -3346,22 +3367,19 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     performance_values.append(math.nan)
                     performance_valid_values.append(False)
 
-                    if _SCALED_PW in team_player:
-                        pw = float(team_player.get(_SCALED_PW, 1.0))
-                    elif cn.participation_weight:
-                        pw = float(team_player.get(cn.participation_weight, 1.0))
-                    else:
-                        pw = 1.0
                     if _SCALED_PPW in team_player:
                         ppw = float(team_player[_SCALED_PPW])
                     elif cn.projected_participation_weight:
                         ppw = float(team_player[cn.projected_participation_weight])
                     else:
                         ppw = 1.0
-                    if _SCALED_DPW in team_player:
-                        dpw = float(team_player.get(_SCALED_DPW, pw))
-                    elif cn.defense_participation_weight:
-                        dpw = float(team_player.get(cn.defense_participation_weight, pw))
+                    # Future fixtures have no observed participation. Even a
+                    # typed null realized-weight column must not be consulted.
+                    pw = ppw
+                    if _SCALED_PDPW in team_player:
+                        dpw = float(team_player[_SCALED_PDPW])
+                    elif cn.projected_defense_participation_weight:
+                        dpw = float(team_player[cn.projected_defense_participation_weight])
                     else:
                         dpw = pw
                     participation_values.append(pw)
@@ -3374,10 +3392,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     if self.rating_reversion_enabled:
                         period_value = team_player[self.rating_reversion_period_column]
                         count_column = self.rating_reversion_count_column
-                        if count_column not in team_player:
-                            if not self._rating_reversion_future_inference:
-                                raise ValueError(f"Missing rating reversion column: {count_column}")
+                        # A realized reversion count is historical evidence;
+                        # future inference never reads it, present or not.
+                        if self._rating_reversion_future_inference:
                             count_value = 0.0
+                        elif count_column not in team_player:
+                            raise ValueError(f"Missing rating reversion column: {count_column}")
                         else:
                             count_value = team_player[count_column]
                         if period_value is None:
@@ -3701,10 +3721,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self.known_player_ids()
         self._ensure_compiled_performance_predictor()
         result = self._future_transform(pl_df)
-        if (roles := self._produced_history_roles()) is not None:
-            result = result.with_columns(
-                pl.lit(None).cast(pl.Float64).alias(column) for column in roles[1]
-            )
         return result.lazy() if was_lazy else result
 
     def _refresh_compiled_performance_predictor(self) -> None:
@@ -4046,9 +4062,30 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
 
     @property
     def history_validation_contract(self) -> FeatureHistoryContract | None:
-        # Anchors and post-match learners require their own declared source and
-        # outcome roles; the ordinary primary-rating contract is not sufficient.
-        return None
+        primary = super().history_validation_contract
+        if primary is None:
+            return None
+        completed = tuple(
+            dict.fromkeys(
+                (
+                    *primary.historical_only_columns,
+                    self.anchor_performance_column,
+                    self.anchor_update_weight_column,
+                    *self.anchor_market_columns,
+                    self.post_match_performance_column,
+                    self.post_match_participation_weight_column,
+                )
+            )
+        )
+        # Staged observations update history only after the primary prediction.
+        # They are not required context for an unobserved future event.
+        return replace(
+            primary,
+            historical_only_columns=completed,
+            future_required_columns=tuple(
+                column for column in primary.future_required_columns if column not in completed
+            ),
+        )
 
     def __init__(
         self,

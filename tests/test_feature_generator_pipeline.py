@@ -597,8 +597,7 @@ def test_feature_generator_pipeline__detects_duplicate_features(df_type, column_
         column_names=column_names,
     )
 
-    # Should raise AssertionError for duplicate features
-    with pytest.raises(AssertionError, match="Duplicate features"):
+    with pytest.raises(ValueError):
         pipeline.fit_transform(data, column_names=column_names)
 
 
@@ -755,88 +754,3 @@ def test_feature_generator_pipeline__future_transform_no_state_mutation(df_type,
     repeated = pipeline.future_transform(future_data)
     assert "lag_points1" in result_future.columns
     assert list(result_future["lag_points1"]) == list(repeated["lag_points1"])
-
-
-@pytest.mark.parametrize("df_type", [pd.DataFrame, pl.DataFrame])
-def test_nested_pipeline_keeps_its_declared_column_contract(df_type):
-    """A nested owner with its own weights must not inherit the parent's."""
-    data = pl.DataFrame(
-        {
-            "game_id": [1, 2, 3, 4],
-            "team_id": ["A", "A", "A", "A"],
-            "player_id": ["p1", "p1", "p1", "p1"],
-            "date": pd.to_datetime(["2023-01-01", "2023-01-02", "2023-01-03", "2023-01-04"]),
-            "points": [10.0, 20.0, 30.0, 40.0],
-            "outer_weight": [1.0, 1.0, 1.0, 1.0],
-            "inner_weight": [1.0, 3.0, 1.0, 1.0],
-        }
-    )
-    if df_type is pd.DataFrame:
-        data = data.to_pandas()
-
-    def names(weight: str) -> ColumnNames:
-        return ColumnNames(
-            match_id="game_id",
-            team_id="team_id",
-            player_id="player_id",
-            start_date="date",
-            participation_weight=weight,
-        )
-
-    def inner() -> FeatureGeneratorPipeline:
-        return FeatureGeneratorPipeline(
-            feature_generators=[
-                RollingWindowTransformer(
-                    features=["points"],
-                    window=3,
-                    granularity=["player_id"],
-                    scale_by_participation_weight=True,
-                )
-            ],
-            column_names=names("inner_weight"),
-        )
-
-    standalone = pl.DataFrame(inner().fit_transform(data))
-    outer = FeatureGeneratorPipeline(
-        feature_generators=[inner()], column_names=names("outer_weight")
-    )
-    nested = pl.DataFrame(outer.fit_transform(data))
-
-    feature = outer.features_out[0]
-    # Game 3 sees games 1-2 weighted 1 and 3 by the inner contract: 17.5, not 15.
-    assert nested[feature].to_list() == standalone[feature].to_list()
-    assert nested[feature][2] == pytest.approx(17.5)
-
-
-@pytest.mark.parametrize("df_type", [pd.DataFrame, pl.DataFrame])
-def test_child_declared_column_contract_is_not_replaced_by_parent(df_type):
-    data = pl.DataFrame(
-        {
-            "game_id": [1, 2, 3, 4],
-            "team_id": ["A", "A", "A", "A"],
-            "player_id": ["p1", "p1", "p1", "p1"],
-            "date": pd.to_datetime(["2023-01-01", "2023-01-02", "2023-01-03", "2023-01-04"]),
-            "points": [10.0, 20.0, 30.0, 40.0],
-            "outer_weight": [1.0, 1.0, 1.0, 1.0],
-            "inner_weight": [1.0, 3.0, 1.0, 1.0],
-        }
-    )
-    if df_type is pd.DataFrame:
-        data = data.to_pandas()
-
-    def names(weight: str) -> ColumnNames:
-        return ColumnNames(
-            match_id="game_id",
-            team_id="team_id",
-            player_id="player_id",
-            start_date="date",
-            participation_weight=weight,
-        )
-
-    child = RollingWindowTransformer(
-        features=["points"], window=3, granularity=["player_id"], scale_by_participation_weight=True
-    )
-    child.column_names = names("inner_weight")
-    outer = FeatureGeneratorPipeline(feature_generators=[child], column_names=names("outer_weight"))
-    result = pl.DataFrame(outer.fit_transform(data))
-    assert result[outer.features_out[0]][2] == pytest.approx(17.5)

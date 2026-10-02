@@ -161,7 +161,7 @@ class PerformanceManager(BaseEstimator, TransformerMixin):
 
         for t in self.transformers:
             df = self._ensure_inputs_exist(df, t)
-            t.fit(df)
+            t.fit(df, y)
             df = nw.from_native(t.transform(df))
         return self
 
@@ -198,7 +198,7 @@ class PerformanceManager(BaseEstimator, TransformerMixin):
             nw.col(self.transformers[-1].features_out[0]).alias(self.performance_column)
         )
         df = df.with_columns(nw.col(self.performance_column).clip(self.min_value, self.max_value))
-        return df.select(list(set([*input_cols, *self.features_out])))
+        return df.select(list(dict.fromkeys([*input_cols, *self.features_out])))
 
     @property
     def features_out(self) -> list[str]:
@@ -246,7 +246,7 @@ class PerformanceWeightsManager(PerformanceManager):
 
         df = self._calculate_weights(df=df)
         df = df.with_columns(nw.col(self.performance_column).clip(self.min_value, self.max_value))
-        return df.select(list(set([*input_cols, *self.features_out]))).to_native()
+        return df.select(list(dict.fromkeys([*input_cols, *self.features_out]))).to_native()
 
     def _calculate_weights(self, df: IntoFrameT) -> IntoFrameT:
         df = self._weight_columns(df=df)

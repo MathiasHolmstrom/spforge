@@ -144,7 +144,7 @@ def future_lag_transformations_wrapper(method):
         result = method(self, df, *args, **kwargs).sort("__row_index")
 
         input_cols = [c for c in input_cols]
-        result = result.select(list(set(input_cols + self.features_out)))
+        result = result.select(list(dict.fromkeys(input_cols + self.features_out)))
         if original_backend == "pd":
             return result.to_pandas()
         if native_is_pandas and getattr(self, "_reset_pandas_index_output", False):
@@ -222,7 +222,7 @@ def historical_lag_transformations_wrapper(method):
         result = method(self, df, *args, **kwargs).sort("__row_index")
 
         input_cols = [c for c in input_cols]
-        result = result.select(list(set(input_cols + self.features_out)))
+        result = result.select(list(dict.fromkeys(input_cols + self.features_out)))
         if original_backend == "pd":
             return result.to_pandas()
         if native_is_pandas and getattr(self, "_reset_pandas_index_output", False):

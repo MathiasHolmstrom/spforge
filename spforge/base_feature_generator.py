@@ -20,6 +20,13 @@ from spforge.feature_fit import (
 from spforge.feature_state import FeatureState
 
 
+def _contract_frame(df):
+    frame = nw.from_native(df)
+    if isinstance(frame, nw.LazyFrame):
+        frame = frame.collect()
+    return frame.to_polars()
+
+
 def _history_dates(df: IntoFrameT, column: str) -> pl.Series:
     frame = nw.from_native(df).select(nw.col(column))
     if isinstance(frame, nw.LazyFrame):
@@ -49,15 +56,15 @@ def _history_dates(df: IntoFrameT, column: str) -> pl.Series:
 class FeatureGenerator(FeatureState):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
-        if "fit_transform" in cls.__dict__:
+        if cls.fit_transform is not FeatureGenerator.fit_transform:
             raise TypeError(
                 f"{cls.__name__} must implement _fit_transform; fit_transform owns the shared lifecycle"
             )
-        if "future_transform" in cls.__dict__:
+        if cls.future_transform is not FeatureGenerator.future_transform:
             raise TypeError(
                 f"{cls.__name__} must implement _transform_future; future_transform owns the shared lifecycle"
             )
-        if "transform" in cls.__dict__:
+        if callable(getattr(cls, "transform", None)):
             # A third public entry point would be a hidden historical update
             # or a future query outside the shared receipt/cutoff/scope.
             raise TypeError(
@@ -69,6 +76,7 @@ class FeatureGenerator(FeatureState):
         self._feature_fit_receipt: FeatureFitReceipt | None = None
         self._feature_history_date_column = history_date_column
         self._feature_history_end = None
+        self._historical_only_output_schema = {}
         self._feature_history_contract_version = 1
 
     def __setstate__(self, state):
@@ -98,6 +106,32 @@ class FeatureGenerator(FeatureState):
     def history_validation_contract(self) -> FeatureHistoryContract | None:
         """Empirical owner declaration; learned/undeclared owners are unsupported."""
         return None
+
+    @property
+    def historical_only_output_columns(self) -> tuple[str, ...]:
+        """Declared post-event outputs, never values available to future hooks.
+
+        Native owners use FeatureHistoryContract; orchestrator owners use their
+        serving contract. These are two declaration surfaces for the same role,
+        not two inference implementations.
+        """
+        serving = getattr(self, "serving_contract", None)
+        native = self.history_validation_contract
+        if (
+            serving is not None
+            and native is not None
+            and serving.historical_only_produced_columns != native.historical_only_produced_columns
+        ):
+            raise ValueError("Historical-only output declarations disagree")
+        contract = serving if serving is not None else native
+        if contract is None:
+            return ()
+        columns = contract.historical_only_produced_columns
+        if set(columns).intersection(contract.future_required_columns):
+            raise ValueError("Historical-only outputs cannot be required future inputs")
+        if columns and isinstance(self, StatelessFeatureGenerator):
+            raise ValueError("Historical-only outputs require an actual historical fit")
+        return columns
 
     @property
     def history_admissibility(self) -> FeatureHistoryAdmissibility | None:
@@ -156,6 +190,9 @@ class FeatureGenerator(FeatureState):
         execution = FeatureFitExecution.current()
         observer = execution.observer if execution is not None else None
         try:
+            contract = getattr(self, "serving_contract", None)
+            if contract is not None:
+                contract.validate_historical(_contract_frame(df), owner=type(self).__name__)
             capture = observer.begin_fit(self, df, args, kwargs) if observer is not None else None
             if retained_history_end is not None and self._feature_history_date_column is not None:
                 first_date = _history_dates(df, self._feature_history_date_column).min()
@@ -166,6 +203,12 @@ class FeatureGenerator(FeatureState):
                         "reset and refit complete chronological history"
                     )
             result = self._fit_transform(df, *args, **kwargs)
+            historical_outputs = self.historical_only_output_columns
+            if historical_outputs:
+                schema = nw.from_native(result).collect_schema()
+                self._historical_only_output_schema = {
+                    column: schema[column] for column in historical_outputs
+                }
             column_names = (
                 kwargs.get("column_names")
                 or (args[0] if args else None)
@@ -199,9 +242,18 @@ class FeatureGenerator(FeatureState):
             self._feature_fit_receipt = None
             raise
 
-    @abstractmethod
     def _fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
-        pass
+        if self.requires_fit or not self.feature_children:
+            raise TypeError(
+                f"{type(self).__name__}: state-owning generators must implement historical fitting"
+            )
+        # A read-only composition derives values from independently fitted
+        # children. It has no historical updates of its own.
+        before = pickle.dumps(vars(self), protocol=pickle.HIGHEST_PROTOCOL)
+        result = self.future_transform(df)
+        if pickle.dumps(vars(self), protocol=pickle.HIGHEST_PROTOCOL) != before:
+            raise RuntimeError(f"{type(self).__name__}: read-only composition learned state")
+        return result
 
     @final
     def future_transform(self, df: IntoFrameT) -> IntoFrameT:
@@ -222,7 +274,40 @@ class FeatureGenerator(FeatureState):
                     f"({first_date!r} <= {self._feature_history_end!r}); load a cutoff-correct snapshot"
                 )
         with FeatureFutureExecution():
-            return self._transform_future(df)
+            stateless_before = (
+                pickle.dumps(vars(self), protocol=pickle.HIGHEST_PROTOCOL)
+                if isinstance(self, StatelessFeatureGenerator)
+                else None
+            )
+            contract = getattr(self, "serving_contract", None)
+            if contract is not None:
+                contract.validate_future(_contract_frame(df), owner=type(self).__name__)
+            columns = self.historical_only_output_columns
+            if not columns:
+                result = self._transform_future(df)
+            else:
+                # Use actual historical output types, never caller-supplied
+                # types/values. No fitted state changes during future queries.
+                nulls = [
+                    nw.lit(None).cast(self._historical_only_output_schema[column]).alias(column)
+                    for column in columns
+                ]
+                request = nw.from_native(df).with_columns(nulls).to_native()
+                result = (
+                    nw.from_native(self._transform_future(request)).with_columns(nulls).to_native()
+                )
+            if contract is not None:
+                contract.validate_future_output(
+                    _contract_frame(df), _contract_frame(result), owner=type(self).__name__
+                )
+            if (
+                stateless_before is not None
+                and pickle.dumps(vars(self), protocol=pickle.HIGHEST_PROTOCOL) != stateless_before
+            ):
+                raise RuntimeError(
+                    f"{type(self).__name__}: declared stateless feature learned state"
+                )
+            return result
 
     @abstractmethod
     def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
@@ -238,7 +323,7 @@ class StatelessFeatureGenerator(FeatureGenerator):
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
-        if "_fit_transform" in cls.__dict__:
+        if cls._fit_transform is not StatelessFeatureGenerator._fit_transform:
             raise TypeError(
                 f"{cls.__name__}: stateless features must implement _transform_future, not _fit_transform"
             )

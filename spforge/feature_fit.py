@@ -74,7 +74,13 @@ class FeatureHistoryContract:
     future_required_columns: tuple[str, ...]
     entity_columns: tuple[str, ...]
     additional_causal_produced_columns: tuple[str, ...] = ()
+    # Post-event diagnostics/targets. The shared lifecycle retains their actual
+    # historical types and nulls them before/after every future domain hook.
+    # They are not required causal outputs or prediction-time context.
     historical_only_produced_columns: tuple[str, ...] = ()
+    # Context consumed when supplied, but not a mandatory source column.
+    # Publication must replay it when present rather than inventing a value.
+    optional_future_columns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

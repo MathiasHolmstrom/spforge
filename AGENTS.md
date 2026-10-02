@@ -45,3 +45,9 @@ pandas and Polars through Narwhals.
 
 Module-level `AGENTS.md` files contain only the extra invariants for their
 directories and override this file where they are more specific.
+
+## Ownership
+
+spforge is the owner's private library, used only by sports-predictions-orchestrator.
+It is not a public API: agents may change, delete, refactor and break its APIs freely,
+migrating orchestrator callers in the same change. Keep this test suite passing.

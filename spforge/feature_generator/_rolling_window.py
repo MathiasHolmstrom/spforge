@@ -267,19 +267,18 @@ class RollingWindowTransformer(LagGenerator):
         for feature, feature_terms in terms.items():
             windows[feature] = {}
             for name, (column, _) in feature_terms.items():
-                # Evidence strictly before this event: cumulative minus itself,
-                # less the same quantity ``window`` events earlier.
-                previous = nw.col(column).cum_sum().over(
-                    self.granularity, order_by=order_by
-                ) - nw.col(column)
-                concat_df = concat_df.with_columns(previous.alias(f"{column}_prev"))
+                # Add only the actual prior window terms. Both cumulative
+                # differences and sliding add/subtract kernels accumulate drift
+                # that can make an all-zero nonnegative window negative.
                 concat_df = concat_df.with_columns(
-                    (
-                        nw.col(f"{column}_prev")
-                        - nw.col(f"{column}_prev")
-                        .shift(self.window)
-                        .over(self.granularity, order_by=order_by)
-                        .fill_null(0)
+                    nw.sum_horizontal(
+                        [
+                            nw.col(column)
+                            .shift(lag)
+                            .over(self.granularity, order_by=order_by)
+                            .fill_null(0)
+                            for lag in range(1, self.window + 1)
+                        ]
                     ).alias(f"{column}_in_window")
                 )
                 windows[feature][name] = nw.col(f"{column}_in_window")
