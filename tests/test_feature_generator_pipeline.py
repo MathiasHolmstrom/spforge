@@ -709,7 +709,11 @@ def test_feature_generator_pipeline__chains_generators_correctly(df_type, column
 
 
 @pytest.mark.parametrize("df_type", [pd.DataFrame, pl.DataFrame])
-def test_feature_generator_pipeline__future_transform_no_state_mutation(df_type, column_names):
+@pytest.mark.parametrize("replace_child", [False, True])
+@pytest.mark.parametrize("aggregate", [False, True])
+def test_feature_generator_pipeline__future_transform_no_state_mutation(
+    df_type, column_names, replace_child, aggregate
+):
     """FeatureGeneratorPipeline.future_transform should not mutate generator state."""
     data = df_type(
         {
@@ -730,10 +734,21 @@ def test_feature_generator_pipeline__future_transform_no_state_mutation(df_type,
     pipeline = FeatureGeneratorPipeline(
         feature_generators=[lag_gen],
         column_names=column_names,
+        auto_aggregate_to_team=aggregate,
     )
+
+    # Production registration replaces a seed before its owning fit. Exercise
+    # both that replacement and the enclosing serving composition after pickle.
+    if replace_child:
+        lag_gen = LagTransformer(
+            features=["points"], lag_length=2, granularity=[column_names.player_id]
+        )
+        pipeline.feature_generators[0] = lag_gen
+    pipeline = FeatureGeneratorPipeline([pipeline], column_names)
 
     # Fit on initial data
     pipeline.fit_transform(data, column_names=column_names)
+    pipeline = pickle.loads(pickle.dumps(pipeline))
 
     # Call future_transform
     future_data = df_type(
@@ -752,5 +767,7 @@ def test_feature_generator_pipeline__future_transform_no_state_mutation(df_type,
     # query did not mutate.
     assert pickle.dumps(pipeline) == fitted_state
     repeated = pipeline.future_transform(future_data)
-    assert "lag_points1" in result_future.columns
-    assert list(result_future["lag_points1"]) == list(repeated["lag_points1"])
+    assert pipeline.features_out == lag_gen.features_out
+    assert set(pipeline.features_out) <= set(result_future.columns)
+    for feature in pipeline.features_out:
+        assert list(result_future[feature]) == list(repeated[feature])

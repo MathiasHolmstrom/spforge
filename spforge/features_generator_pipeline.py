@@ -70,7 +70,14 @@ class FeatureGeneratorPipeline(FeatureGenerator):
     @property
     def features_out(self) -> list[str]:
         projection = self.output_projection
-        return projection.features_out if projection is not None else self._features_out
+        # Registered rating selection can replace children after construction.
+        # Composition outputs belong to those executable children, not a seed's
+        # cached declaration. Derive them without modifying fitted state.
+        return (
+            projection.features_out
+            if projection is not None
+            else list(chain.from_iterable(child.features_out for child in self.feature_generators))
+        )
 
     @property
     def feature_children(self) -> tuple[FeatureGenerator, ...]:
@@ -102,7 +109,7 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         if missing_cols:
             raise ValueError(f"Missing columns for auto_aggregate_to_team: {missing_cols}")
 
-        agg_cols = [c for c in self._features_out if c in df.columns]
+        agg_cols = [c for c in self.features_out if c in df.columns]
         if not agg_cols:
             return df.select(group_cols).unique().sort(group_cols)
 
