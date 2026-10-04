@@ -248,10 +248,11 @@ class LagGenerator(FeatureGenerator):
         Forward-looking features symmetrically take the last event's value.
         """
         partition = [*self.granularity, self.column_names.start_date]
+        lazy_order = order_by if isinstance(df, nw.LazyFrame) else None
         return df.with_columns(
             [
                 (nw.col(column).last() if from_last else nw.col(column).first())
-                .over(partition, order_by=order_by)
+                .over(partition, order_by=lazy_order)
                 .alias(column)
                 for column in columns
             ]
@@ -270,17 +271,14 @@ class LagGenerator(FeatureGenerator):
         if not self.granularity:
             self._df = stored_df.sort(order_by).tail(count).to_native()
             return
+        stored_df = stored_df.sort(order_by)
         self._df = (
             stored_df.with_columns(
-                nw.col(order_by[0])
-                .cum_count()
-                .over(self.granularity, order_by=order_by)
-                .alias("__row_num"),
+                nw.col(order_by[0]).cum_count().over(self.granularity).alias("__row_num"),
                 nw.col(order_by[0]).count().over(self.granularity).alias("__group_size"),
             )
             .filter((nw.col("__group_size") - nw.col("__row_num")) < count)
             .drop(["__row_num", "__group_size"])
-            .sort(order_by)
             .to_native()
         )
 
@@ -345,20 +343,6 @@ class LagGenerator(FeatureGenerator):
 
         ori_cols = [c for c in df.columns if c not in self.features_out]
 
-        sort_cols = (
-            [
-                self.column_names.start_date,
-                self.column_names.match_id,
-                self.column_names.team_id,
-                self.column_names.player_id,
-            ]
-            if self.column_names.player_id and self.column_names.player_id in df.columns
-            else [
-                self.column_names.start_date,
-                self.column_names.match_id,
-                self.column_names.team_id,
-            ]
-        )
         join_cols = (
             self.group_to_granularity if self.group_to_granularity else self.unique_constraint
         )
@@ -369,10 +353,17 @@ class LagGenerator(FeatureGenerator):
             feature_cols=features_out,
         )
 
-        transformed_df = (
-            df.select(ori_cols).join(join_frame, on=join_cols, how="left").sort(sort_cols)
+        original = df.select(ori_cols).sort("__row_index")
+        if isinstance(original, nw.LazyFrame):
+            return original.join(join_frame, on=join_cols, how="left").sort("__row_index")
+        # Join only row identities and new features; carrying every preceding
+        # pipeline output through each join repeatedly copies the wide table.
+        matched = (
+            original.select(list(dict.fromkeys(["__row_index", *join_cols])))
+            .join(join_frame, on=join_cols, how="left")
+            .sort("__row_index")
         )
-        return transformed_df.select(list(dict.fromkeys(ori_cols + features_out)))
+        return original.with_columns([matched[column] for column in features_out])
 
     def _add_opponent_features(self, df: IntoFrameT) -> IntoFrameT:
         team_features = df.group_by(
