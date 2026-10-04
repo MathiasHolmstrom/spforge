@@ -167,7 +167,11 @@ class LagTransformer(LagGenerator):
         grouped = super()._group_to_granularity_level(
             df.drop(labels), sort_col=sort_col, additional_cols=additional_cols
         )
-        keys = self.group_to_granularity
+        keys = list(
+            dict.fromkeys(
+                [*self.group_to_granularity, *((self.update_column,) if self.update_column else ())]
+            )
+        )
         for label in labels:
             # A null label is a missing observation, not a disagreeing value:
             # the event's label is its consistent observed (non-null) value.
@@ -190,8 +194,8 @@ class LagTransformer(LagGenerator):
     def _fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
         grouped = self._maybe_group(df)
         if self.column_names:
-            self._store_df(grouped, ori_df=df)
-            df_with_feats = self._generate_features(grouped, ori_df=df)
+            self._store_df(grouped)
+            df_with_feats = self._generate_features(grouped)
             # Current-batch historical predictors still need pre-update
             # evidence. Trim only after computing them, then retain the final
             # completed observations for future queries.
@@ -208,7 +212,7 @@ class LagTransformer(LagGenerator):
                 if self.group_to_granularity
                 else [*self.granularity, self.update_column]
             )
-            grouped_with_feats = self._generate_features(grouped, ori_df=df).sort("__row_index")
+            grouped_with_feats = self._generate_features(grouped).sort("__row_index")
             df = df.join(
                 grouped_with_feats.select([*join_on_cols, *self.features_out]),
                 on=join_on_cols,
@@ -247,7 +251,7 @@ class LagTransformer(LagGenerator):
             [
                 nw.col(feature)
                 .shift(lag - 1)
-                .over(self.granularity, order_by=["__state_order"])
+                .over(self.granularity)
                 .alias(f"{self.prefix}_{feature}{lag}")
                 for feature in self.features
                 for lag in range(1, self.lag_length + 1)
@@ -266,27 +270,32 @@ class LagTransformer(LagGenerator):
             .to_native()
         )
 
-    def _generate_features(self, df: IntoFrameT, ori_df: IntoFrameT) -> IntoFrameT:
+    def _generate_features(self, df: IntoFrameT) -> IntoFrameT:
         dated = bool(self.column_names and self._df is not None)
         if dated:
-            concat_df = self._concat_with_stored(group_df=df, ori_df=ori_df)
+            concat_df = self._concat_with_stored()
             order_by = self._event_order_columns(concat_df)
         else:
             order_by = ["__row_index"]
             concat_df = df
         concat_df = concat_df.sort(order_by)
+        lazy_order = order_by if isinstance(concat_df, nw.LazyFrame) else None
 
-        lag_columns = []
-        for feature_name in self.features:
-            for lag in range(1, self.lag_length + 1):
-                output_column_name = f"{self.prefix}_{feature_name}{lag}"
-                lag_columns.append(output_column_name)
-                concat_df = concat_df.with_columns(
-                    nw.col(feature_name)
-                    .shift(-lag if self.future_lag else lag)
-                    .over(self.granularity, order_by=order_by)
-                    .alias(output_column_name)
-                )
+        lag_columns = [
+            f"{self.prefix}_{feature}{lag}"
+            for feature in self.features
+            for lag in range(1, self.lag_length + 1)
+        ]
+        concat_df = concat_df.with_columns(
+            [
+                nw.col(feature)
+                .shift(-lag if self.future_lag else lag)
+                .over(self.granularity, order_by=lazy_order)
+                .alias(f"{self.prefix}_{feature}{lag}")
+                for feature in self.features
+                for lag in range(1, self.lag_length + 1)
+            ]
+        )
         if dated:
             concat_df = self._as_of_event_timestamp(
                 concat_df, lag_columns, order_by, from_last=self.future_lag

@@ -132,8 +132,8 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
         )
         grouped = self._maybe_group(df, additional_cols=add_cols)
         if self.column_names:
-            self._store_df(grouped_df=grouped, ori_df=df, additional_cols=add_cols)
-            grouped_with_feats = self._generate_features(grouped, ori_df=df)
+            self._store_df(grouped_df=grouped, additional_cols=add_cols)
+            grouped_with_feats = self._generate_features(grouped)
             # Trim only after the batch's predictors used pre-batch evidence.
             self._retain_last_events(self.window)
             self._store_binary_future_state()
@@ -145,7 +145,7 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
 
         else:
             join_on_cols = self.group_to_granularity
-            grouped_with_feats = self._generate_features(grouped, ori_df=df).sort("__row_index")
+            grouped_with_feats = self._generate_features(grouped).sort("__row_index")
             feats = [f for f in self.features_out if f not in self._weighted_features_out.values()]
             df = df.join(
                 grouped_with_feats.select([*join_on_cols, *feats]),
@@ -154,8 +154,7 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
             ).unique("__row_index")
 
         if self.update_column != self.match_id_column:
-            for feature in self._entity_features_out:
-                df = self._equalize_values_within_update_id(df, feature)
+            df = self._equalize_values_within_update_id(df, self._entity_features_out)
         if self.column_names:
             df = self._add_query_opponents(df)
         return self._add_weighted_prob(df)
@@ -220,15 +219,10 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
             how="left",
         )
 
-    def _generate_features(self, df: IntoFrameT, ori_df: IntoFrameT) -> IntoFrameT:
+    def _generate_features(self, df: IntoFrameT) -> IntoFrameT:
         dated = bool(self.column_names and self._df is not None)
         if dated:
-            add_cols = (
-                [self.binary_column, self.prob_column] if self.prob_column else [self.binary_column]
-            )
-            concat_df = self._concat_with_stored(
-                group_df=df, ori_df=ori_df, additional_cols=add_cols
-            )
+            concat_df = self._concat_with_stored()
             order_by = self._event_order_columns(concat_df)
         else:
             concat_df = df

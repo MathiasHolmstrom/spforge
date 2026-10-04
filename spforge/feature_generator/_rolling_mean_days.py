@@ -248,7 +248,10 @@ class RollingMeanDaysTransformer(LagGenerator):
             [
                 nw.col(metric)
                 .cum_sum()
-                .over(self.granularity, order_by=[self.date_column])
+                .over(
+                    self.granularity,
+                    order_by=[self.date_column] if isinstance(daily, nw.LazyFrame) else None,
+                )
                 .alias(f"__cum{metric}")
                 for metric in metrics
             ]
@@ -366,7 +369,7 @@ class RollingMeanDaysTransformer(LagGenerator):
         return df.join(query, on=keys, how="left")
 
     def _concat_with_stored_and_calculate_feats(self, df: IntoFrameT) -> IntoFrameT:
-        source = self._concat_with_stored(df) if self.column_names else df
+        source = self._concat_with_stored() if self.column_names else df
         state, totals = self._daily_cumulative_state(source)
         return self._query_day_window(source, state, totals)
 

@@ -176,70 +176,19 @@ class LagGenerator(FeatureGenerator):
 
         return df
 
-    def _concat_with_stored(
-        self,
-        group_df: IntoFrameT,
-        ori_df: IntoFrameT | None = None,
-        additional_cols: list[str] | None = None,
-    ) -> IntoFrameT:
-        df = (
-            ori_df
-            if self.update_column
-            and isinstance(ori_df, nw.DataFrame)
-            and self.group_to_granularity
-            and self.update_column not in self.group_to_granularity
-            else group_df
-        )
-
-        sort_cols = [self.column_names.start_date, self.column_names.update_match_id]
-
-        df = self._cast_history_features(df)
-
-        df = df.select([c for c in df.columns if c not in self.features_out])
-        cols = [c for c in self._df.columns if c in df.columns]
-
-        stored_df = nw.from_native(self._df)
-        if isinstance(nw.to_native(df), pl.LazyFrame) and isinstance(
-            nw.to_native(stored_df), pl.DataFrame
-        ):
-            stored_df = nw.from_native(nw.to_native(stored_df).lazy())
-        for col in stored_df.columns:
-            if col in df.columns and stored_df.schema[col] != df.schema[col]:
-                df = df.with_columns(df[col].cast(stored_df.schema[col]))
-
-        concat_df = self._concat_history_frames([stored_df, df.select(cols)]).sort(sort_cols)
-
-        if (
-            self.update_column
-            and self.group_to_granularity
-            and self.update_column not in self.group_to_granularity
-        ):
-            concat_df = self._group_to_granularity_level(
-                df=concat_df,
-                sort_col=self.column_names.start_date,
-                additional_cols=additional_cols,
-            )
-        feature_generation_constraint = self.group_to_granularity or self.unique_constraint
-        return self._unique_compatible(
-            concat_df,
-            subset=feature_generation_constraint,
-            maintain_order=True,
-        )
+    def _concat_with_stored(self) -> IntoFrameT:
+        # _store_df has already consumed this batch at the declared event
+        # grain. Adding its raw participants again both doubles the work and
+        # changes event means; future state must retain those same means.
+        stored = nw.from_native(self._df)
+        return stored.sort(self._event_order_columns(stored))
 
     def _store_df(
         self,
         grouped_df: IntoFrameT,
-        ori_df: nw.DataFrame | None = None,
         additional_cols: list[str] | None = None,
     ):
-        df = (
-            ori_df
-            if self.update_column
-            and isinstance(ori_df, nw.DataFrame)
-            and self.group_to_granularity
-            and self.update_column not in self.group_to_granularity
-            else grouped_df
-        )
+        df = grouped_df
 
         df = self._cast_history_features(df)
 
@@ -373,8 +322,13 @@ class LagGenerator(FeatureGenerator):
         if additional_cols:
             aggr_cols.extend(additional_cols)
 
+        keys = list(
+            dict.fromkeys(
+                [*self.group_to_granularity, *((self.update_column,) if self.update_column else ())]
+            )
+        )
         return (
-            df.group_by(self.group_to_granularity)
+            df.group_by(keys)
             .agg([nw.col(column).mean() for column in aggr_cols] + [nw.col(sort_col).min()])
             .sort(sort_col)
         )
@@ -589,48 +543,52 @@ class LagGenerator(FeatureGenerator):
             how="left",
         )
 
-    def _equalize_values_within_update_id(self, df: IntoFrameT, column_name: str) -> IntoFrameT:
-        df_ranked = df.with_columns(
-            [
-                nw.lit(1).alias("one"),
-            ]
-        ).with_columns(
-            [
-                nw.col("one")
-                .cum_sum()
-                .over(
-                    [self.update_column, *self.granularity],
-                    order_by=["__row_index"],
-                )
-                .alias("__game_rank")
-            ]
+    def _equalize_values_within_update_id(self, df: IntoFrameT, columns: list[str]) -> IntoFrameT:
+        keys = list(dict.fromkeys([self.update_column, *self.granularity]))
+        first_values = self._unique_compatible(
+            df.sort("__row_index").select([*keys, *columns]),
+            subset=keys,
+            maintain_order=True,
+            keep="first",
         )
 
-        first_values = df_ranked.filter(nw.col("__game_rank") == 1).select(
-            [
-                self.update_column,
-                *self.granularity,
-                nw.col(column_name).alias(column_name),
-            ]
-        )
-
-        return (
-            df.drop(column_name)
-            .join(first_values, on=[self.update_column, *self.granularity], how="left")
-            .with_columns(nw.col(column_name).alias(column_name))
-            .select(df.columns)
-        )
+        return df.drop(columns).join(first_values, on=keys, how="left").select(df.columns)
 
     def _post_features_generated(self, df: IntoFrameT) -> IntoFrameT:
         df = df.sort("__row_index")
+        keys = ["__row_index", self.match_id_column, self.update_column, *self.granularity]
+        if self.column_names:
+            keys.extend(
+                [
+                    self.column_names.team_id,
+                    self.column_names.player_id,
+                    self.column_names.start_date,
+                ]
+            )
+        keys.extend(self.unique_constraint or [])
+        narrow = df.select(
+            list(
+                dict.fromkeys(
+                    [c for c in keys if c and c in df.columns] + self._entity_features_out
+                )
+            )
+        )
         if self.update_column != self.match_id_column:
-            for feature_name in self._entity_features_out:
-                df = self._equalize_values_within_update_id(df=df, column_name=feature_name)
+            narrow = self._equalize_values_within_update_id(narrow, self._entity_features_out)
 
         if self.add_opponent:
-            return self._add_opponent_features(df).sort("__row_index")
+            narrow = self._add_opponent_features(narrow)
 
-        return df.sort("__row_index")
+        narrow = narrow.sort("__row_index")
+        if isinstance(df, nw.LazyFrame):
+            return (
+                df.drop([c for c in self.features_out if c in df.columns])
+                .join(
+                    narrow.select(["__row_index", *self.features_out]), on="__row_index", how="left"
+                )
+                .sort("__row_index")
+            )
+        return df.with_columns([narrow[column] for column in self.features_out])
 
     def reset(self) -> "LagGenerator":
         self._df = None

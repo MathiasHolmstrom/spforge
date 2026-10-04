@@ -1,7 +1,9 @@
 from typing import Literal
 
 import narwhals.stable.v2 as nw
+import numpy as np
 from narwhals.typing import IntoFrameT
+from numba import njit
 
 from spforge.data_structures import ColumnNames
 from spforge.feature_generator._base import LagGenerator
@@ -14,6 +16,32 @@ from spforge.feature_generator._utils import (
     transformation_validator,
     with_row_index_compatible,
 )
+
+
+@njit(cache=True)
+def _sum_prior_window(terms: np.ndarray, group_rows: np.ndarray, window: int) -> np.ndarray:
+    result = np.zeros_like(terms)
+    if window <= 0:
+        return result
+    capacity = 1
+    while capacity < window:
+        capacity *= 2
+    tree = np.zeros((capacity * 2, terms.shape[1]))
+    cursor = 0
+    for row in range(len(terms)):
+        if group_rows[row] == 1:
+            tree[:] = 0
+            cursor = 0
+        result[row] = tree[1]
+        leaf = capacity + cursor
+        tree[leaf] = terms[row]
+        parent = leaf // 2
+        while parent:
+            for column in range(terms.shape[1]):
+                tree[parent, column] = tree[parent * 2, column] + tree[parent * 2 + 1, column]
+            parent //= 2
+        cursor = (cursor + 1) % window
+    return result
 
 
 class RollingWindowTransformer(LagGenerator):
@@ -100,8 +128,8 @@ class RollingWindowTransformer(LagGenerator):
 
         grouped = self._maybe_group(df)
         if self.column_names:
-            self._store_df(grouped_df=grouped, ori_df=df)
-            grouped_with_feats = self._generate_features(grouped, ori_df=df)
+            self._store_df(grouped_df=grouped)
+            grouped_with_feats = self._generate_features(grouped)
             # Trim only after the batch's predictors used pre-batch evidence.
             self._retain_last_events(self.window)
             self._store_future_state()
@@ -116,7 +144,7 @@ class RollingWindowTransformer(LagGenerator):
                 if self.group_to_granularity
                 else [*self.granularity, self.update_column]
             )
-            grouped_with_feats = self._generate_features(grouped, ori_df=df).sort("__row_index")
+            grouped_with_feats = self._generate_features(grouped).sort("__row_index")
             df = df.join(
                 grouped_with_feats.select([*join_on_cols, *self.features_out]),
                 on=join_on_cols,
@@ -249,10 +277,10 @@ class RollingWindowTransformer(LagGenerator):
     def _feature_window_descriptors(self) -> list[str]:
         return [f"{feature}[window={self.window}]" for feature in self.features]
 
-    def _generate_features(self, df: IntoFrameT, ori_df: IntoFrameT) -> IntoFrameT:
+    def _generate_features(self, df: IntoFrameT) -> IntoFrameT:
         dated = bool(self.column_names and self._df is not None)
         if dated:
-            concat_df = self._concat_with_stored(group_df=df, ori_df=ori_df)
+            concat_df = self._concat_with_stored()
             order_by = self._event_order_columns(concat_df)
         else:
             concat_df = df
@@ -260,27 +288,43 @@ class RollingWindowTransformer(LagGenerator):
                 concat_df = with_row_index_compatible(concat_df, "__row_index")
             order_by = ["__row_index"]
         concat_df = concat_df.sort(order_by)
+        was_lazy = isinstance(concat_df, nw.LazyFrame)
+        if was_lazy:
+            concat_df = concat_df.collect()
 
         terms = self._window_terms()
         concat_df = concat_df.with_columns(self._term_columns(terms))
+        # Group once, then sum only each window's actual prior terms. Repeating
+        # an ordered group shift for every lag sorts the same history hundreds
+        # of times. A ring's sum tree recomputes from its current terms without
+        # subtracting cumulative sums: logarithmic updates, exact empty zeros.
+        grouped = with_row_index_compatible(concat_df, "__window_order").sort(
+            [*self.granularity, *order_by]
+        )
+        term_columns = [
+            column for feature_terms in terms.values() for column, _ in feature_terms.values()
+        ]
+        group_rows = (
+            grouped.select(nw.col(order_by[0]).cum_count().over(self.granularity))
+            .to_numpy()
+            .ravel()
+        )
+        sums = _sum_prior_window(
+            grouped.select(nw.col(term_columns).cast(nw.Float64)).to_numpy(),
+            group_rows,
+            self.window,
+        )
+        grouped = grouped.with_columns(
+            [
+                nw.new_series(f"{column}_in_window", sums[:, index], backend=grouped.implementation)
+                for index, column in enumerate(term_columns)
+            ]
+        )
+        concat_df = grouped.sort("__window_order").drop("__window_order")
         windows = {}
         for feature, feature_terms in terms.items():
             windows[feature] = {}
             for name, (column, _) in feature_terms.items():
-                # Add only the actual prior window terms. Both cumulative
-                # differences and sliding add/subtract kernels accumulate drift
-                # that can make an all-zero nonnegative window negative.
-                concat_df = concat_df.with_columns(
-                    nw.sum_horizontal(
-                        [
-                            nw.col(column)
-                            .shift(lag)
-                            .over(self.granularity, order_by=order_by)
-                            .fill_null(0)
-                            for lag in range(1, self.window + 1)
-                        ]
-                    ).alias(f"{column}_in_window")
-                )
                 windows[feature][name] = nw.col(f"{column}_in_window")
         concat_df = concat_df.with_columns(
             [
@@ -290,7 +334,7 @@ class RollingWindowTransformer(LagGenerator):
         )
         if dated:
             concat_df = self._as_of_event_timestamp(concat_df, self._entity_features_out, order_by)
-        return concat_df
+        return concat_df.lazy() if was_lazy else concat_df
 
     def _float_output(self, expr: nw.Expr, alias: str, df: IntoFrameT) -> nw.Expr:
         return expr.otherwise(numeric_null_literal(df)).cast(nw.Float64).alias(alias)

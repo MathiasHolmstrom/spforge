@@ -7,6 +7,7 @@ of one entity are updated atomically, and ties are ordered deterministically.
 
 import pickle
 
+import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
@@ -20,6 +21,70 @@ from spforge.feature_generator import (
 )
 
 COLUMNS = ColumnNames(match_id="game", team_id="team", player_id="player", start_date="start_date")
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+@pytest.mark.parametrize("kind", ["lag", "rolling"])
+def test_coarse_event_means_match_incremental_and_saved_future_state(backend, kind):
+    events, actors = 5, 4
+    values = np.random.default_rng(42).random((events, actors))
+    history = pl.DataFrame(
+        {
+            "game": np.repeat(np.arange(events), actors),
+            "series": np.repeat(np.arange(events), actors),
+            "team": np.tile(np.arange(actors), events),
+            "player": np.tile(np.arange(actors), events),
+            "position": ["role"] * (events * actors),
+            "start_date": np.repeat(pd.date_range("2023-01-01", periods=events), actors),
+            "points": values.ravel(),
+        }
+    )
+    columns = ColumnNames(
+        match_id="game",
+        team_id="team",
+        player_id="player",
+        start_date="start_date",
+        update_match_id="series",
+    )
+
+    def owner():
+        kwargs = dict(
+            features=["points"], granularity=["position"], group_to_granularity=["position", "game"]
+        )
+        return (
+            LagTransformer(lag_length=2, **kwargs)
+            if kind == "lag"
+            else RollingWindowTransformer(window=2, **kwargs)
+        )
+
+    complete = owner()
+    output = _polars(complete.fit_transform(_native(history, backend), column_names=columns))
+    means = values.mean(axis=1)
+    for event in range(1, events):
+        row = output.filter(pl.col("game") == event).row(0, named=True)
+        if kind == "lag":
+            assert row[complete.features_out[0]] == pytest.approx(means[event - 1])
+        else:
+            assert row[complete.features_out[0]] == pytest.approx(
+                means[max(0, event - 2) : event].mean()
+            )
+    incremental = owner()
+    incremental.fit_transform(_native(history.head(actors * 3), backend), column_names=columns)
+    fourth = _polars(
+        incremental.fit_transform(
+            _native(history.slice(actors * 3, actors), backend), column_names=columns
+        )
+    )
+    assert_frame = output.filter(pl.col("game") == 3).select(complete.features_out)
+    np.testing.assert_allclose(
+        fourth.select(complete.features_out).to_numpy(), assert_frame.to_numpy()
+    )
+    restored = pickle.loads(pickle.dumps(incremental))
+    future = history.tail(actors).drop("points")
+    served = _polars(restored.future_transform(_native(future, backend)))
+    expected = output.tail(actors).select(complete.features_out)
+    np.testing.assert_allclose(served.select(complete.features_out).to_numpy(), expected.to_numpy())
+
 
 OWNERS = {
     "lag": lambda: LagTransformer(features=["points"], lag_length=2, granularity=["player"]),

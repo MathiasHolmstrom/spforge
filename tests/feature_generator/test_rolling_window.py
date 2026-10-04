@@ -1,3 +1,7 @@
+import math
+import pickle
+
+import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
@@ -1224,3 +1228,83 @@ def test_window_without_known_labels_is_unknown_not_carried_from_older_window(ba
     prefix.fit_transform(native(history.head(3)), column_names=columns)
     served = _as_polars(prefix.future_transform(native(history.tail(1).drop("points", "pw"))))
     assert served["rolling_mean_points2"].to_list() == [None]
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+@pytest.mark.parametrize("aggregation", ["mean", "sum"])
+def test_long_weighted_windows_preserve_zero_and_saved_future_state(backend, aggregation):
+    rng = np.random.default_rng(42)
+    events, players, window = 340, 3, 150
+    values = rng.random((events, players))
+    values[160:] = 0
+    weights = rng.random((events, players))
+    weights[::17] = 0
+    history = pl.DataFrame(
+        {
+            "game": np.repeat(np.arange(events), players),
+            "player": np.tile(np.arange(players), events),
+            "team": np.tile(np.arange(players), events),
+            "start_date": np.repeat(pd.date_range("2023-01-01", periods=events), players),
+            "points": values.ravel(),
+            "pw": weights.ravel(),
+        }
+    )
+    columns = ColumnNames(
+        match_id="game",
+        player_id="player",
+        team_id="team",
+        start_date="start_date",
+        participation_weight="pw",
+    )
+    owner = RollingWindowTransformer(
+        features=["points"],
+        window=window,
+        granularity=["player"],
+        scale_by_participation_weight=True,
+        aggregation=aggregation,
+    )
+
+    def native(frame):
+        return frame.to_pandas() if backend == "pandas" else frame
+
+    output = _as_polars(owner.fit_transform(native(history), column_names=columns))
+    feature = owner.features_out[0]
+    expected = []
+    for event in range(events):
+        for player in range(players):
+            prior = range(max(0, event - window), event)
+            known = [i for i in prior if weights[i, player] > 0]
+            numerator = math.fsum(values[i, player] * weights[i, player] for i in known)
+            denominator = math.fsum(weights[i, player] for i in known)
+            expected.append(
+                None
+                if not known
+                else numerator / denominator
+                if aggregation == "mean"
+                else numerator
+            )
+    np.testing.assert_allclose(
+        output[feature].to_numpy(),
+        pl.Series(expected, dtype=pl.Float64).to_numpy(),
+        atol=1e-12,
+        rtol=1e-12,
+        equal_nan=True,
+    )
+    assert output.filter(pl.col("game") >= 160 + window)[feature].to_list() == [0.0] * (
+        (events - 160 - window) * players
+    )
+    restored = pickle.loads(pickle.dumps(owner))
+    snapshot = pickle.dumps(restored)
+    future = (
+        history.tail(players)
+        .drop("points", "pw")
+        .with_columns(
+            pl.lit(events).alias("game"),
+            (pl.col("start_date") + pl.duration(days=1)).alias("start_date"),
+        )
+    )
+    first = _as_polars(restored.future_transform(native(future)))
+    reordered = _as_polars(restored.future_transform(native(future.reverse()))).sort("player")
+    assert first[feature].to_list() == [0.0] * players
+    assert_frame_equal(first.sort("player"), reordered)
+    assert pickle.dumps(restored) == snapshot

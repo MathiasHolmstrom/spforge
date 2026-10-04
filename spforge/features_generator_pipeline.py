@@ -1,5 +1,7 @@
+import logging
 from collections.abc import Mapping
 from itertools import chain
+from time import perf_counter
 from typing import Any
 
 import narwhals.stable.v2 as nw
@@ -8,6 +10,8 @@ from narwhals.typing import IntoFrameT
 
 from spforge.base_feature_generator import FeatureGenerator, StatelessFeatureGenerator
 from spforge.data_structures import ColumnNames
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class FeatureGeneratorPipeline(FeatureGenerator):
@@ -209,7 +213,8 @@ class FeatureGeneratorPipeline(FeatureGenerator):
             )
         produced = set()
 
-        for transformer in self.feature_generators:
+        for index, transformer in enumerate(self.feature_generators, start=1):
+            started = perf_counter()
             pre_row_count = FeatureGeneratorPipeline._maybe_row_count(self, df)
             native_df = df.to_native()
             if historical:
@@ -229,6 +234,17 @@ class FeatureGeneratorPipeline(FeatureGenerator):
                     f"Invalid pipeline outputs: missing={sorted(missing)}, duplicate={sorted(duplicates)}"
                 )
             produced.update(transformer.features_out)
+            if historical:
+                _LOGGER.info(
+                    "%s fit %d/%d %s: rows=%s features=%d seconds=%.3f",
+                    type(self).__name__,
+                    index,
+                    len(self.feature_generators),
+                    type(transformer).__name__,
+                    pre_row_count,
+                    len(transformer.features_out),
+                    perf_counter() - started,
+                )
 
         if self.auto_aggregate_to_team:
             weights = (
