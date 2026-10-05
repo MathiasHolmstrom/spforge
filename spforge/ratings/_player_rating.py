@@ -2733,7 +2733,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             match_day_numbers=np.asarray(match_day_numbers, dtype=np.int64),
             match_update_indices=np.asarray(match_update_values, dtype=np.int64),
             player_indices=player_indices,
-            player_league_indices=np.full(state.off_rating.shape[0], -1, dtype=np.int64),
+            player_league_indices=self._state_player_league_indices(state),
             player_start_ratings=state.off_rating,
             player_defense_start_ratings=state.def_rating,
             performance=performance_values,
@@ -3059,6 +3059,16 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_league_indices[player_index] = league_index
         return player_league_indices, tuple(league_names)
 
+    @staticmethod
+    def _state_player_league_indices(state: ArrayPlayerRatingState) -> np.ndarray:
+        """Each stored player's start population as a league code (-1 without one)."""
+        codes: dict[Any, int] = {}
+        indices = np.full(state.off_rating.shape[0], -1, dtype=np.int64)
+        for player_index, league in enumerate(state.leagues):
+            if league is not None:
+                indices[player_index] = codes.setdefault(league, len(codes))
+        return indices
+
     def _encoded_player_start_ratings(
         self,
         player_league_indices: np.ndarray,
@@ -3218,6 +3228,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         player_league_indices, league_names = self._encoded_player_league_indices(
             work_df, player_indices, n_players
         )
+        # Persist each player's start population: incremental and future
+        # inference draw a new player's start rating from the same per-league
+        # population as this fit.
+        for player_index, league_index in enumerate(player_league_indices[:n_players]):
+            if league_index >= 0:
+                state.leagues[player_index] = league_names[int(league_index)]
         player_start_ratings = self._encoded_player_start_ratings(
             player_league_indices,
             league_names,
@@ -3522,7 +3538,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             match_day_numbers=np.asarray(match_day_numbers, dtype=np.int64),
             match_update_indices=np.asarray(match_update_values, dtype=np.int64),
             player_indices=np.asarray(player_indices, dtype=np.int64),
-            player_league_indices=np.full(state.off_rating.shape[0], -1, dtype=np.int64),
+            player_league_indices=self._state_player_league_indices(state),
             player_start_ratings=state.off_rating,
             player_defense_start_ratings=state.def_rating,
             performance=np.asarray(performance_values, dtype=np.float64),
