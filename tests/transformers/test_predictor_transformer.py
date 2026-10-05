@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
+from lightgbm import LGBMRegressor
 from sklearn.linear_model import LinearRegression, LogisticRegression
 
 from spforge.transformers import EstimatorTransformer
@@ -170,3 +171,25 @@ def test_estimator_transformer__classification(df_type):
         predictions = result["class_pred"].to_numpy()
 
     assert all(pred in [0, 1] for pred in predictions)
+
+
+def test_estimator_transformer__nullable_boolean_feature_reaches_lightgbm():
+    """A boolean feature with missing values is 0/1/NaN for the estimator, in fit and predict."""
+    data = pl.DataFrame(
+        {
+            "flag": [True, False, None, True, False, None] * 10,
+            "x": [float(i) for i in range(60)],
+        }
+    )
+    y = np.array(
+        [2.0 * row["x"] + (5.0 if row["flag"] else 0.0) for row in data.iter_rows(named=True)]
+    )
+    transformer = EstimatorTransformer(
+        estimator=LGBMRegressor(n_estimators=5, min_child_samples=1, verbose=-1),
+        prediction_column_name="pred",
+        features=["flag", "x"],
+    )
+    transformer.fit(data, y)
+    predictions = transformer.transform(data)["pred"]
+    assert predictions.null_count() == 0
+    assert predictions.len() == data.height

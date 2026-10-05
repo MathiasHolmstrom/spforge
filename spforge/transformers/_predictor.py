@@ -6,6 +6,19 @@ from sklearn.base import clone
 from spforge.transformers._base import PredictorTransformer
 
 
+def _estimator_frame(X, features: list[str]):
+    """Feature frame for the estimator; booleans become 0/1 with nulls as NaN.
+
+    A nullable boolean column becomes a pandas object column, which numeric
+    estimators reject. Fit and predict share this conversion.
+    """
+    frame = X.select(features)
+    booleans = [name for name, dtype in frame.schema.items() if dtype == nw.Boolean]
+    if booleans:
+        frame = frame.with_columns(nw.col(name).cast(nw.Float64) for name in booleans)
+    return frame.to_pandas()
+
+
 class EstimatorTransformer(PredictorTransformer):
     """
     Transformer that fits an estimator and appends its predictions as a new column.
@@ -27,7 +40,7 @@ class EstimatorTransformer(PredictorTransformer):
         self.features_ = list(feats)
 
         self.estimator_ = clone(self.estimator)
-        self.estimator_.fit(X=X.select(self.features_).to_pandas(), y=y)
+        self.estimator_.fit(X=_estimator_frame(X, self.features_), y=y)
         return self
 
     @nw.narwhalify
@@ -35,7 +48,7 @@ class EstimatorTransformer(PredictorTransformer):
         if self.estimator_ is None or self.features_ is None:
             raise RuntimeError("EstimatorTransformer is not fitted")
 
-        prediction = self.estimator_.predict(X=X.select(self.features_).to_pandas())
+        prediction = self.estimator_.predict(X=_estimator_frame(X, self.features_))
         return X.with_columns(
             nw.new_series(
                 name=self.prediction_column_name,
@@ -45,6 +58,7 @@ class EstimatorTransformer(PredictorTransformer):
         ).select(self.get_feature_names_out())
 
     def get_feature_names_out(self, input_features=None):
+        del input_features
         return [self.prediction_column_name]
 
     def set_output(self, *, transform=None):
