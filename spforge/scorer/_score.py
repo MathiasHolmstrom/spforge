@@ -1,6 +1,7 @@
 import datetime
 import logging
 import math
+import re
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Callable
@@ -120,6 +121,15 @@ def _expected_from_probabilities(
     if labels_arr is not None:
         return (arr @ labels_arr).tolist()
     return (arr @ np.arange(arr.shape[1], dtype=np.float64)).tolist()
+
+
+def _granularity_mask(granularity: list[str], gran_tuple: tuple):
+    """Rows of one granularity group; a missing key value is its own group."""
+    mask = None
+    for col, value in zip(granularity, gran_tuple, strict=True):
+        col_mask = nw.col(col).is_null() if value is None else nw.col(col) == nw.lit(value)
+        mask = col_mask if mask is None else (mask & col_mask)
+    return mask
 
 
 class Operator(Enum):
@@ -389,16 +399,10 @@ class BaseScorer(ABC):
 
     def _filter_to_granularity(self, df: IntoFrameT, gran_tuple: tuple) -> IntoFrameT:
         """Filter dataframe to specific granularity combination"""
-        mask = None
-        for i, col in enumerate(self.granularity):
-            col_mask = nw.col(col) == gran_tuple[i]
-            mask = col_mask if mask is None else (mask & col_mask)
-        return df.filter(mask)
+        return df.filter(_granularity_mask(self.granularity, gran_tuple))
 
     def _get_scorer_id(self) -> str:
         """Get scorer-specific identifier in snake_case. Override in subclasses if needed."""
-        import re
-
         name = self.__class__.__name__
         # Check if name is all uppercase (acronym like PWMSE)
         if name.isupper():
@@ -418,7 +422,6 @@ class BaseScorer(ABC):
 
     def _sanitize_column_name(self, name: str) -> str:
         """Replace special characters with underscores."""
-        import re
 
         return re.sub(r"[^a-zA-Z0-9_]", "_", name)
 
@@ -661,11 +664,7 @@ class PWMSE(BaseScorer):
             )
 
             for gran_tuple in granularity_tuples:
-                mask = None
-                for i, col in enumerate(self.granularity):
-                    col_mask = nw.col(col) == gran_tuple[i]
-                    mask = col_mask if mask is None else (mask & col_mask)
-                gran_df = df.filter(mask)
+                gran_df = df.filter(_granularity_mask(self.granularity, gran_tuple))
 
                 weights = (
                     np.asarray(gran_df[self.sample_weight_column].to_list(), dtype=np.float64)
@@ -1135,11 +1134,7 @@ class SklearnScorer(BaseScorer):
             granularity_tuples = [tuple(row) for row in gran_df_unique.iter_rows()]
 
             for gran_tuple in granularity_tuples:
-                mask = None
-                for i, col in enumerate(self.granularity):
-                    col_mask = nw.col(col) == nw.lit(gran_tuple[i])
-                    mask = col_mask if mask is None else (mask & col_mask)
-                gran_df = df.filter(mask)
+                gran_df = df.filter(_granularity_mask(self.granularity, gran_tuple))
 
                 preds = gran_df[self.pred_column].to_list()
                 is_probabilistic = len(preds) > 0 and isinstance(preds[0], (list, np.ndarray))
@@ -1206,9 +1201,8 @@ class OrdinalLossScorer(BaseScorer):
             )
 
         # Count targets for weights
-        from collections import Counter as _Counter
 
-        target_counts = _Counter(targets.tolist())
+        target_counts = Counter(targets.tolist())
         total = sum(cnt for val, cnt in target_counts.items() if val < class_labels[-1])
         if total <= 0:
             return 0.0

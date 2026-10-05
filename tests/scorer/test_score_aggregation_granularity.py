@@ -8,7 +8,9 @@ import pytest
 from sklearn.metrics import mean_absolute_error
 
 from spforge.scorer import (
+    Filter,
     MeanBiasScorer,
+    Operator,
     OrdinalLossScorer,
     SklearnScorer,
 )
@@ -454,8 +456,6 @@ def test_granularity_with_filters(df_type):
         },
     )
 
-    from spforge.scorer import Filter, Operator
-
     scorer = MeanBiasScorer(
         pred_column="pred",
         target="target",
@@ -492,3 +492,23 @@ def test_granularity_with_validation_column(df_type):
     # Team 2: 1 row (valid=1), 1 row filtered out (valid=0)
     assert (1,) in result
     assert (2,) in result
+
+
+def test_granularity__missing_key_value_is_scored_as_its_own_group():
+    """Rows whose granularity key is missing form their own group instead of an empty slice."""
+    df = pl.DataFrame(
+        {
+            "flag": [True, False, None, None],
+            "pred": [1.0, 2.0, 3.0, 4.0],
+            "y": [1.0, 2.0, 3.5, 4.5],
+            "is_validation": [1, 1, 1, 1],
+        }
+    )
+    scorer = SklearnScorer(
+        scorer_function=mean_absolute_error,
+        pred_column="pred",
+        target="y",
+        validation_column="is_validation",
+        granularity=["flag"],
+    )
+    assert scorer.score(df) == {(True,): 0.0, (False,): 0.0, (None,): 0.5}
