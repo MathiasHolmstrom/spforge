@@ -1161,3 +1161,98 @@ def test_staged_market_column_that_is_a_prediction_term_stays_future_required() 
     assert {"p_home", "p_draw", "p_away", "p_over", "p_under", "total_line"} <= set(
         contract.historical_only_columns
     )
+    assert contract.historical_probability_groups == (
+        ("p_home", "p_draw", "p_away"),
+        ("p_over", "p_under"),
+    )
+    assert contract.historical_positive_columns == ("total_line",)
+
+
+def test_staged_future_request_may_omit_unobserved_staged_columns() -> None:
+    rows = [
+        {
+            "game_id": game_id,
+            "date": day,
+            "team_id": team_id,
+            "player_id": f"{team_id}{index}",
+            "actual_goals": 1.0,
+            "projected": 0.5,
+            "market_weight": 1.0,
+            "actual_weight": 1.0,
+            "p_home": 0.5,
+            "p_draw": 0.25,
+            "p_away": 0.25,
+            "p_over": 0.5,
+            "p_under": 0.5,
+            "total_line": 2.5,
+            "home_side": 1.0 if team_id == "home" else -1.0,
+        }
+        for game_id, day in ((1, "2025-01-01"), (2, "2025-01-02"), (3, "2025-01-03"))
+        for team_id in ("home", "away")
+        for index in range(2)
+    ]
+    generator = StagedPlayerPerformanceRatingGenerator(
+        performance_column="actual_goals",
+        defense_performance_column="actual_goals",
+        performance_coefficients={"team_rating": 0.5, "opponent_rating": 0.5, "home_side": 0.3},
+        target_model="linear",
+        fit_intercept=False,
+        use_off_def_split=True,
+        scale_participation_weights=False,
+        auto_scale_participation_weights=False,
+        confidence_weight=0.0,
+        start_harcoded_start_rating=1.0,
+        anchor_performance_column="p_home",
+        anchor_update_weight_column="market_weight",
+        anchor_tolerance=0.0,
+        anchor_projection="goal_market_offense_defense_pair",
+        anchor_market_home_probability_column="p_home",
+        anchor_market_draw_probability_column="p_draw",
+        anchor_market_away_probability_column="p_away",
+        anchor_market_over_probability_column="p_over",
+        anchor_market_under_probability_column="p_under",
+        anchor_market_total_line_column="total_line",
+        anchor_market_home_indicator_column="home_side",
+        anchor_score_correlation=0.0,
+        post_match_performance_column="actual_goals",
+        post_match_participation_weight_column="actual_weight",
+        post_match_performance_coefficients={
+            "team_rating": 0.5,
+            "opponent_rating": 0.5,
+            "home_side": 0.3,
+        },
+        column_names=ColumnNames(
+            match_id="game_id",
+            team_id="team_id",
+            player_id="player_id",
+            start_date="date",
+            participation_weight="actual_weight",
+            defense_participation_weight="actual_weight",
+            projected_participation_weight="projected",
+        ),
+        output_suffix="goal_market",
+        non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+    )
+    frame = pl.DataFrame(rows)
+    calibrate_on_earlier_evidence(generator, frame)
+    generator.fit_transform(frame.filter(pl.col("game_id") < 3))
+    future = frame.filter(pl.col("game_id") == 3)
+    contract = generator.history_validation_contract
+
+    served = generator.future_transform(future.select(contract.future_required_columns))
+    with_nulls = generator.future_transform(
+        future.with_columns(
+            pl.lit(None, dtype=pl.Float64).alias(column)
+            for column in contract.historical_only_columns
+        )
+    )
+
+    column = "player_predicted_performance_goal_market"
+    assert served[column].to_list() == with_nulls[column].to_list()
+    assert set(served.columns).isdisjoint(contract.historical_only_columns)
+    poisoned = generator.future_transform(
+        future.with_columns(
+            pl.lit(1.0).alias(column) for column in contract.historical_only_columns
+        )
+    )
+    assert poisoned[column].to_list() == served[column].to_list()

@@ -3829,10 +3829,24 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 "Future requests must be strictly after learned calibration evidence and selected-model evidence"
             )
         self.validate_projected_exposure(pl_df)
+        # Observations an unobserved future event cannot have are read as
+        # missing, whatever a caller supplies; supplied values pass through.
+        unobserved = self._future_unobserved_feature_columns()
+        supplied = [column for column in unobserved if column in pl_df.columns]
+        request = pl_df
+        pl_df = pl_df.with_columns(
+            pl.lit(None, dtype=pl.Float64).alias(column) for column in unobserved
+        )
         self._validate_performance_features(pl_df)
         self.known_player_ids()
         self._ensure_compiled_performance_predictor()
-        result = self._future_transform(pl_df)
+        result = self._future_transform(pl_df).drop(
+            [column for column in unobserved if column not in supplied]
+        )
+        if supplied:
+            if result.height != request.height:
+                raise RuntimeError("Future rating output must keep one row per request row")
+            result = result.with_columns(request.get_column(column) for column in supplied)
         return result.lazy() if was_lazy else result
 
     def _refresh_compiled_performance_predictor(self) -> None:
@@ -3866,6 +3880,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     f"Mean {self.performance_column} must be between 0.42 and 0.58. "
                     "Either transform it manually or use a non-logistic target model"
                 )
+
+    def _future_unobserved_feature_columns(self) -> tuple[str, ...]:
+        """Performance feature columns an unobserved future event may omit (read as missing)."""
+        return ()
 
     def _validate_performance_features(self, df: pl.DataFrame) -> None:
         missing = [feature for feature in self._performance_features if feature not in df.columns]
@@ -4197,12 +4215,37 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
                 )
             )
         )
+        # The closing market is one joint fact: complete 1X2 and over/under
+        # distributions with a positive total line.
+        historical = set(completed)
+        groups = tuple(
+            group
+            for group in (
+                (
+                    self.anchor_market_home_probability_column,
+                    self.anchor_market_draw_probability_column,
+                    self.anchor_market_away_probability_column,
+                ),
+                (
+                    self.anchor_market_over_probability_column,
+                    self.anchor_market_under_probability_column,
+                ),
+            )
+            if all(column is not None and column in historical for column in group)
+        )
+        positive = tuple(
+            column
+            for column in (self.anchor_market_total_line_column,)
+            if column is not None and column in historical
+        )
         return replace(
             primary,
             historical_only_columns=completed,
             future_required_columns=tuple(
                 column for column in primary.future_required_columns if column not in completed
             ),
+            historical_probability_groups=groups,
+            historical_positive_columns=positive,
         )
 
     def __init__(
@@ -4325,6 +4368,12 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         self.anchor_projection = anchor_projection
         self._anchor_projection_mode = anchor_projection_mode
         self._anchor_updates_enabled = True
+        self.anchor_market_home_probability_column = anchor_market_home_probability_column
+        self.anchor_market_draw_probability_column = anchor_market_draw_probability_column
+        self.anchor_market_away_probability_column = anchor_market_away_probability_column
+        self.anchor_market_over_probability_column = anchor_market_over_probability_column
+        self.anchor_market_under_probability_column = anchor_market_under_probability_column
+        self.anchor_market_total_line_column = anchor_market_total_line_column
         self.anchor_market_columns = tuple(
             column
             for column in (
@@ -4454,6 +4503,12 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
                     self._performance_features,
                 )
             )
+
+    def _future_unobserved_feature_columns(self) -> tuple[str, ...]:
+        # Staged observations that are not pre-match predictor terms do not
+        # exist yet for a future event; the kernel reads them as missing.
+        contract = self.history_validation_contract
+        return () if contract is None else tuple(contract.historical_only_columns)
 
     def _extract_performance_context_values(self, source: Mapping[str, Any] | None) -> np.ndarray:
         values = dict(source or {})

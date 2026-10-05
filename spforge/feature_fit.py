@@ -81,6 +81,12 @@ class FeatureHistoryContract:
     # Context consumed when supplied, but not a mandatory source column.
     # Publication must replay it when present rather than inventing a value.
     optional_future_columns: tuple[str, ...] = ()
+    # Historical-only columns that only exist as a valid joint fact, so a
+    # counterfactual must replace them with another valid value: each group
+    # is one event's complete probability distribution (positive, summing to
+    # one), and each positive column stays strictly positive.
+    historical_probability_groups: tuple[tuple[str, ...], ...] = ()
+    historical_positive_columns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
