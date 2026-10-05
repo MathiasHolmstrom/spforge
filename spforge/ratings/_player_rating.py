@@ -4177,20 +4177,26 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         primary = super().history_validation_contract
         if primary is None:
             return None
+        # Staged observations update history only after the primary prediction,
+        # so they are not context for an unobserved future event. A staged
+        # column the primary predictor also reads (e.g. a home indicator that is
+        # both a market input and a prediction term) stays future-required.
+        predictor_terms = set(self.performance_predictor.coefficients)
+        staged = (
+            self.anchor_performance_column,
+            self.anchor_update_weight_column,
+            *self.anchor_market_columns,
+            self.post_match_performance_column,
+            self.post_match_participation_weight_column,
+        )
         completed = tuple(
             dict.fromkeys(
                 (
                     *primary.historical_only_columns,
-                    self.anchor_performance_column,
-                    self.anchor_update_weight_column,
-                    *self.anchor_market_columns,
-                    self.post_match_performance_column,
-                    self.post_match_participation_weight_column,
+                    *(column for column in staged if column not in predictor_terms),
                 )
             )
         )
-        # Staged observations update history only after the primary prediction.
-        # They are not required context for an unobserved future event.
         return replace(
             primary,
             historical_only_columns=completed,
