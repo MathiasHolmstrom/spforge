@@ -8,7 +8,7 @@
 - Preserve both rating/performance-rating and estimator tuner surfaces. Consult
   `_default_search_spaces.py`, public exports, and current tests rather than a
   copied parameter catalog.
-- Failed or non-finite trials receive the direction-appropriate worst score so
-  the study can continue; configuration errors should still fail before trials.
+- A failed or non-finite trial stops the study immediately; never record it as
+  a worst score and keep sampling. Configuration errors fail before trials.
 - Test meaningful behavior such as isolation, persistence, parallel execution,
   search-space validation, and pandas/Polars compatibility where applicable.

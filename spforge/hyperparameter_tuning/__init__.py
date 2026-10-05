@@ -9,7 +9,6 @@ from spforge.hyperparameter_tuning._default_search_spaces import (
     get_default_team_rating_search_space,
 )
 from spforge.hyperparameter_tuning._performance_rating_tuner import (
-    NonFiniteTrialLossError,
     PerformanceRatingTuner,
     PerformanceRatingTunerResult,
     PerformanceRatingValidationData,
@@ -25,7 +24,6 @@ from spforge.hyperparameter_tuning._tuner import (
 )
 
 __all__ = [
-    "NonFiniteTrialLossError",
     "RatingHyperparameterTuner",
     "PerformanceRatingTuner",
     "PerformanceRatingTunerResult",
