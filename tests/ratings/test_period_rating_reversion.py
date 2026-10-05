@@ -220,3 +220,59 @@ def test_reversion_columns_are_required_exactly_when_reversion_changes_ratings()
     assert "season" in contract.future_required_columns
     with pytest.raises(ValueError, match="season"):
         reverting.fit_transform(history.drop("season"))
+
+
+def _transition_generator(shifts: dict[str, float]) -> PlayerPerformanceRatingGenerator:
+    generator = _generator(1.0)
+    generator.rating_transition_shift_column = "bucket"
+    generator.rating_transition_shifts = dict(shifts)
+    return generator
+
+
+def _bucketed(frame: pl.DataFrame) -> pl.DataFrame:
+    return frame.with_columns(
+        pl.when(pl.col("player") == "high").then(pl.lit("X")).otherwise(pl.lit("Y")).alias("bucket")
+    )
+
+
+def test_transition_shift_moves_a_rating_once_when_it_enters_a_new_period():
+    history = _bucketed(_history())
+    shifted = _fit(_transition_generator({"X": 0.2, "Y": 0.0}), history)
+    neutral = _fit(_transition_generator({"X": 0.0, "Y": 0.0}), history)
+    gap = (
+        shifted.select("player", "game", "player_off_rating_perf")
+        .join(
+            neutral.select("player", "game", pl.col("player_off_rating_perf").alias("neutral")),
+            on=["player", "game"],
+        )
+        .with_columns((pl.col("player_off_rating_perf") - pl.col("neutral")).alias("gap"))
+    )
+    by_key = {(row["player"], row["game"]): row["gap"] for row in gap.to_dicts()}
+    # The first period has no transition; entering 2021 adds exactly the bucket's shift.
+    assert by_key[("high", "2020-1")] == pytest.approx(0.0)
+    assert by_key[("high", "2020-2")] == pytest.approx(0.0)
+    assert by_key[("high", "2021-1")] == pytest.approx(0.2)
+    assert all(
+        value == pytest.approx(0.0) for (player, _), value in by_key.items() if player == "low"
+    )
+
+
+def test_transition_shift_serves_the_same_new_period_rating_as_history():
+    history = _bucketed(_history())
+    historical = _fit(_transition_generator({"X": 0.2, "Y": -0.1}), history)
+    generator = _transition_generator({"X": 0.2, "Y": -0.1})
+    _fit(generator, history.filter(pl.col("season") < 2022))
+    restored = pickle.loads(pickle.dumps(generator))
+    future = history.filter(pl.col("season") == 2022).drop("perf", "opportunities")
+    served = restored.future_transform(future).sort("player")["player_off_rating_perf"].to_list()
+    expected = (
+        historical.filter(pl.col("game") == "2022-1")
+        .sort("player")["player_off_rating_perf"]
+        .to_list()
+    )
+    assert served == pytest.approx(expected)
+
+
+def test_an_undeclared_transition_bucket_is_rejected():
+    with pytest.raises(ValueError, match="without a declared shift"):
+        _fit(_transition_generator({"X": 0.2}), _bucketed(_history()))

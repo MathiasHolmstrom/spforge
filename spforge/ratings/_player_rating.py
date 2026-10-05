@@ -5,7 +5,7 @@ import copy
 import json
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -127,6 +127,7 @@ class EncodedPredictionSampleInput:
     extra_values: np.ndarray
     rating_reversion_period: np.ndarray
     rating_reversion_count: np.ndarray
+    rating_transition_code: np.ndarray
     n_players: int
 
 
@@ -209,6 +210,11 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
       - player offense vs opponent TEAM defense
       - player defense vs opponent TEAM offense
     """
+
+    # Optional period-transition shifts; a fitted state saved without them has none.
+    rating_transition_shift_column: str | None = None
+    rating_transition_shifts: dict[str, float] = {}  # noqa: RUF012 - replaced per instance
+    defense_rating_transition_shifts: dict[str, float] = {}  # noqa: RUF012 - replaced per instance
 
     @property
     def start_harcoded_start_rating(self) -> float | None:
@@ -1185,6 +1191,11 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             count_column = self.rating_reversion_count_column
             if count_column in df.columns and count_column not in player_stat_cols:
                 player_stat_cols.append(count_column)
+            transition_column = self.rating_transition_shift_column
+            if transition_column is not None:
+                if transition_column not in df.columns:
+                    raise ValueError(f"Missing rating transition column: {transition_column}")
+                player_stat_cols.append(transition_column)
 
         player_stat_cols = list(dict.fromkeys(player_stat_cols))
         df = df.with_columns(pl.struct(player_stat_cols).alias(PLAYER_STATS))
@@ -1372,6 +1383,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_reversion_lookback_periods: int = 3,
         rating_reversion_min_periods: int = 2,
         rating_reversion_min_count: float = 0.0,
+        rating_transition_shift_column: str | None = None,
+        rating_transition_shifts: dict[str, float] | None = None,
+        defense_rating_transition_shifts: dict[str, float] | None = None,
         calibration_state: PerformanceRatingCalibration | None = None,
         selection_evidence: PerformanceRatingSelectionEvidence | None = None,
         **kwargs: Any,
@@ -1483,6 +1497,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self.rating_reversion_lookback_periods = int(rating_reversion_lookback_periods)
         self.rating_reversion_min_periods = int(rating_reversion_min_periods)
         self.rating_reversion_min_count = float(rating_reversion_min_count)
+        self.rating_transition_shift_column = rating_transition_shift_column
+        self.rating_transition_shifts = dict(rating_transition_shifts or {})
+        self.defense_rating_transition_shifts = dict(defense_rating_transition_shifts or {})
         self._validate_rating_reversion_config()
         self._array_period_reversion_state: EncodedPeriodReversionState | None = None
         self._rating_reversion_period_codes: dict[Any, int] = {}
@@ -1652,6 +1669,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 cn.projected_defense_participation_weight,
                 self.defense_position_group_column,
                 self.rating_reversion_period_column if self.rating_reversion_enabled else None,
+                self.rating_transition_shift_column,
             )
             if column
         )
@@ -1905,7 +1923,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
     @property
     def rating_reversion_enabled(self) -> bool:
-        return self.rating_reversion_retention < 1.0
+        # Period transitions are tracked whenever they can change a rating:
+        # reversion toward the lookback anchor or a declared transition shift.
+        return (
+            self.rating_reversion_retention < 1.0 or self.rating_transition_shift_column is not None
+        )
 
     @property
     def rating_reversion_configured(self) -> bool:
@@ -1932,6 +1954,49 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise ValueError(
                 "rating reversion period and count columns are required when reversion is enabled"
             )
+        if self.rating_transition_shift_column is None and (
+            self.rating_transition_shifts or self.defense_rating_transition_shifts
+        ):
+            raise ValueError("rating transition shifts require rating_transition_shift_column")
+        for shifts in (self.rating_transition_shifts, self.defense_rating_transition_shifts):
+            if any(not math.isfinite(float(value)) for value in shifts.values()):
+                raise ValueError("rating transition shifts must be finite")
+
+    def _rating_transition_bucket_keys(self) -> tuple[str, ...]:
+        return tuple(
+            sorted(set(self.rating_transition_shifts) | set(self.defense_rating_transition_shifts))
+        )
+
+    def _encode_rating_transition_codes(self, values: Sequence[Any]) -> np.ndarray:
+        """Bucket index of each occurrence's declared transition value; -1 for null or no column.
+
+        Every non-null value must be a declared bucket: an undeclared bucket
+        would silently receive no shift.
+        """
+        if self.rating_transition_shift_column is None:
+            return np.full(len(values), -1, dtype=np.int64)
+        index = {
+            key: position for position, key in enumerate(self._rating_transition_bucket_keys())
+        }
+        unknown = sorted(
+            {str(value) for value in values if value is not None and str(value) not in index}
+        )
+        if unknown:
+            raise ValueError(f"rating transition buckets without a declared shift: {unknown}")
+        return np.asarray(
+            [-1 if value is None else index[str(value)] for value in values], dtype=np.int64
+        )
+
+    def _encoded_rating_transition_codes(self, df: pl.DataFrame) -> np.ndarray:
+        if self.rating_transition_shift_column is None:
+            return np.full(df.height, -1, dtype=np.int64)
+        if self.rating_transition_shift_column not in df.columns:
+            raise ValueError(
+                f"Missing rating transition column: {self.rating_transition_shift_column}"
+            )
+        return self._encode_rating_transition_codes(
+            df[self.rating_transition_shift_column].to_list()
+        )
 
     def _new_period_reversion_state(self, n_players: int) -> EncodedPeriodReversionState:
         lookback = self.rating_reversion_lookback_periods
@@ -2016,11 +2081,24 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state: EncodedPeriodReversionState,
         period: np.ndarray,
         count: np.ndarray,
+        transition_code: np.ndarray,
     ) -> dict[str, Any]:
         self._validate_rating_reversion_config()
+        # Shift values are read from the current parameters on every call, so a
+        # tuning trial evaluates its own shifts on shared encoded codes.
+        keys = self._rating_transition_bucket_keys()
         return {
             "rating_reversion_period": period,
             "rating_reversion_count": count,
+            "rating_transition_code": transition_code,
+            "rating_transition_off_shifts": np.asarray(
+                [float(self.rating_transition_shifts.get(key, 0.0)) for key in keys],
+                dtype=np.float64,
+            ),
+            "rating_transition_def_shifts": np.asarray(
+                [float(self.defense_rating_transition_shifts.get(key, 0.0)) for key in keys],
+                dtype=np.float64,
+            ),
             "reversion_current_period": state.current_period,
             "reversion_current_period_count": state.current_period_count,
             "reversion_current_period_off_rating_sum": (state.current_period_off_rating_sum),
@@ -2239,6 +2317,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 reversion_state,
                 prepared_input.rating_reversion_period,
                 prepared_input.rating_reversion_count,
+                prepared_input.rating_transition_code,
             ),
             **self._encoded_kernel_start_rating_kwargs(),
             **self._rating_update_propagation_kwargs(),
@@ -2321,6 +2400,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 reversion_state,
                 prepared_input.rating_reversion_period,
                 prepared_input.rating_reversion_count,
+                prepared_input.rating_transition_code,
             ),
             **self._encoded_kernel_start_rating_kwargs(),
             **self._rating_update_propagation_kwargs(),
@@ -2385,6 +2465,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 reversion_state,
                 prepared_input.rating_reversion_period,
                 prepared_input.rating_reversion_count,
+                prepared_input.rating_transition_code,
             ),
             **self._encoded_kernel_start_rating_kwargs(),
             **self._rating_update_propagation_kwargs(),
@@ -2685,6 +2766,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 reversion_state,
                 rating_reversion_period,
                 rating_reversion_count,
+                self._encoded_rating_transition_codes(work_df),
             ),
             **self._encoded_kernel_start_rating_kwargs(),
             **self._rating_update_propagation_kwargs(),
@@ -2945,6 +3027,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             extra_values=extra_values,
             rating_reversion_period=rating_reversion_period,
             rating_reversion_count=rating_reversion_count,
+            rating_transition_code=self._encoded_rating_transition_codes(work_df),
             n_players=n_players,
         )
 
@@ -3193,6 +3276,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 reversion_state,
                 rating_reversion_period,
                 rating_reversion_count,
+                self._encoded_rating_transition_codes(work_df),
             ),
             **self._encoded_kernel_start_rating_kwargs(),
             **self._rating_update_propagation_kwargs(),
@@ -3324,6 +3408,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         extra_rows: list[np.ndarray] = []
         rating_reversion_period_values: list[int] = []
         rating_reversion_count_values: list[float] = []
+        rating_transition_values: list[Any] = []
 
         for match_index, row in enumerate(rows):
             day_number = int(row["__day_number"])
@@ -3414,6 +3499,16 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     else:
                         rating_reversion_period_values.append(0)
                         rating_reversion_count_values.append(0.0)
+                    if self.rating_transition_shift_column is not None:
+                        if self.rating_transition_shift_column not in team_player:
+                            raise ValueError(
+                                f"Missing rating transition column: {self.rating_transition_shift_column}"
+                            )
+                        rating_transition_values.append(
+                            team_player[self.rating_transition_shift_column]
+                        )
+                    else:
+                        rating_transition_values.append(None)
 
         reversion_state = self._ensure_array_period_reversion_state(
             self._array_player_state.off_rating.shape[0]
@@ -3462,6 +3557,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 reversion_state,
                 np.asarray(rating_reversion_period_values, dtype=np.int64),
                 np.asarray(rating_reversion_count_values, dtype=np.float64),
+                self._encode_rating_transition_codes(rating_transition_values),
             ),
             **self._encoded_kernel_start_rating_kwargs(),
             **self._rating_update_propagation_kwargs(),
