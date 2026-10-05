@@ -193,3 +193,21 @@ def test_estimator_transformer__nullable_boolean_feature_reaches_lightgbm():
     predictions = transformer.transform(data)["pred"]
     assert predictions.null_count() == 0
     assert predictions.len() == data.height
+
+
+def test_estimator_transformer__nullable_boolean_object_column_from_pandas():
+    """A pandas object column of True/False/None (a converted nullable boolean) also reaches LightGBM."""
+    data = pd.DataFrame(
+        {
+            "flag": pd.Series([True, False, None, True, False, None] * 10, dtype="object"),
+            "x": [float(i) for i in range(60)],
+        }
+    )
+    y = 2.0 * data["x"].to_numpy() + np.where(data["flag"] == True, 5.0, 0.0)  # noqa: E712
+    transformer = EstimatorTransformer(
+        estimator=LGBMRegressor(n_estimators=5, min_child_samples=1, verbose=-1),
+        prediction_column_name="pred",
+        features=["flag", "x"],
+    )
+    transformer.fit(data, y)
+    assert transformer.transform(data)["pred"].notna().all()

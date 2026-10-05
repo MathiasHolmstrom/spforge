@@ -1,6 +1,8 @@
 from typing import Any
 
 import narwhals.stable.v2 as nw
+import numpy as np
+import pandas as pd
 from sklearn.base import clone
 
 from spforge.transformers._base import PredictorTransformer
@@ -9,14 +11,23 @@ from spforge.transformers._base import PredictorTransformer
 def _estimator_frame(X, features: list[str]):
     """Feature frame for the estimator; booleans become 0/1 with nulls as NaN.
 
-    A nullable boolean column becomes a pandas object column, which numeric
-    estimators reject. Fit and predict share this conversion.
+    A boolean column with missing values is a pandas object column, which
+    numeric estimators reject. Fit and predict share this conversion, whether
+    the input arrives as a polars or an already-converted pandas frame.
     """
-    frame = X.select(features)
-    booleans = [name for name, dtype in frame.schema.items() if dtype == nw.Boolean]
-    if booleans:
-        frame = frame.with_columns(nw.col(name).cast(nw.Float64) for name in booleans)
-    return frame.to_pandas()
+    frame = X.select(features).to_pandas()
+    for name in frame.columns:
+        column = frame[name]
+        if pd.api.types.is_bool_dtype(column.dtype):
+            frame[name] = column.astype("boolean").astype("float64")
+        elif pd.api.types.is_object_dtype(column.dtype):
+            present = column.dropna()
+            if (
+                not present.empty
+                and present.map(lambda value: isinstance(value, (bool, np.bool_))).all()
+            ):
+                frame[name] = column.astype("boolean").astype("float64")
+    return frame
 
 
 class EstimatorTransformer(PredictorTransformer):
