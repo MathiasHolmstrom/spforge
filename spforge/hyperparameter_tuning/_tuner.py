@@ -217,34 +217,28 @@ class RatingHyperparameterTuner:
         Returns:
             Score value (float)
         """
-        try:
-            copied_gen = copy.deepcopy(self.rating_generator)
+        copied_gen = copy.deepcopy(self.rating_generator)
 
-            for param_name, param_value in self.fixed_params.items():
-                _set_nested_param(copied_gen, param_name, param_value)
+        for param_name, param_value in self.fixed_params.items():
+            _set_nested_param(copied_gen, param_name, param_value)
 
-            trial_params = self._suggest_params(trial, search_space)
+        trial_params = self._suggest_params(trial, search_space)
 
-            for param_name, param_value in trial_params.items():
-                _set_nested_param(copied_gen, param_name, param_value)
+        for param_name, param_value in trial_params.items():
+            _set_nested_param(copied_gen, param_name, param_value)
 
-            df_with_features = copied_gen.fit_transform(df)
+        df_with_features = copied_gen.fit_transform(df)
 
-            validation_df = self.cross_validator.generate_validation_df(df_with_features)
+        validation_df = self.cross_validator.generate_validation_df(df_with_features)
 
-            score = self.scorer.score(validation_df)
+        score = self.scorer.score(validation_df)
 
-            score_value = self._aggregate_score(score)
+        score_value = self._aggregate_score(score)
 
-            if math.isnan(score_value) or math.isinf(score_value):
-                logger.warning(f"Trial {trial.number} returned invalid score: {score_value}")
-                return float("inf") if self.direction == "minimize" else float("-inf")
+        if not math.isfinite(score_value):
+            raise ValueError(f"Trial {trial.number} returned a non-finite score: {score_value}")
 
-            return score_value
-
-        except Exception as e:
-            logger.warning(f"Trial {trial.number} failed with error: {e}")
-            return float("inf") if self.direction == "minimize" else float("-inf")
+        return score_value
 
     def _suggest_params(
         self, trial: optuna.Trial, search_space: dict[str, ParamSpec]
@@ -750,38 +744,30 @@ class EstimatorHyperparameterTuner:
         fixed_params: dict[str, Any] | None = None,
         stage: str = "joint",
     ) -> float:
-        try:
-            trial_params = self._suggest_params(trial, search_space)
-            trial.set_user_attr("tuning_stage", stage)
-            trial.set_user_attr("fixed_params", fixed_params or {})
+        trial_params = self._suggest_params(trial, search_space)
+        trial.set_user_attr("tuning_stage", stage)
+        trial.set_user_attr("fixed_params", fixed_params or {})
 
-            copied_estimator = copy.deepcopy(self.estimator)
-            copied_estimator.set_params(**trial_params, **(fixed_params or {}))
+        copied_estimator = copy.deepcopy(self.estimator)
+        copied_estimator.set_params(**trial_params, **(fixed_params or {}))
 
-            cv = copy.deepcopy(self.cross_validator)
-            cv.estimator = copied_estimator
+        cv = copy.deepcopy(self.cross_validator)
+        cv.estimator = copied_estimator
 
-            def report_fold(fold_df: IntoFrameT, fold_index: int) -> None:
-                fold_score = RatingHyperparameterTuner._aggregate_score(self.scorer.score(fold_df))
-                trial.report(fold_score, fold_index)
-                if trial.should_prune():
-                    raise optuna.TrialPruned(f"Pruned after chronological fold {fold_index + 1}")
+        def report_fold(fold_df: IntoFrameT, fold_index: int) -> None:
+            fold_score = RatingHyperparameterTuner._aggregate_score(self.scorer.score(fold_df))
+            trial.report(fold_score, fold_index)
+            if trial.should_prune():
+                raise optuna.TrialPruned(f"Pruned after chronological fold {fold_index + 1}")
 
-            validation_df = cv.generate_validation_df(df, fold_callback=report_fold)
-            score = self.scorer.score(validation_df)
-            score_value = RatingHyperparameterTuner._aggregate_score(score)
+        validation_df = cv.generate_validation_df(df, fold_callback=report_fold)
+        score = self.scorer.score(validation_df)
+        score_value = RatingHyperparameterTuner._aggregate_score(score)
 
-            if math.isnan(score_value) or math.isinf(score_value):
-                logger.warning(f"Trial {trial.number} returned invalid score: {score_value}")
-                return float("inf") if self.direction == "minimize" else float("-inf")
+        if not math.isfinite(score_value):
+            raise ValueError(f"Trial {trial.number} returned a non-finite score: {score_value}")
 
-            return score_value
-
-        except optuna.TrialPruned:
-            raise
-        except Exception as e:
-            logger.warning(f"Trial {trial.number} failed with error: {e}")
-            return float("inf") if self.direction == "minimize" else float("-inf")
+        return score_value
 
     def _suggest_params(
         self, trial: optuna.Trial, search_space: dict[str, ParamSpec]

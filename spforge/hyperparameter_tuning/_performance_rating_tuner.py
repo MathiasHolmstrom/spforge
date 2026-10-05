@@ -291,45 +291,40 @@ class PerformanceRatingTuner:
         search_space: dict[str, ParamSpec],
         validation_data: PerformanceRatingValidationData,
     ) -> float:
-        try:
-            copied_gen = copy.deepcopy(self.rating_generator)
-            for name, value in self.fixed_params.items():
-                _set_nested_param(copied_gen, name, value)
-            for name, spec in search_space.items():
-                _set_nested_param(copied_gen, name, spec.suggest(trial, name))
+        copied_gen = copy.deepcopy(self.rating_generator)
+        for name, value in self.fixed_params.items():
+            _set_nested_param(copied_gen, name, value)
+        for name, spec in search_space.items():
+            _set_nested_param(copied_gen, name, spec.suggest(trial, name))
 
-            optimizer = PredictedPerformanceOptimizer(
-                rating_generator=copied_gen,
-                loss=self.validation_loss,
-                fit_features=self.fit_features,
-                fit_intercept=self.fit_intercept,
-                sample_target=self.optimizer_sample_target,
-                **self.optimizer_kwargs,
+        optimizer = PredictedPerformanceOptimizer(
+            rating_generator=copied_gen,
+            loss=self.validation_loss,
+            fit_features=self.fit_features,
+            fit_intercept=self.fit_intercept,
+            sample_target=self.optimizer_sample_target,
+            **self.optimizer_kwargs,
+        )
+        opt_result = optimizer.optimize(train)
+        train_loss = float(opt_result.loss_history[-1]) if opt_result.loss_history else math.inf
+
+        trial.set_user_attr("train_loss", train_loss)
+        trial.set_user_attr("coefficients", dict(opt_result.coefficients))
+        trial.set_user_attr("intercept", float(opt_result.intercept))
+        trial.set_user_attr(
+            "calibration_state", opt_result.rating_generator.calibration_state.to_dict()
+        )
+
+        validation_loss = self._evaluate_on_prepared_validation(
+            opt_result.rating_generator,
+            validation_data,
+        )
+
+        if not math.isfinite(validation_loss):
+            raise ValueError(
+                f"Trial {trial.number} returned a non-finite validation loss: {validation_loss}"
             )
-            opt_result = optimizer.optimize(train)
-            train_loss = float(opt_result.loss_history[-1]) if opt_result.loss_history else math.inf
-
-            trial.set_user_attr("train_loss", train_loss)
-            trial.set_user_attr("coefficients", dict(opt_result.coefficients))
-            trial.set_user_attr("intercept", float(opt_result.intercept))
-            trial.set_user_attr(
-                "calibration_state", opt_result.rating_generator.calibration_state.to_dict()
-            )
-
-            validation_loss = self._evaluate_on_prepared_validation(
-                opt_result.rating_generator,
-                validation_data,
-            )
-
-            if math.isnan(validation_loss) or math.isinf(validation_loss):
-                logger.warning(
-                    f"Trial {trial.number} returned invalid validation loss: {validation_loss}"
-                )
-                return float("inf")
-            return validation_loss
-        except Exception as exc:
-            logger.warning(f"Trial {trial.number} failed: {exc}")
-            return float("inf")
+        return validation_loss
 
     def prepare_validation_data(
         self,

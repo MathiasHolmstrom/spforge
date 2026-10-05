@@ -5,7 +5,8 @@ import optuna
 import pandas as pd
 import polars as pl
 import pytest
-from sklearn.dummy import DummyClassifier
+from sklearn.dummy import DummyClassifier, DummyRegressor
+from sklearn.metrics import log_loss, mean_squared_error
 
 from spforge import (
     AutoPipeline,
@@ -20,7 +21,7 @@ from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
     TeamRatingGenerator,
 )
-from spforge.scorer import MeanBiasScorer, OrdinalLossScorer
+from spforge.scorer import MeanBiasScorer, SklearnScorer
 
 
 @pytest.fixture
@@ -52,7 +53,8 @@ def sample_player_df_pd(player_column_names):
                     "tid": tid,
                     "mid": mid,
                     "date": date,
-                    "perf": perf + np.random.normal(0, 0.1),
+                    "perf": (value := perf + np.random.normal(0, 0.1)),
+                    "won": int(value > 0.5),
                     "pw": 1.0,
                     "minutes": 30.0,
                 }
@@ -67,11 +69,14 @@ def sample_player_df_pl(sample_player_df_pd):
 
 
 @pytest.fixture
-def player_rating_generator(player_column_names):
-    return PlayerPerformanceRatingGenerator(
+def player_rating_generator(player_column_names, sample_player_df_pl):
+    generator = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=player_column_names,
     )
+    # Tuning varies history dynamics; initialization is learned beforehand on earlier evidence.
+    generator.fit_calibration(sample_player_df_pl.filter(pl.col("mid").is_in(["M0", "M1"])))
+    return generator
 
 
 @pytest.fixture
@@ -84,7 +89,7 @@ def cross_validator(player_rating_generator):
     return MatchKFoldCrossValidator(
         match_id_column_name="mid",
         date_column_name="date",
-        target_column="perf",
+        target_column="won",
         estimator=pipeline,
         prediction_column_name="perf_pred",
         n_splits=2,
@@ -94,10 +99,10 @@ def cross_validator(player_rating_generator):
 
 @pytest.fixture
 def scorer():
-    return OrdinalLossScorer(
+    return SklearnScorer(
+        scorer_function=log_loss,
         pred_column="perf_pred",
-        target="perf",
-        classes=[0, 1],
+        target="won",
         validation_column="is_validation",
     )
 
@@ -202,7 +207,7 @@ def test_direction_maximize__returns_higher_score(
     """Test that maximize direction attempts to find higher scores."""
     scorer_max = MeanBiasScorer(
         pred_column="perf_pred",
-        target="perf",
+        target="won",
         validation_column="is_validation",
     )
 
@@ -289,10 +294,10 @@ def test_param_spec__suggests_bool_correctly():
 
 def test_scorer_dict__aggregates_to_mean(player_rating_generator, sample_player_df_pd):
     """Test that dict scores from granular scorers are aggregated to mean."""
-    scorer_granular = OrdinalLossScorer(
+    scorer_granular = SklearnScorer(
+        scorer_function=log_loss,
         pred_column="perf_pred",
-        target="perf",
-        classes=[0, 1],
+        target="won",
         validation_column="is_validation",
         granularity=["tid"],
     )
@@ -305,7 +310,7 @@ def test_scorer_dict__aggregates_to_mean(player_rating_generator, sample_player_
     cv = MatchKFoldCrossValidator(
         match_id_column_name="mid",
         date_column_name="date",
-        target_column="perf",
+        target_column="won",
         estimator=pipeline,
         prediction_column_name="perf_pred",
         n_splits=2,
@@ -384,7 +389,7 @@ def test_team_rating_generator__works_correctly():
     )
 
     pipeline = AutoPipeline(
-        estimator=DummyClassifier(strategy="prior"),
+        estimator=DummyRegressor(strategy="mean"),
         estimator_features=rating_gen.features_out,
     )
 
@@ -398,10 +403,10 @@ def test_team_rating_generator__works_correctly():
         features=pipeline.required_features,
     )
 
-    scorer = OrdinalLossScorer(
+    scorer = SklearnScorer(
+        scorer_function=mean_squared_error,
         pred_column="perf_pred",
         target="perf",
-        classes=[0, 1],
         validation_column="is_validation",
     )
 
@@ -480,7 +485,7 @@ def test_exclude_params__removes_from_search(
 
     result = tuner.optimize(sample_player_df_pd)
 
-    assert "use_off_def_split" not in result.best_params
+    assert "confidence_weight" not in result.best_params
     assert "confidence_weight" not in result.best_params
     assert "rating_change_multiplier_offense" in result.best_params
 
@@ -494,14 +499,14 @@ def test_fixed_params__applies_values_without_tuning(
         cross_validator=cross_validator,
         scorer=scorer,
         direction="minimize",
-        fixed_params={"use_off_def_split": False},
+        fixed_params={"confidence_weight": 0.5},
         n_trials=3,
         show_progress_bar=False,
     )
 
     result = tuner.optimize(sample_player_df_pd)
 
-    assert "use_off_def_split" not in result.best_params
+    assert "confidence_weight" not in result.best_params
 
 
 def test_param_ranges__unknown_param_raises_error(
@@ -554,7 +559,7 @@ def test_combined_api__param_ranges_exclude_fixed(
             "rating_change_multiplier_offense": (10.0, 150.0),
         },
         exclude_params=["start_league_quantile"],
-        fixed_params={"use_off_def_split": False},
+        fixed_params={"confidence_value_denom": 50.0},
         n_trials=3,
         show_progress_bar=False,
     )
@@ -564,7 +569,7 @@ def test_combined_api__param_ranges_exclude_fixed(
     assert 0.2 <= result.best_params["confidence_weight"] <= 1.0
     assert 10.0 <= result.best_params["rating_change_multiplier_offense"] <= 150.0
     assert "start_league_quantile" not in result.best_params
-    assert "use_off_def_split" not in result.best_params
+    assert "confidence_value_denom" not in result.best_params
 
 
 def test_default_search_space__excludes_performance_predictor_and_team_start(
