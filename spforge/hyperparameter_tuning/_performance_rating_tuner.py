@@ -38,6 +38,16 @@ logger = logging.getLogger(__name__)
 _PROBABILITY_EPSILON = 1e-12
 _VALIDATION_MARKER = "__pft_is_validation__"
 
+
+class NonFiniteTrialLossError(ValueError):
+    """One trial's parameters produced a non-finite validation loss.
+
+    Unlike a broken objective, this is a property of the sampled parameters: a
+    caller with a bounded finite-trial budget may record it as a failed trial
+    and keep sampling.
+    """
+
+
 _FORBIDDEN_OPTIMIZER_KWARGS = (
     "rating_generator",
     "loss",
@@ -321,7 +331,7 @@ class PerformanceRatingTuner:
         )
 
         if not math.isfinite(validation_loss):
-            raise ValueError(
+            raise NonFiniteTrialLossError(
                 f"Trial {trial.number} returned a non-finite validation loss: {validation_loss}"
             )
         return validation_loss
