@@ -211,3 +211,17 @@ def test_estimator_transformer__nullable_boolean_object_column_from_pandas():
     )
     transformer.fit(data, y)
     assert transformer.transform(data)["pred"].notna().all()
+
+
+def test_estimator_transformer__all_missing_object_column_is_nan():
+    """A boolean feature that is missing in every training row is NaN, not an object column."""
+    data = pd.DataFrame(
+        {"flag": pd.Series([None] * 60, dtype="object"), "x": [float(i) for i in range(60)]}
+    )
+    transformer = EstimatorTransformer(
+        estimator=LGBMRegressor(n_estimators=5, min_child_samples=1, verbose=-1),
+        prediction_column_name="pred",
+        features=["flag", "x"],
+    )
+    transformer.fit(data, 2.0 * data["x"].to_numpy())
+    assert transformer.transform(data)["pred"].notna().all()

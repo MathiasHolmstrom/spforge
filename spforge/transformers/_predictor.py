@@ -22,10 +22,8 @@ def _estimator_frame(X, features: list[str]):
             frame[name] = column.astype("boolean").astype("float64")
         elif pd.api.types.is_object_dtype(column.dtype):
             present = column.dropna()
-            if (
-                not present.empty
-                and present.map(lambda value: isinstance(value, (bool, np.bool_))).all()
-            ):
+            if present.map(lambda value: isinstance(value, (bool, np.bool_))).all():
+                # Includes an all-missing column, which is entirely NaN.
                 frame[name] = column.astype("boolean").astype("float64")
     return frame
 
