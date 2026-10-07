@@ -135,12 +135,16 @@ class StartRatingGenerator:
             league=league,
         )
         region_player_count = len(new_player_ratings)
-        if not self.use_league_quantile or region_player_count < self.min_count_for_percentiles:
-            # Configured/calibrated league starts are read-only during history;
-            # an unconfigured league starts at the default start rating.
+        if region_player_count == 0:
+            # Only before any league entity has a rating: the configured or
+            # calibrated league start.
             start_rating = self.league_ratings.get(league, self.default_start_rating)
-        else:
+        elif self.use_league_quantile and region_player_count >= self.min_count_for_percentiles:
             start_rating = self._start_rating_value_for_above_threshold(new_player_ratings)
+        else:
+            # A new entity starts where the league's active entities are now,
+            # never at a level frozen when the rating was calibrated.
+            start_rating = float(np.mean(new_player_ratings))
 
         self._start_rating_cache[cache_key] = start_rating
         return start_rating

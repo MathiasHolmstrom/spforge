@@ -83,10 +83,12 @@ class TeamStartRatingGenerator:
             league=league,
         )
         region_team_count = len(new_team_ratings)
-        if region_team_count < self.min_count_for_percentiles:
+        if region_team_count == 0:
             return self.league_ratings[league]
-        else:
-            return self._start_rating_value_for_above_threshold(new_team_ratings)
+        if region_team_count < self.min_count_for_percentiles:
+            # A new team starts where the league's active teams are now.
+            return float(np.mean(new_team_ratings))
+        return self._start_rating_value_for_above_threshold(new_team_ratings)
 
     def _get_new_teams_ratings(
         self,

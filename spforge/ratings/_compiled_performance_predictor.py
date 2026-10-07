@@ -2665,10 +2665,9 @@ def _league_start_rating_numba(
 ) -> float:
     if math.isfinite(hardcoded_start_rating):
         return hardcoded_start_rating
-    if not start_use_league_quantile:
-        return default_start_rating
 
     count = 0
+    total = 0.0
     for index in range(off_last_day.shape[0]):
         last_day = off_last_day[index]
         in_league = league_index < 0 or player_league_indices[index] == league_index
@@ -2678,8 +2677,14 @@ def _league_start_rating_numba(
             and current_day - last_day <= start_max_days_ago_league_entities
         ):
             count += 1
-    if count < start_min_count_for_percentiles:
+            total += off_ratings[index]
+    if count == 0:
+        # Only before any league entity has a rating.
         return default_start_rating
+    if not start_use_league_quantile or count < start_min_count_for_percentiles:
+        # A new entity starts where the league's active entities are now,
+        # never at a level frozen when the rating was calibrated.
+        return total / count
 
     values = np.empty(count, dtype=np.float64)
     value_index = 0
@@ -2747,8 +2752,6 @@ def _initialize_side_start_ratings(
             player_start_rating = player_start_ratings[player_index]
             if math.isfinite(hardcoded_start_rating):
                 offense_start_rating = hardcoded_start_rating
-            elif math.isfinite(player_start_rating) and not start_use_league_quantile:
-                offense_start_rating = player_start_rating
             else:
                 if not math.isfinite(cached_offense_start_ratings[cache_index]):
                     league_default_start_rating = (
@@ -2775,10 +2778,6 @@ def _initialize_side_start_ratings(
             player_defense_start_rating = player_defense_start_ratings[player_index]
             if math.isfinite(hardcoded_defense_start_rating):
                 defense_start_rating = hardcoded_defense_start_rating
-            elif (
-                math.isfinite(player_defense_start_rating) and not start_defense_use_league_quantile
-            ):
-                defense_start_rating = player_defense_start_rating
             else:
                 if not math.isfinite(cached_defense_start_ratings[cache_index]):
                     league_default_defense_start_rating = (
