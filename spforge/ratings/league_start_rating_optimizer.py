@@ -70,6 +70,22 @@ def _masked_weighted_mse_loss(
 
 
 @njit(cache=True)
+def _affine_league_predictions_numba(
+    base: np.ndarray,
+    slope: np.ndarray,
+    row_league: np.ndarray,
+    base_vector: np.ndarray,
+    candidate: np.ndarray,
+) -> np.ndarray:
+    out = base.copy()
+    for row in range(out.shape[0]):
+        league = row_league[row]
+        if league >= 0:
+            out[row] += slope[row] * (candidate[league] - base_vector[league])
+    return out
+
+
+@njit(cache=True)
 def _masked_binomial_loss(
     predictions: np.ndarray,
     targets: np.ndarray,
@@ -96,6 +112,12 @@ def _masked_binomial_loss(
     if weight_sum <= 0.0:
         return math.inf, 0.0
     return loss_sum / weight_sum, weight_sum
+
+
+def _with_value(vector: np.ndarray, index: int, value: float) -> np.ndarray:
+    out = vector.copy()
+    out[index] = value
+    return out
 
 
 class LeagueStartRatingOptimizer:
@@ -244,15 +266,90 @@ class LeagueStartRatingOptimizer:
 
         best_vector = self._project_candidate(initial_vector.copy(), initial_vector, active_leagues)
         loss_history: list[float] = []
+        step = self._initial_step(initial_vector)
 
-        def objective(candidate: np.ndarray) -> float:
+        def kernel_predictions(candidate: np.ndarray) -> dict[str, np.ndarray]:
             prepared_input.player_start_ratings = _candidate_start_ratings_numba(
                 prepared_input.player_league_indices,
                 candidate,
             )
-            predictions_by_col = generator._predict_prepared_with_fixed_performance_predictor(
-                prepared_input
+            return generator._predict_prepared_with_fixed_performance_predictor(prepared_input)
+
+        # A row's prediction is affine in its own player's league start: the
+        # start enters the rating recursion linearly and nothing else in the
+        # rating depends on it. Two full replays therefore determine every
+        # candidate's predictions exactly, and each search step is an O(rows)
+        # evaluation instead of a full-history replay. Exactness is checked by
+        # replays at a probe and at the selected starts, never assumed.
+        row_league = np.full(output_len, -1, dtype=np.int64)
+        row_league[prepared_input.row_indices] = prepared_input.player_league_indices[
+            prepared_input.player_indices
+        ]
+        moved = best_vector.copy()
+        for league_index in range(len(league_names)):
+            if not active_leagues[league_index]:
+                continue
+            current = best_vector[league_index]
+            up = self._project_candidate(
+                _with_value(best_vector, league_index, current + step),
+                initial_vector,
+                active_leagues,
+            )[league_index]
+            down = self._project_candidate(
+                _with_value(best_vector, league_index, current - step),
+                initial_vector,
+                active_leagues,
+            )[league_index]
+            moved[league_index] = up if up != current else down
+        anchor_vector = best_vector.copy()
+        base_predictions = kernel_predictions(anchor_vector)
+        moved_predictions = kernel_predictions(moved)
+        league_delta = moved - anchor_vector
+        row_delta = np.where(row_league >= 0, league_delta[np.maximum(row_league, 0)], 0.0)
+        safe_delta = np.where(row_delta != 0.0, row_delta, 1.0)
+        prediction_columns = tuple(base_predictions)
+        bases = {column: base_predictions[column][:output_len] for column in prediction_columns}
+        slopes = {
+            column: np.where(
+                row_delta != 0.0,
+                (moved_predictions[column][:output_len] - bases[column]) / safe_delta,
+                0.0,
             )
+            for column in prediction_columns
+        }
+
+        def affine_predictions(candidate: np.ndarray) -> dict[str, np.ndarray]:
+            return {
+                column: _affine_league_predictions_numba(
+                    bases[column], slopes[column], row_league, anchor_vector, candidate
+                )
+                for column in prediction_columns
+            }
+
+        def require_affine(candidate: np.ndarray) -> None:
+            replayed = kernel_predictions(candidate)
+            modeled = affine_predictions(candidate)
+            for column in prediction_columns:
+                exact = replayed[column][:output_len]
+                model = modeled[column]
+                finite = np.isfinite(exact)
+                if not np.array_equal(finite, np.isfinite(model)) or not np.allclose(
+                    model[finite], exact[finite], rtol=1e-9, atol=1e-12
+                ):
+                    raise RuntimeError(
+                        "League start optimization requires predictions affine in each "
+                        "row's own league start; this rating configuration couples them"
+                    )
+
+        signs = np.where(np.arange(len(league_names)) % 2 == 0, 0.5, -0.5)
+        require_affine(
+            self._project_candidate(
+                anchor_vector + signs * league_delta, initial_vector, active_leagues
+            )
+        )
+
+        def objective(candidate: np.ndarray) -> float:
+            predictions_by_col = affine_predictions(candidate)
             loss_numerator = 0.0
             loss_weight = 0.0
             if self.sample_target in {"offense", "both"}:
@@ -285,7 +382,6 @@ class LeagueStartRatingOptimizer:
 
         best_loss = objective(best_vector)
         initial_loss = best_loss
-        step = self._initial_step(initial_vector)
         min_step = self._min_step(step)
         evaluations = 1
 
@@ -310,6 +406,7 @@ class LeagueStartRatingOptimizer:
                 if step < min_step:
                     break
 
+        require_affine(best_vector)
         league_ratings = {
             league: float(value) for league, value in zip(league_names, best_vector, strict=True)
         }
@@ -319,7 +416,7 @@ class LeagueStartRatingOptimizer:
             best_loss=float(best_loss),
             loss_history=loss_history,
             metadata={
-                "method": "prepared_coordinate_search",
+                "method": "prepared_affine_coordinate_search",
                 "objective_scope": self.objective_scope,
                 "sample_target": self.sample_target,
                 "validation_rows": int(np.sum(validation_mask)),

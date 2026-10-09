@@ -374,6 +374,47 @@ class MatchPredictionResult:
     defense_confidence_weights: np.ndarray
 
 
+@dataclass
+class StartPoolArrays:
+    """Start-relevant state as of the start of the latest fitted day.
+
+    Newcomers on a day start from the state before that day's first update.
+    The kernels mutate this in place; persisting it with the fitted state keeps
+    a fit that ends mid-day identical to one uninterrupted fit.
+    """
+
+    day: np.ndarray
+    off_ratings: np.ndarray
+    def_ratings: np.ndarray
+    off_last_day: np.ndarray
+    def_last_day: np.ndarray
+    prior_stats: np.ndarray
+    experience_offsets: np.ndarray
+    defense_experience_offsets: np.ndarray
+
+    @classmethod
+    def from_current(
+        cls,
+        off_ratings: np.ndarray,
+        def_ratings: np.ndarray,
+        off_last_day: np.ndarray,
+        def_last_day: np.ndarray,
+        start_prior_stats: np.ndarray,
+        start_experience_offsets: np.ndarray,
+        start_defense_experience_offsets: np.ndarray,
+    ) -> StartPoolArrays:
+        return cls(
+            day=np.full(1, -1, dtype=np.int64),
+            off_ratings=off_ratings.copy(),
+            def_ratings=def_ratings.copy(),
+            off_last_day=off_last_day.copy(),
+            def_last_day=def_last_day.copy(),
+            prior_stats=start_prior_stats.copy(),
+            experience_offsets=start_experience_offsets.copy(),
+            defense_experience_offsets=start_defense_experience_offsets.copy(),
+        )
+
+
 @dataclass(slots=True)
 class HistoricalRatingKernelResult:
     player_indices: np.ndarray
@@ -467,6 +508,7 @@ def run_staged_historical_rating_kernel(
             raise ValueError("Linear-entity staged anchors require a non-zero player_rating term")
     else:
         raise ValueError(f"Unknown staged anchor projection mode: {anchor_projection_mode}")
+    start_pool = kwargs.pop("start_pool", None)
     required = {
         "side_starts",
         "side_lengths",
@@ -534,6 +576,20 @@ def run_staged_historical_rating_kernel(
         market_values = np.asarray(anchor_market_values, dtype=np.float64)
         if market_values.ndim != 2 or market_values.shape != (anchor_performance.shape[0], 8):
             raise ValueError("Goal-market staged anchors require eight market values per row")
+
+    pool = (
+        start_pool
+        if start_pool is not None
+        else StartPoolArrays.from_current(
+            np.asarray(kwargs["off_ratings"], dtype=np.float64),
+            np.asarray(kwargs["def_ratings"], dtype=np.float64),
+            np.asarray(kwargs["off_last_day"], dtype=np.int64),
+            np.asarray(kwargs["def_last_day"], dtype=np.int64),
+            np.asarray(kwargs["start_prior_stats"], dtype=np.float64),
+            np.asarray(kwargs["start_experience_offsets"], dtype=np.float64),
+            np.asarray(kwargs["start_defense_experience_offsets"], dtype=np.float64),
+        )
+    )
 
     result = _run_staged_historical_rating_kernel(
         compiled_predictor.feature_ids,
@@ -611,6 +667,14 @@ def run_staged_historical_rating_kernel(
         np.asarray(kwargs["start_defense_population_first_days"], dtype=np.int64),
         np.asarray(kwargs["start_defense_experience_offsets"], dtype=np.float64),
         int(kwargs["start_defense_max_days_ago_league_entities"]),
+        pool.day,
+        pool.off_ratings,
+        pool.def_ratings,
+        pool.off_last_day,
+        pool.def_last_day,
+        pool.prior_stats,
+        pool.experience_offsets,
+        pool.defense_experience_offsets,
     )
     return HistoricalRatingKernelResult(
         player_indices=result[0],
@@ -1016,7 +1080,21 @@ def run_historical_rating_kernel(
     rating_update_schedule_common_weight: float = 1.0,
     rating_update_schedule_score_scale: float = 1.0,
     rating_update_relation_decay_days: float = 0.0,
+    start_pool: StartPoolArrays | None = None,
 ) -> HistoricalRatingKernelResult:
+    pool = (
+        start_pool
+        if start_pool is not None
+        else StartPoolArrays.from_current(
+            off_ratings,
+            def_ratings,
+            off_last_day,
+            def_last_day,
+            start_prior_stats,
+            start_experience_offsets,
+            start_defense_experience_offsets,
+        )
+    )
     (
         out_player_indices,
         out_team_side_indices,
@@ -1116,6 +1194,14 @@ def run_historical_rating_kernel(
         float(rating_update_schedule_common_weight),
         float(rating_update_schedule_score_scale),
         float(rating_update_relation_decay_days),
+        pool.day,
+        pool.off_ratings,
+        pool.def_ratings,
+        pool.off_last_day,
+        pool.def_last_day,
+        pool.prior_stats,
+        pool.experience_offsets,
+        pool.defense_experience_offsets,
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -3275,6 +3361,14 @@ def _run_staged_historical_rating_kernel(
     start_defense_population_first_days: np.ndarray,
     start_defense_experience_offsets: np.ndarray,
     start_defense_max_days_ago_league_entities: int,
+    persisted_pool_day: np.ndarray,
+    persisted_pool_off_ratings: np.ndarray,
+    persisted_pool_def_ratings: np.ndarray,
+    persisted_pool_off_last_day: np.ndarray,
+    persisted_pool_def_last_day: np.ndarray,
+    persisted_pool_prior_stats: np.ndarray,
+    persisted_pool_experience_offsets: np.ndarray,
+    persisted_pool_defense_experience_offsets: np.ndarray,
 ) -> tuple[
     np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
 ]:
@@ -3302,14 +3396,14 @@ def _run_staged_historical_rating_kernel(
     cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
     cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
     cached_start_day = -1
-    frozen_off_ratings = off_ratings.copy()
-    frozen_def_ratings = def_ratings.copy()
-    frozen_off_last_day = off_last_day.copy()
-    frozen_def_last_day = def_last_day.copy()
-    frozen_prior_stats = start_prior_stats.copy()
-    frozen_experience_offsets = start_experience_offsets.copy()
-    frozen_defense_experience_offsets = start_defense_experience_offsets.copy()
-    start_pool_day = -1
+    frozen_off_ratings = persisted_pool_off_ratings
+    frozen_def_ratings = persisted_pool_def_ratings
+    frozen_off_last_day = persisted_pool_off_last_day
+    frozen_def_last_day = persisted_pool_def_last_day
+    frozen_prior_stats = persisted_pool_prior_stats
+    frozen_experience_offsets = persisted_pool_experience_offsets
+    frozen_defense_experience_offsets = persisted_pool_defense_experience_offsets
+    start_pool_day = persisted_pool_day[0]
     empty_graph = np.empty((0, 0), dtype=np.float64)
     beta = _staged_team_difference_coefficient(feature_ids, coefficients)
     linear_team_coefficient, linear_opponent_coefficient = _staged_linear_team_pair_coefficients(
@@ -4013,6 +4107,26 @@ def _run_staged_historical_rating_kernel(
                 pending_position += 1
 
     if pending_position > 0:
+        if cached_start_day >= 0 and start_pool_day != cached_start_day:
+            # The day's first update is about to land: the next run on this
+            # day must still start newcomers from the day-start state.
+            _freeze_day_start_pool(
+                off_ratings,
+                def_ratings,
+                off_last_day,
+                def_last_day,
+                start_prior_stats,
+                start_experience_offsets,
+                start_defense_experience_offsets,
+                frozen_off_ratings,
+                frozen_def_ratings,
+                frozen_off_last_day,
+                frozen_def_last_day,
+                frozen_prior_stats,
+                frozen_experience_offsets,
+                frozen_defense_experience_offsets,
+            )
+            start_pool_day = cached_start_day
         _apply_player_rating_updates(
             off_ratings,
             def_ratings,
@@ -4051,6 +4165,8 @@ def _run_staged_historical_rating_kernel(
             start_prior_stats,
             start_prior_label_games,
         )
+    persisted_pool_day[0] = start_pool_day
+
     return (
         out_player_indices,
         out_team_side_indices,
@@ -4154,6 +4270,14 @@ def _run_historical_rating_kernel(
     rating_update_schedule_common_weight: float,
     rating_update_schedule_score_scale: float,
     rating_update_relation_decay_days: float,
+    persisted_pool_day: np.ndarray,
+    persisted_pool_off_ratings: np.ndarray,
+    persisted_pool_def_ratings: np.ndarray,
+    persisted_pool_off_last_day: np.ndarray,
+    persisted_pool_def_last_day: np.ndarray,
+    persisted_pool_prior_stats: np.ndarray,
+    persisted_pool_experience_offsets: np.ndarray,
+    persisted_pool_defense_experience_offsets: np.ndarray,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -4193,14 +4317,14 @@ def _run_historical_rating_kernel(
     cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
     cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
     cached_start_day = -1
-    frozen_off_ratings = off_ratings.copy()
-    frozen_def_ratings = def_ratings.copy()
-    frozen_off_last_day = off_last_day.copy()
-    frozen_def_last_day = def_last_day.copy()
-    frozen_prior_stats = start_prior_stats.copy()
-    frozen_experience_offsets = start_experience_offsets.copy()
-    frozen_defense_experience_offsets = start_defense_experience_offsets.copy()
-    start_pool_day = -1
+    frozen_off_ratings = persisted_pool_off_ratings
+    frozen_def_ratings = persisted_pool_def_ratings
+    frozen_off_last_day = persisted_pool_off_last_day
+    frozen_def_last_day = persisted_pool_def_last_day
+    frozen_prior_stats = persisted_pool_prior_stats
+    frozen_experience_offsets = persisted_pool_experience_offsets
+    frozen_defense_experience_offsets = persisted_pool_defense_experience_offsets
+    start_pool_day = persisted_pool_day[0]
 
     for match_index in range(n_matches):
         update_index = match_update_indices[match_index]
@@ -4617,6 +4741,26 @@ def _run_historical_rating_kernel(
             last_update_index = update_index
 
     if pending_position > 0:
+        if cached_start_day >= 0 and start_pool_day != cached_start_day:
+            # The day's first update is about to land: the next run on this
+            # day must still start newcomers from the day-start state.
+            _freeze_day_start_pool(
+                off_ratings,
+                def_ratings,
+                off_last_day,
+                def_last_day,
+                start_prior_stats,
+                start_experience_offsets,
+                start_defense_experience_offsets,
+                frozen_off_ratings,
+                frozen_def_ratings,
+                frozen_off_last_day,
+                frozen_def_last_day,
+                frozen_prior_stats,
+                frozen_experience_offsets,
+                frozen_defense_experience_offsets,
+            )
+            start_pool_day = cached_start_day
         _apply_player_rating_updates(
             off_ratings,
             def_ratings,
@@ -4655,6 +4799,8 @@ def _run_historical_rating_kernel(
             start_prior_stats,
             start_prior_label_games,
         )
+
+    persisted_pool_day[0] = start_pool_day
 
     return (
         out_player_indices,

@@ -16,6 +16,25 @@ def canonical_player_id(player_id: object) -> str:
 
 
 @dataclass(slots=True)
+class StartPoolSnapshot:
+    """Start-relevant rating state as of the start of the latest fitted day.
+
+    Newcomers start from the state before the day's first update, so a fit that
+    ends mid-day must carry it for the rest of that day to start them the same.
+    League-indexed values are keyed by population name, never by kernel slot.
+    """
+
+    day: int
+    off_rating: np.ndarray
+    def_rating: np.ndarray
+    off_last_day: np.ndarray
+    def_last_day: np.ndarray
+    prior_stats: dict[object, list[float]]
+    experience_offsets: dict[object, list[float]]
+    defense_experience_offsets: dict[object, list[float]]
+
+
+@dataclass(slots=True)
 class ArrayPlayerRatingState:
     ids: list[str] = field(default_factory=list)
     id_to_index: dict[str, int] = field(default_factory=dict)

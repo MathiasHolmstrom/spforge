@@ -38,6 +38,7 @@ from spforge.ratings._compiled_performance_predictor import (
     CompiledPerformancePredictor,
     HistoricalRatingKernelResult,
     MatchSideSpans,
+    StartPoolArrays,
     build_match_side_spans,
     build_prediction_sample_arrays,
     densify_nonnegative_indices,
@@ -49,6 +50,7 @@ from spforge.ratings._compiled_performance_predictor import (
 from spforge.ratings._player_rating_state import (
     ArrayPlayerRatingState,
     ArrayRatingMapping,
+    StartPoolSnapshot,
 )
 from spforge.ratings.league_identifier import LeagueIdentifer2
 from spforge.ratings.performance_calibration import (
@@ -2416,6 +2418,80 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             for slot, league in enumerate((None, *league_names)):
                 generator.experience_offsets[league] = [float(v) for v in start_kwargs[key][slot]]
 
+    def _start_pool_arrays(
+        self,
+        state: ArrayPlayerRatingState,
+        league_names: tuple[Any, ...],
+        prior_kwargs: dict[str, Any],
+        start_kwargs: dict[str, Any],
+    ) -> StartPoolArrays:
+        """Kernel start pool: the persisted day-start state when one was kept,
+        otherwise the current state (a pool is frozen when a day's first
+        update lands)."""
+        pool = StartPoolArrays.from_current(
+            state.off_rating,
+            state.def_rating,
+            state.off_last_day,
+            state.def_last_day,
+            prior_kwargs["start_prior_stats"],
+            start_kwargs["start_experience_offsets"],
+            start_kwargs["start_defense_experience_offsets"],
+        )
+        snapshot: StartPoolSnapshot | None = getattr(self, "_start_pool_snapshot", None)
+        if snapshot is None:
+            return pool
+        known = snapshot.off_rating.shape[0]
+        pool.day[0] = snapshot.day
+        pool.off_ratings[:known] = snapshot.off_rating
+        pool.def_ratings[:known] = snapshot.def_rating
+        pool.off_last_day[:known] = snapshot.off_last_day
+        pool.def_last_day[:known] = snapshot.def_last_day
+        pool.prior_stats[:] = 0.0
+        pool.experience_offsets[:] = 0.0
+        pool.defense_experience_offsets[:] = 0.0
+        for slot, league in enumerate((None, *league_names)):
+            if (saved := snapshot.prior_stats.get(league)) is not None:
+                pool.prior_stats[slot] = saved
+            for target, values in (
+                (pool.experience_offsets, snapshot.experience_offsets),
+                (pool.defense_experience_offsets, snapshot.defense_experience_offsets),
+            ):
+                if (saved := values.get(league)) is not None:
+                    width = target.shape[1]
+                    target[slot, : len(saved)] = saved[:width]
+        return pool
+
+    def _store_start_pool(
+        self,
+        state: ArrayPlayerRatingState,
+        league_names: tuple[Any, ...],
+        pool: StartPoolArrays,
+    ) -> None:
+        if pool.day[0] < 0:
+            self._start_pool_snapshot = None
+            return
+        n_players = len(state.ids)
+        slots = tuple(enumerate((None, *league_names)))
+        self._start_pool_snapshot = StartPoolSnapshot(
+            day=int(pool.day[0]),
+            off_rating=pool.off_ratings[:n_players].copy(),
+            def_rating=pool.def_ratings[:n_players].copy(),
+            off_last_day=pool.off_last_day[:n_players].copy(),
+            def_last_day=pool.def_last_day[:n_players].copy(),
+            prior_stats={
+                league: [float(v) for v in pool.prior_stats[slot]]
+                for slot, league in slots
+                if pool.prior_stats[slot][0] > 0
+            },
+            experience_offsets={
+                league: [float(v) for v in pool.experience_offsets[slot]] for slot, league in slots
+            },
+            defense_experience_offsets={
+                league: [float(v) for v in pool.defense_experience_offsets[slot]]
+                for slot, league in slots
+            },
+        )
+
     def _rating_update_propagation_kwargs(self) -> dict[str, float | int]:
         return {
             "rating_update_propagation_strength": float(self.rating_update_propagation_strength),
@@ -2913,8 +2989,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state_prior_kwargs = self._start_prior_kwargs(
             self._state_start_priors(state), state_league_names, fresh=False
         )
+        start_pool = self._start_pool_arrays(
+            state, state_league_names, state_prior_kwargs, start_kwargs
+        )
         kernel_result = self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
+            start_pool=start_pool,
             side_starts=np.asarray(side_starts, dtype=np.int64),
             side_lengths=np.asarray(side_lengths, dtype=np.int64),
             side_match_indices=np.asarray(side_match_indices, dtype=np.int64),
@@ -2963,6 +3043,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
         self._store_population_first_days(state_league_names, start_kwargs)
         self._store_start_prior_stats(state_league_names, state_prior_kwargs)
+        self._store_start_pool(state, state_league_names, start_pool)
 
         output_len = df.height
         off_out = np.empty(output_len, dtype=np.float64)
@@ -3471,8 +3552,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             work_df
         )
         start_kwargs = self._encoded_kernel_start_rating_kwargs(league_names, fresh=True)
+        self._start_pool_snapshot = None
+        start_pool = self._start_pool_arrays(state, league_names, fresh_prior_kwargs, start_kwargs)
         kernel_result = self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
+            start_pool=start_pool,
             side_starts=spans.side_starts,
             side_lengths=spans.side_lengths,
             side_match_indices=spans.side_match_indices,
@@ -3521,6 +3605,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
         self._store_population_first_days(league_names, start_kwargs)
         self._store_start_prior_stats(league_names, fresh_prior_kwargs)
+        self._store_start_pool(state, league_names, start_pool)
 
         output_arrays = scatter_historical_outputs(
             row_indices=row_indices,
@@ -3767,8 +3852,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         future_prior_kwargs = self._start_prior_kwargs(
             future_priors, state_league_names, fresh=False
         )
+        start_pool = self._start_pool_arrays(
+            state, state_league_names, future_prior_kwargs, start_kwargs
+        )
         kernel_result: HistoricalRatingKernelResult = self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
+            start_pool=start_pool,
             side_starts=np.asarray(side_starts, dtype=np.int64),
             side_lengths=np.asarray(side_lengths, dtype=np.int64),
             side_match_indices=np.asarray(side_match_indices, dtype=np.int64),

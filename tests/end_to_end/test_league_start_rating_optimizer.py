@@ -113,7 +113,7 @@ def test_league_start_rating_optimizer__prepared_pprg_minimizes_cross_league_los
             intercept=0.0,
             target_model="linear",
             min_prediction=0.0,
-            max_prediction=1.0,
+            max_prediction=10.0,
             requires_centered_target_mean=False,
         ),
         start_league_ratings={"strong": 0.5, "weak": 0.5},
@@ -144,7 +144,7 @@ def test_league_start_rating_optimizer__prepared_pprg_minimizes_cross_league_los
         validation=_performance_df(start_day=100, n_matches=4),
     )
 
-    assert result.metadata["method"] == "prepared_coordinate_search"
+    assert result.metadata["method"] == "prepared_affine_coordinate_search"
     assert result.best_loss is not None
     assert result.initial_loss is not None
     assert result.best_loss < result.initial_loss
@@ -168,7 +168,7 @@ def _league_generator(start_league_ratings):
             intercept=0.0,
             target_model="linear",
             min_prediction=0.0,
-            max_prediction=1.0,
+            max_prediction=10.0,
             requires_centered_target_mean=False,
         ),
         start_league_ratings=start_league_ratings,
