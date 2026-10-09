@@ -1987,6 +1987,66 @@ def test_performance_rating_generator__weights_defense_updates_by_position_group
     assert downweighted_back_rating == pytest.approx(0.4875)
 
 
+def test_performance_rating_generator__weights_offense_updates_by_position():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        update_match_id="mid",
+        start_date="dt",
+        position="pos",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+    )
+    frame = pl.DataFrame(
+        {
+            "pid": ["qa", "wa", "qb", "wb"] * 2,
+            "tid": ["A", "A", "B", "B"] * 2,
+            "mid": ["M1"] * 4 + ["M2"] * 4,
+            "dt": ["2024-01-01"] * 4 + ["2024-01-08"] * 4,
+            "pos": ["qb", "wr", "qb", "wr"] * 2,
+            "perf": [1.0, 1.0, 0.0, 0.0] * 2,
+            "pw": [1.0, 0.25, 1.0, 0.25] * 2,
+            "ppw": [1.0, 0.25, 1.0, 0.25] * 2,
+        }
+    )
+
+    def second_match_offense(receiver_multiplier: float) -> dict[str, float]:
+        generator = PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            performance_predictor="difference",
+            performance_coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            sigmoid=False,
+            requires_centered_target_mean=False,
+            fit_intercept=False,
+            use_off_def_split=True,
+            start_harcoded_start_rating=0.5,
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.0,
+            confidence_weight=0.0,
+            scale_participation_weights=True,
+            auto_scale_participation_weights=False,
+            rating_mean_adjustment_enabled=False,
+            features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+            offense_update_participation_weight_multipliers={"wr": receiver_multiplier},
+        )
+        calibrate_on_earlier_evidence(generator, frame)
+        result = generator.fit_transform(frame).filter(pl.col("mid") == "M2")
+        return dict(
+            zip(result["pid"].to_list(), result["player_off_rating_perf"].to_list(), strict=True)
+        )
+
+    neutral = second_match_offense(1.0)
+    boosted = second_match_offense(4.0)
+
+    # Only the declared position's update scales; the passer's is unchanged.
+    assert boosted["qa"] == pytest.approx(neutral["qa"])
+    assert boosted["wa"] - 0.5 == pytest.approx(4.0 * (neutral["wa"] - 0.5))
+    assert neutral["wa"] > 0.5
+
+
 def test_performance_rating_generator__rating_update_propagates_through_prior_graph():
     cn = ColumnNames(
         player_id="pid",

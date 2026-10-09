@@ -355,6 +355,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         defense_participation_weight_multipliers: dict[str, float] | None = None,
         defense_update_participation_weight_multipliers: dict[str, float] | None = None,
         defense_projection_participation_weight_multipliers: dict[str, float] | None = None,
+        offense_update_participation_weight_multipliers: dict[str, float] | None = None,
         defense_event_credit_column: str | None = None,
         defense_event_credit_multiplier: float = 0.0,
         auto_scale_defense_performance: bool = False,
@@ -556,6 +557,24 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 for multiplier in multipliers.values()
             ):
                 raise ValueError(f"{name} must be finite and non-negative")
+        # Per-position scale of an offense row's realized (scaled) participation
+        # weight: e.g. a receiver's few targets per game update its rating as
+        # strongly per target as a passer's attempts would need.
+        self.offense_update_participation_weight_multipliers = (
+            {
+                str(position): float(multiplier)
+                for position, multiplier in offense_update_participation_weight_multipliers.items()
+            }
+            if offense_update_participation_weight_multipliers is not None
+            else None
+        )
+        if self.offense_update_participation_weight_multipliers is not None and any(
+            not math.isfinite(multiplier) or multiplier < 0.0
+            for multiplier in self.offense_update_participation_weight_multipliers.values()
+        ):
+            raise ValueError(
+                "offense_update_participation_weight_multipliers must be finite and non-negative"
+            )
         self.defense_event_credit_column = defense_event_credit_column
         self.defense_event_credit_multiplier = float(defense_event_credit_multiplier)
         if (
@@ -602,6 +621,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # Saved before newcomer start priors existed: no prior.
         state.setdefault("start_prior_column", None)
         state.setdefault("start_prior_games", 0.0)
+        # Saved before per-position offense update weights existed: none.
+        state.setdefault("offense_update_participation_weight_multipliers", None)
         super().__setstate__(state)
         required = {
             "defense_start_rating_generator",
@@ -895,7 +916,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         ):
             denom = float(self._participation_weight_max)
             df = df.with_columns(
-                (pl.col(cn.participation_weight) / denom).clip(0.0, 1.0).alias(_SCALED_PW)
+                (
+                    (pl.col(cn.participation_weight) / denom).clip(0.0, 1.0)
+                    * self._offense_update_multiplier_expression()
+                ).alias(_SCALED_PW)
             )
 
         if (
@@ -955,6 +979,22 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             )
 
         return df
+
+    def _offense_update_multiplier_expression(self) -> pl.Expr:
+        multipliers = self.offense_update_participation_weight_multipliers
+        if not multipliers:
+            return pl.lit(1.0)
+        position = self.column_names.position
+        if not position:
+            raise ValueError(
+                "offense_update_participation_weight_multipliers require a position column"
+            )
+        multiplier = pl.lit(1.0)
+        for value, factor in multipliers.items():
+            multiplier = (
+                pl.when(pl.col(position) == value).then(pl.lit(float(factor))).otherwise(multiplier)
+            )
+        return multiplier
 
     def _defense_update_multipliers(self) -> dict[str, float]:
         return (
