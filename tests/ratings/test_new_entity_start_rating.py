@@ -57,6 +57,53 @@ def test_a_new_entity_starts_at_the_current_league_not_the_calibrated_level():
     assert ratings["rookie"] > calibrated_start + 0.1
 
 
+def test_a_newcomer_starts_from_the_day_start_state_when_updates_run_per_game():
+    # Updates run per game, so the day's first game moves "a" and "b" before
+    # the rookie's game. The rookie's start must not see that: every newcomer
+    # of a day starts where a prediction made before the day would.
+    rows = []
+    for day in range(1, 8):
+        perf = 1.0 if day == 7 else 0.5
+        for game, players in (("1", ("a", "b")), ("2", ("c", "d"))):
+            for player, team in zip(players, ("A", "B"), strict=True):
+                rows.append(
+                    {
+                        "player": player,
+                        "team": team,
+                        "game": f"g{day}_{game}",
+                        "date": f"2021-01-{day:02d}",
+                        "perf": perf if game == "1" else 0.4 + 0.1 * (player == "c"),
+                    }
+                )
+    rows.append(
+        {"player": "rookie", "team": "A", "game": "g7_2", "date": "2021-01-07", "perf": 0.5}
+    )
+    history = pl.DataFrame(rows).with_columns(pl.col("game").alias("update_id"))
+
+    def generator() -> PlayerPerformanceRatingGenerator:
+        rating = _generator()
+        rating.column_names = ColumnNames(
+            player_id="player",
+            team_id="team",
+            match_id="game",
+            start_date="date",
+            update_match_id="update_id",
+        )
+        calibrate_on_earlier_evidence(rating, history.filter(pl.col("date") == "2021-01-01"))
+        return rating
+
+    full = generator().fit_transform(history).filter(pl.col("player") == "rookie")
+    prefix = generator()
+    prefix.fit_transform(history.filter(pl.col("date") < "2021-01-07"))
+    future = prefix.future_transform(
+        history.filter(pl.col("date") == "2021-01-07").drop("perf")
+    ).filter(pl.col("player") == "rookie")
+
+    assert full["player_off_rating_perf"][0] == pytest.approx(
+        future["player_off_rating_perf"][0], abs=1e-12
+    )
+
+
 def _percentile_generator(**column_names: str) -> PlayerPerformanceRatingGenerator:
     return PlayerPerformanceRatingGenerator(
         performance_column="perf",

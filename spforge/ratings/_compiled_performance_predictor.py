@@ -1812,6 +1812,14 @@ def _run_weighted_mse_direct_kernel(
     cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
     cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
     cached_start_day = -1
+    frozen_off_ratings = off_ratings.copy()
+    frozen_def_ratings = def_ratings.copy()
+    frozen_off_last_day = off_last_day.copy()
+    frozen_def_last_day = def_last_day.copy()
+    frozen_prior_stats = start_prior_stats.copy()
+    frozen_experience_offsets = start_experience_offsets.copy()
+    frozen_defense_experience_offsets = start_defense_experience_offsets.copy()
+    start_pool_day = -1
 
     gradient = np.zeros(feature_ids.shape[0], dtype=np.float64)
     intercept_gradient_sum = 0.0
@@ -1821,6 +1829,27 @@ def _run_weighted_mse_direct_kernel(
     for match_index in range(n_matches):
         update_index = match_update_indices[match_index]
         if last_update_index != -1 and update_index != last_update_index:
+            if (
+                match_day_numbers[match_index] == cached_start_day
+                and start_pool_day != cached_start_day
+            ):
+                _freeze_day_start_pool(
+                    off_ratings,
+                    def_ratings,
+                    off_last_day,
+                    def_last_day,
+                    start_prior_stats,
+                    start_experience_offsets,
+                    start_defense_experience_offsets,
+                    frozen_off_ratings,
+                    frozen_def_ratings,
+                    frozen_off_last_day,
+                    frozen_def_last_day,
+                    frozen_prior_stats,
+                    frozen_experience_offsets,
+                    frozen_defense_experience_offsets,
+                )
+                start_pool_day = cached_start_day
             _apply_player_rating_updates(
                 off_ratings,
                 def_ratings,
@@ -1869,6 +1898,22 @@ def _run_weighted_mse_direct_kernel(
             cached_offense_start_ratings[:] = math.nan
             cached_defense_start_ratings[:] = math.nan
             cached_start_day = day_number
+        if start_pool_day == day_number:
+            pool_off_ratings = frozen_off_ratings
+            pool_def_ratings = frozen_def_ratings
+            pool_off_last_day = frozen_off_last_day
+            pool_def_last_day = frozen_def_last_day
+            pool_prior_stats = frozen_prior_stats
+            pool_experience_offsets = frozen_experience_offsets
+            pool_defense_experience_offsets = frozen_defense_experience_offsets
+        else:
+            pool_off_ratings = off_ratings
+            pool_def_ratings = def_ratings
+            pool_off_last_day = off_last_day
+            pool_def_last_day = def_last_day
+            pool_prior_stats = start_prior_stats
+            pool_experience_offsets = start_experience_offsets
+            pool_defense_experience_offsets = start_defense_experience_offsets
 
         _initialize_side_start_ratings(
             side1,
@@ -1880,24 +1925,28 @@ def _run_weighted_mse_direct_kernel(
             player_start_ratings,
             player_defense_start_ratings,
             player_start_priors,
-            start_prior_stats,
+            pool_prior_stats,
             off_ratings,
             def_ratings,
             off_last_day,
             def_last_day,
+            pool_off_ratings,
+            pool_def_ratings,
+            pool_off_last_day,
+            pool_def_last_day,
             default_start_rating,
             hardcoded_start_rating,
             start_use_league_quantile,
             start_league_quantile,
             start_population_first_days,
-            start_experience_offsets,
+            pool_experience_offsets,
             start_max_days_ago_league_entities,
             default_defense_start_rating,
             hardcoded_defense_start_rating,
             start_defense_use_league_quantile,
             start_defense_league_quantile,
             start_defense_population_first_days,
-            start_defense_experience_offsets,
+            pool_defense_experience_offsets,
             start_defense_max_days_ago_league_entities,
             cached_offense_start_ratings,
             cached_defense_start_ratings,
@@ -1912,24 +1961,28 @@ def _run_weighted_mse_direct_kernel(
             player_start_ratings,
             player_defense_start_ratings,
             player_start_priors,
-            start_prior_stats,
+            pool_prior_stats,
             off_ratings,
             def_ratings,
             off_last_day,
             def_last_day,
+            pool_off_ratings,
+            pool_def_ratings,
+            pool_off_last_day,
+            pool_def_last_day,
             default_start_rating,
             hardcoded_start_rating,
             start_use_league_quantile,
             start_league_quantile,
             start_population_first_days,
-            start_experience_offsets,
+            pool_experience_offsets,
             start_max_days_ago_league_entities,
             default_defense_start_rating,
             hardcoded_defense_start_rating,
             start_defense_use_league_quantile,
             start_defense_league_quantile,
             start_defense_population_first_days,
-            start_defense_experience_offsets,
+            pool_defense_experience_offsets,
             start_defense_max_days_ago_league_entities,
             cached_offense_start_ratings,
             cached_defense_start_ratings,
@@ -2827,6 +2880,34 @@ def _league_start_rating_numba(
 
 
 @njit(cache=True)
+def _freeze_day_start_pool(
+    off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
+    off_last_day: np.ndarray,
+    def_last_day: np.ndarray,
+    start_prior_stats: np.ndarray,
+    start_experience_offsets: np.ndarray,
+    start_defense_experience_offsets: np.ndarray,
+    frozen_off_ratings: np.ndarray,
+    frozen_def_ratings: np.ndarray,
+    frozen_off_last_day: np.ndarray,
+    frozen_def_last_day: np.ndarray,
+    frozen_prior_stats: np.ndarray,
+    frozen_experience_offsets: np.ndarray,
+    frozen_defense_experience_offsets: np.ndarray,
+) -> None:
+    """Keep the start-relevant state as of the start of the day before an
+    update inside the day changes it."""
+    frozen_off_ratings[:] = off_ratings
+    frozen_def_ratings[:] = def_ratings
+    frozen_off_last_day[:] = off_last_day
+    frozen_def_last_day[:] = def_last_day
+    frozen_prior_stats[:] = start_prior_stats
+    frozen_experience_offsets[:] = start_experience_offsets
+    frozen_defense_experience_offsets[:] = start_defense_experience_offsets
+
+
+@njit(cache=True)
 def _initialize_side_start_ratings(
     side_index: int,
     current_day: int,
@@ -2842,6 +2923,10 @@ def _initialize_side_start_ratings(
     def_ratings: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
+    pool_off_ratings: np.ndarray,
+    pool_def_ratings: np.ndarray,
+    pool_off_last_day: np.ndarray,
+    pool_def_last_day: np.ndarray,
     default_start_rating: float,
     hardcoded_start_rating: float,
     start_use_league_quantile: bool,
@@ -2859,6 +2944,9 @@ def _initialize_side_start_ratings(
     cached_offense_start_ratings: np.ndarray,
     cached_defense_start_ratings: np.ndarray,
 ) -> None:
+    """Start the side's new entities. Starts read the pool arrays, the
+    population state as of the start of the day, so every newcomer of a day
+    starts where a future prediction for that day would."""
     start = side_starts[side_index]
     length = side_lengths[side_index]
     for item in range(length):
@@ -2887,8 +2975,8 @@ def _initialize_side_start_ratings(
                         current_day,
                         league_index,
                         player_league_indices,
-                        off_ratings,
-                        off_last_day,
+                        pool_off_ratings,
+                        pool_off_last_day,
                         league_default_start_rating,
                         hardcoded_start_rating,
                         start_use_league_quantile,
@@ -2922,8 +3010,8 @@ def _initialize_side_start_ratings(
                         current_day,
                         league_index,
                         player_league_indices,
-                        def_ratings,
-                        def_last_day,
+                        pool_def_ratings,
+                        pool_def_last_day,
                         league_default_defense_start_rating,
                         hardcoded_defense_start_rating,
                         start_defense_use_league_quantile,
@@ -3550,6 +3638,14 @@ def _run_staged_historical_rating_kernel(
     cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
     cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
     cached_start_day = -1
+    frozen_off_ratings = off_ratings.copy()
+    frozen_def_ratings = def_ratings.copy()
+    frozen_off_last_day = off_last_day.copy()
+    frozen_def_last_day = def_last_day.copy()
+    frozen_prior_stats = start_prior_stats.copy()
+    frozen_experience_offsets = start_experience_offsets.copy()
+    frozen_defense_experience_offsets = start_defense_experience_offsets.copy()
+    start_pool_day = -1
     empty_graph = np.empty((0, 0), dtype=np.float64)
     beta = _staged_team_difference_coefficient(feature_ids, coefficients)
     linear_team_coefficient, linear_opponent_coefficient = _staged_linear_team_pair_coefficients(
@@ -3561,6 +3657,27 @@ def _run_staged_historical_rating_kernel(
     for match_index in range(n_matches):
         update_index = match_update_indices[match_index]
         if last_update_index != -1 and update_index != last_update_index:
+            if (
+                match_day_numbers[match_index] == cached_start_day
+                and start_pool_day != cached_start_day
+            ):
+                _freeze_day_start_pool(
+                    off_ratings,
+                    def_ratings,
+                    off_last_day,
+                    def_last_day,
+                    start_prior_stats,
+                    start_experience_offsets,
+                    start_defense_experience_offsets,
+                    frozen_off_ratings,
+                    frozen_def_ratings,
+                    frozen_off_last_day,
+                    frozen_def_last_day,
+                    frozen_prior_stats,
+                    frozen_experience_offsets,
+                    frozen_defense_experience_offsets,
+                )
+                start_pool_day = cached_start_day
             _apply_player_rating_updates(
                 off_ratings,
                 def_ratings,
@@ -3609,6 +3726,22 @@ def _run_staged_historical_rating_kernel(
             cached_offense_start_ratings[:] = math.nan
             cached_defense_start_ratings[:] = math.nan
             cached_start_day = day_number
+        if start_pool_day == day_number:
+            pool_off_ratings = frozen_off_ratings
+            pool_def_ratings = frozen_def_ratings
+            pool_off_last_day = frozen_off_last_day
+            pool_def_last_day = frozen_def_last_day
+            pool_prior_stats = frozen_prior_stats
+            pool_experience_offsets = frozen_experience_offsets
+            pool_defense_experience_offsets = frozen_defense_experience_offsets
+        else:
+            pool_off_ratings = off_ratings
+            pool_def_ratings = def_ratings
+            pool_off_last_day = off_last_day
+            pool_def_last_day = def_last_day
+            pool_prior_stats = start_prior_stats
+            pool_experience_offsets = start_experience_offsets
+            pool_defense_experience_offsets = start_defense_experience_offsets
         for side in (side1, side2):
             _initialize_side_start_ratings(
                 side,
@@ -3620,24 +3753,28 @@ def _run_staged_historical_rating_kernel(
                 player_start_ratings,
                 player_defense_start_ratings,
                 player_start_priors,
-                start_prior_stats,
+                pool_prior_stats,
                 off_ratings,
                 def_ratings,
                 off_last_day,
                 def_last_day,
+                pool_off_ratings,
+                pool_def_ratings,
+                pool_off_last_day,
+                pool_def_last_day,
                 default_start_rating,
                 hardcoded_start_rating,
                 start_use_league_quantile,
                 start_league_quantile,
                 start_population_first_days,
-                start_experience_offsets,
+                pool_experience_offsets,
                 start_max_days_ago_league_entities,
                 default_defense_start_rating,
                 hardcoded_defense_start_rating,
                 start_defense_use_league_quantile,
                 start_defense_league_quantile,
                 start_defense_population_first_days,
-                start_defense_experience_offsets,
+                pool_defense_experience_offsets,
                 start_defense_max_days_ago_league_entities,
                 cached_offense_start_ratings,
                 cached_defense_start_ratings,
@@ -4391,10 +4528,39 @@ def _run_historical_rating_kernel(
     cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
     cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
     cached_start_day = -1
+    frozen_off_ratings = off_ratings.copy()
+    frozen_def_ratings = def_ratings.copy()
+    frozen_off_last_day = off_last_day.copy()
+    frozen_def_last_day = def_last_day.copy()
+    frozen_prior_stats = start_prior_stats.copy()
+    frozen_experience_offsets = start_experience_offsets.copy()
+    frozen_defense_experience_offsets = start_defense_experience_offsets.copy()
+    start_pool_day = -1
 
     for match_index in range(n_matches):
         update_index = match_update_indices[match_index]
         if last_update_index != -1 and update_index != last_update_index:
+            if (
+                match_day_numbers[match_index] == cached_start_day
+                and start_pool_day != cached_start_day
+            ):
+                _freeze_day_start_pool(
+                    off_ratings,
+                    def_ratings,
+                    off_last_day,
+                    def_last_day,
+                    start_prior_stats,
+                    start_experience_offsets,
+                    start_defense_experience_offsets,
+                    frozen_off_ratings,
+                    frozen_def_ratings,
+                    frozen_off_last_day,
+                    frozen_def_last_day,
+                    frozen_prior_stats,
+                    frozen_experience_offsets,
+                    frozen_defense_experience_offsets,
+                )
+                start_pool_day = cached_start_day
             _apply_player_rating_updates(
                 off_ratings,
                 def_ratings,
@@ -4443,6 +4609,22 @@ def _run_historical_rating_kernel(
             cached_offense_start_ratings[:] = math.nan
             cached_defense_start_ratings[:] = math.nan
             cached_start_day = day_number
+        if start_pool_day == day_number:
+            pool_off_ratings = frozen_off_ratings
+            pool_def_ratings = frozen_def_ratings
+            pool_off_last_day = frozen_off_last_day
+            pool_def_last_day = frozen_def_last_day
+            pool_prior_stats = frozen_prior_stats
+            pool_experience_offsets = frozen_experience_offsets
+            pool_defense_experience_offsets = frozen_defense_experience_offsets
+        else:
+            pool_off_ratings = off_ratings
+            pool_def_ratings = def_ratings
+            pool_off_last_day = off_last_day
+            pool_def_last_day = def_last_day
+            pool_prior_stats = start_prior_stats
+            pool_experience_offsets = start_experience_offsets
+            pool_defense_experience_offsets = start_defense_experience_offsets
 
         _initialize_side_start_ratings(
             side1,
@@ -4454,24 +4636,28 @@ def _run_historical_rating_kernel(
             player_start_ratings,
             player_defense_start_ratings,
             player_start_priors,
-            start_prior_stats,
+            pool_prior_stats,
             off_ratings,
             def_ratings,
             off_last_day,
             def_last_day,
+            pool_off_ratings,
+            pool_def_ratings,
+            pool_off_last_day,
+            pool_def_last_day,
             default_start_rating,
             hardcoded_start_rating,
             start_use_league_quantile,
             start_league_quantile,
             start_population_first_days,
-            start_experience_offsets,
+            pool_experience_offsets,
             start_max_days_ago_league_entities,
             default_defense_start_rating,
             hardcoded_defense_start_rating,
             start_defense_use_league_quantile,
             start_defense_league_quantile,
             start_defense_population_first_days,
-            start_defense_experience_offsets,
+            pool_defense_experience_offsets,
             start_defense_max_days_ago_league_entities,
             cached_offense_start_ratings,
             cached_defense_start_ratings,
@@ -4486,24 +4672,28 @@ def _run_historical_rating_kernel(
             player_start_ratings,
             player_defense_start_ratings,
             player_start_priors,
-            start_prior_stats,
+            pool_prior_stats,
             off_ratings,
             def_ratings,
             off_last_day,
             def_last_day,
+            pool_off_ratings,
+            pool_def_ratings,
+            pool_off_last_day,
+            pool_def_last_day,
             default_start_rating,
             hardcoded_start_rating,
             start_use_league_quantile,
             start_league_quantile,
             start_population_first_days,
-            start_experience_offsets,
+            pool_experience_offsets,
             start_max_days_ago_league_entities,
             default_defense_start_rating,
             hardcoded_defense_start_rating,
             start_defense_use_league_quantile,
             start_defense_league_quantile,
             start_defense_population_first_days,
-            start_defense_experience_offsets,
+            pool_defense_experience_offsets,
             start_defense_max_days_ago_league_entities,
             cached_offense_start_ratings,
             cached_defense_start_ratings,
