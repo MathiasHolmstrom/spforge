@@ -37,6 +37,7 @@ _TARGET_MODEL_IDS = {
 }
 
 _RATING_UPDATE_RELATION_MODE_PROVENANCE = 0
+_MIN_PRIOR_START_PAIRS = 3
 _RATING_UPDATE_RELATION_MODE_SCHEDULE_OVERLAP = 1
 
 _STAGED_ANCHOR_PROBABILITY_DIFFERENCE = 0
@@ -476,6 +477,10 @@ def run_staged_historical_rating_kernel(
         "player_league_indices",
         "player_start_ratings",
         "player_defense_start_ratings",
+        "player_start_priors",
+        "start_prior_gain_ratios",
+        "start_prior_stats",
+        "start_prior_label_games",
         "performance",
         "performance_valid",
         "participation_weight",
@@ -555,6 +560,10 @@ def run_staged_historical_rating_kernel(
         np.asarray(kwargs["player_league_indices"], dtype=np.int64),
         np.asarray(kwargs["player_start_ratings"], dtype=np.float64),
         np.asarray(kwargs["player_defense_start_ratings"], dtype=np.float64),
+        np.asarray(kwargs["player_start_priors"], dtype=np.float64),
+        np.asarray(kwargs["start_prior_gain_ratios"], dtype=np.float64),
+        np.asarray(kwargs["start_prior_stats"], dtype=np.float64),
+        int(kwargs["start_prior_label_games"]),
         np.asarray(kwargs["performance"], dtype=np.float64),
         np.asarray(kwargs["performance_valid"], dtype=np.bool_),
         np.asarray(kwargs["participation_weight"], dtype=np.float64),
@@ -757,6 +766,10 @@ def run_weighted_mse_gradient_kernel(
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     player_defense_start_ratings: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_gain_ratios: np.ndarray,
+    start_prior_stats: np.ndarray,
+    start_prior_label_games: int,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -843,6 +856,10 @@ def run_weighted_mse_gradient_kernel(
         player_league_indices,
         player_start_ratings,
         player_defense_start_ratings,
+        player_start_priors,
+        start_prior_gain_ratios,
+        start_prior_stats,
+        start_prior_label_games,
         performance,
         performance_valid,
         participation_weight,
@@ -927,6 +944,10 @@ def run_weighted_mse_loss_kernel(
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     player_defense_start_ratings: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_gain_ratios: np.ndarray,
+    start_prior_stats: np.ndarray,
+    start_prior_label_games: int,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1013,6 +1034,10 @@ def run_weighted_mse_loss_kernel(
         player_league_indices,
         player_start_ratings,
         player_defense_start_ratings,
+        player_start_priors,
+        start_prior_gain_ratios,
+        start_prior_stats,
+        start_prior_label_games,
         performance,
         performance_valid,
         participation_weight,
@@ -1095,6 +1120,10 @@ def run_historical_rating_kernel(
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     player_defense_start_ratings: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_gain_ratios: np.ndarray,
+    start_prior_stats: np.ndarray,
+    start_prior_label_games: int,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1190,6 +1219,10 @@ def run_historical_rating_kernel(
         player_league_indices,
         player_start_ratings,
         player_defense_start_ratings,
+        player_start_priors,
+        start_prior_gain_ratios,
+        start_prior_stats,
+        start_prior_label_games,
         performance,
         performance_valid,
         participation_weight,
@@ -1406,6 +1439,10 @@ def apply_player_rating_updates(
         np.full(off_ratings.shape[0], -1, dtype=np.int64),
         np.zeros((1, 0), dtype=np.float64),
         np.zeros((1, 0), dtype=np.float64),
+        np.full(off_ratings.shape[0], np.nan, dtype=np.float64),
+        np.ones(0, dtype=np.float64),
+        np.zeros((1, 5), dtype=np.float64),
+        0,
     )
 
 
@@ -1499,6 +1536,10 @@ def _run_weighted_mse_gradient_kernel(
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     player_defense_start_ratings: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_gain_ratios: np.ndarray,
+    start_prior_stats: np.ndarray,
+    start_prior_label_games: int,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1585,6 +1626,10 @@ def _run_weighted_mse_gradient_kernel(
         player_league_indices,
         player_start_ratings,
         player_defense_start_ratings,
+        player_start_priors,
+        start_prior_gain_ratios,
+        start_prior_stats,
+        start_prior_label_games,
         performance,
         performance_valid,
         participation_weight,
@@ -1675,6 +1720,10 @@ def _run_weighted_mse_direct_kernel(
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     player_defense_start_ratings: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_gain_ratios: np.ndarray,
+    start_prior_stats: np.ndarray,
+    start_prior_label_games: int,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1805,6 +1854,10 @@ def _run_weighted_mse_direct_kernel(
                 player_league_indices,
                 start_experience_offsets,
                 start_defense_experience_offsets,
+                player_start_priors,
+                start_prior_gain_ratios,
+                start_prior_stats,
+                start_prior_label_games,
             )
             pending_position = 0
             last_update_index = update_index
@@ -1826,6 +1879,8 @@ def _run_weighted_mse_direct_kernel(
             player_league_indices,
             player_start_ratings,
             player_defense_start_ratings,
+            player_start_priors,
+            start_prior_stats,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -1856,6 +1911,8 @@ def _run_weighted_mse_direct_kernel(
             player_league_indices,
             player_start_ratings,
             player_defense_start_ratings,
+            player_start_priors,
+            start_prior_stats,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -2161,6 +2218,10 @@ def _run_weighted_mse_direct_kernel(
             player_league_indices,
             start_experience_offsets,
             start_defense_experience_offsets,
+            player_start_priors,
+            start_prior_gain_ratios,
+            start_prior_stats,
+            start_prior_label_games,
         )
 
     if weight_sum <= 0.0:
@@ -2379,6 +2440,10 @@ def _run_weighted_mse_loss_kernel(
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     player_defense_start_ratings: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_gain_ratios: np.ndarray,
+    start_prior_stats: np.ndarray,
+    start_prior_label_games: int,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -2465,6 +2530,10 @@ def _run_weighted_mse_loss_kernel(
         player_league_indices,
         player_start_ratings,
         player_defense_start_ratings,
+        player_start_priors,
+        start_prior_gain_ratios,
+        start_prior_stats,
+        start_prior_label_games,
         performance,
         performance_valid,
         participation_weight,
@@ -2767,6 +2836,8 @@ def _initialize_side_start_ratings(
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     player_defense_start_ratings: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_stats: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_last_day: np.ndarray,
@@ -2826,6 +2897,11 @@ def _initialize_side_start_ratings(
                         start_max_days_ago_league_entities,
                     )
                 offense_start_rating = cached_offense_start_ratings[cache_index]
+                prior_start = _learned_prior_start(
+                    start_prior_stats, cache_index, player_start_priors[player_index]
+                )
+                if math.isfinite(prior_start):
+                    offense_start_rating = prior_start
                 if start_experience_offsets.shape[1] > 0:
                     offense_start_rating += start_experience_offsets[cache_index, 0]
             off_ratings[player_index] = offense_start_rating
@@ -3396,6 +3472,10 @@ def _run_staged_historical_rating_kernel(
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     player_defense_start_ratings: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_gain_ratios: np.ndarray,
+    start_prior_stats: np.ndarray,
+    start_prior_label_games: int,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -3514,6 +3594,10 @@ def _run_staged_historical_rating_kernel(
                 player_league_indices,
                 start_experience_offsets,
                 start_defense_experience_offsets,
+                player_start_priors,
+                start_prior_gain_ratios,
+                start_prior_stats,
+                start_prior_label_games,
             )
             pending_position = 0
         last_update_index = update_index
@@ -3535,6 +3619,8 @@ def _run_staged_historical_rating_kernel(
                 player_league_indices,
                 player_start_ratings,
                 player_defense_start_ratings,
+                player_start_priors,
+                start_prior_stats,
                 off_ratings,
                 def_ratings,
                 off_last_day,
@@ -4159,6 +4245,10 @@ def _run_staged_historical_rating_kernel(
             player_league_indices,
             start_experience_offsets,
             start_defense_experience_offsets,
+            player_start_priors,
+            start_prior_gain_ratios,
+            start_prior_stats,
+            start_prior_label_games,
         )
     return (
         out_player_indices,
@@ -4191,6 +4281,10 @@ def _run_historical_rating_kernel(
     player_league_indices: np.ndarray,
     player_start_ratings: np.ndarray,
     player_defense_start_ratings: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_gain_ratios: np.ndarray,
+    start_prior_stats: np.ndarray,
+    start_prior_label_games: int,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -4334,6 +4428,10 @@ def _run_historical_rating_kernel(
                 player_league_indices,
                 start_experience_offsets,
                 start_defense_experience_offsets,
+                player_start_priors,
+                start_prior_gain_ratios,
+                start_prior_stats,
+                start_prior_label_games,
             )
             pending_position = 0
             last_update_index = update_index
@@ -4355,6 +4453,8 @@ def _run_historical_rating_kernel(
             player_league_indices,
             player_start_ratings,
             player_defense_start_ratings,
+            player_start_priors,
+            start_prior_stats,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -4385,6 +4485,8 @@ def _run_historical_rating_kernel(
             player_league_indices,
             player_start_ratings,
             player_defense_start_ratings,
+            player_start_priors,
+            start_prior_stats,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -4689,6 +4791,10 @@ def _run_historical_rating_kernel(
             player_league_indices,
             start_experience_offsets,
             start_defense_experience_offsets,
+            player_start_priors,
+            start_prior_gain_ratios,
+            start_prior_stats,
+            start_prior_label_games,
         )
 
     return (
@@ -5175,6 +5281,82 @@ def _decay_schedule_overlap_relation_matrix(
 
 
 @njit(cache=True)
+def _learned_prior_start(start_prior_stats: np.ndarray, slot: int, prior: float) -> float:
+    """Least-squares settled rating of earlier prior-started entities given
+    their prior, at this prior; NaN without a prior or before enough pairs."""
+    if not math.isfinite(prior) or slot >= start_prior_stats.shape[0]:
+        return math.nan
+    count = start_prior_stats[slot, 0]
+    if count < _MIN_PRIOR_START_PAIRS:
+        return math.nan
+    sum_x = start_prior_stats[slot, 1]
+    sum_y = start_prior_stats[slot, 2]
+    spread = count * start_prior_stats[slot, 3] - sum_x * sum_x
+    if spread <= 1e-12 * count * count:
+        return sum_y / count
+    slope = (count * start_prior_stats[slot, 4] - sum_x * sum_y) / spread
+    return (sum_y - slope * sum_x) / count + slope * prior
+
+
+@njit(cache=True)
+def _record_settled_prior_entities(
+    player_indices: np.ndarray,
+    player_league_indices: np.ndarray,
+    ratings: np.ndarray,
+    games: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_stats: np.ndarray,
+    start_prior_label_games: int,
+) -> None:
+    """Add (prior, rating) of each prior-started entity that just settled."""
+    if start_prior_label_games <= 0:
+        return
+    for update_index in range(player_indices.shape[0]):
+        state_index = player_indices[update_index]
+        if state_index >= player_start_priors.shape[0]:
+            continue
+        prior = player_start_priors[state_index]
+        if not math.isfinite(prior) or int(games[state_index]) != start_prior_label_games:
+            continue
+        slot = player_league_indices[state_index] + 1
+        if slot >= start_prior_stats.shape[0]:
+            continue
+        rating = ratings[state_index]
+        start_prior_stats[slot, 0] += 1.0
+        start_prior_stats[slot, 1] += prior
+        start_prior_stats[slot, 2] += rating
+        start_prior_stats[slot, 3] += prior * prior
+        start_prior_stats[slot, 4] += prior * rating
+
+
+@njit(cache=True)
+def _scale_prior_newcomer_changes(
+    player_indices: np.ndarray,
+    games: np.ndarray,
+    changes: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_gain_ratios: np.ndarray,
+) -> None:
+    """Weigh a prior-started newcomer's update by its Kalman gain.
+
+    ``start_prior_gain_ratios[g]`` is the gain after ``g`` games relative to
+    the rating's steady-state speed; beyond the table the ratio is 1.
+    """
+    n_ratios = start_prior_gain_ratios.shape[0]
+    if n_ratios == 0:
+        return
+    for update_index in range(player_indices.shape[0]):
+        state_index = player_indices[update_index]
+        if state_index >= player_start_priors.shape[0] or not math.isfinite(
+            player_start_priors[state_index]
+        ):
+            continue
+        experience = int(games[state_index])
+        if experience < n_ratios:
+            changes[update_index] *= start_prior_gain_ratios[experience]
+
+
+@njit(cache=True)
 def _learn_and_apply_experience_offsets(
     player_indices: np.ndarray,
     player_league_indices: np.ndarray,
@@ -5261,7 +5443,18 @@ def _apply_player_rating_updates(
     player_league_indices: np.ndarray,
     start_experience_offsets: np.ndarray,
     start_defense_experience_offsets: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_gain_ratios: np.ndarray,
+    start_prior_stats: np.ndarray,
+    start_prior_label_games: int,
 ) -> None:
+    _scale_prior_newcomer_changes(
+        player_indices,
+        off_games,
+        off_changes,
+        player_start_priors,
+        start_prior_gain_ratios,
+    )
     if rating_update_relation_mode_id == _RATING_UPDATE_RELATION_MODE_SCHEDULE_OVERLAP:
         _decay_schedule_overlap_relation_matrix(
             rating_update_graph,
@@ -5348,6 +5541,16 @@ def _apply_player_rating_updates(
             def_last_day[state_index] = day_number
         def_ratings[state_index] += def_changes[update_index]
         def_games[state_index] += 1.0
+
+    _record_settled_prior_entities(
+        player_indices,
+        player_league_indices,
+        off_ratings,
+        off_games,
+        player_start_priors,
+        start_prior_stats,
+        start_prior_label_games,
+    )
 
     _update_rating_relation_matrix(
         rating_update_graph,

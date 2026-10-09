@@ -56,6 +56,8 @@ def test_initialize_side_start_ratings_caches_each_side_quantile_once(monkeypatc
         np.zeros(4, dtype=np.int64),
         np.full(4, np.nan, dtype=np.float64),
         np.full(4, np.nan, dtype=np.float64),
+        np.full(4, np.nan, dtype=np.float64),
+        np.zeros((5, 5), dtype=np.float64),
         off_ratings,
         def_ratings,
         last_day,

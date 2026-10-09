@@ -82,6 +82,7 @@ _SCALED_PPW = "__scaled_projected_participation_weight__"
 _SCALED_DPW = "__scaled_defense_participation_weight__"
 _SCALED_PDPW = "__scaled_projected_defense_participation_weight__"
 _START_POPULATION = "__spforge_start_population__"
+_MAX_PRIOR_GAIN_GAMES = 1000
 
 _MIN_CALIBRATION_SAMPLES = 100
 _BUILT_IN_PERFORMANCE_FEATURES = {
@@ -117,6 +118,7 @@ class EncodedPredictionSampleInput:
     league_names: tuple[Any, ...]
     player_start_ratings: np.ndarray
     player_defense_start_ratings: np.ndarray
+    player_start_priors: np.ndarray
     spans: MatchSideSpans
     performance: np.ndarray
     performance_valid: np.ndarray
@@ -333,6 +335,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         start_max_days_ago_league_entities: int = 600,
         start_newcomer_experience_games: int = 0,
         start_defense_newcomer_experience_games: int = 0,
+        start_prior_column: str | None = None,
+        start_prior_games: float = 0.0,
         start_min_match_count_team_rating: int = 2,
         start_harcoded_start_rating: float | None = None,
         start_defense_league_ratings: dict[str, float] | None = None,
@@ -437,6 +441,13 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         self.start_max_days_ago_league_entities = start_max_days_ago_league_entities
         self.start_newcomer_experience_games = start_newcomer_experience_games
         self.start_defense_newcomer_experience_games = start_defense_newcomer_experience_games
+        # A row column with an entity's pre-entry evidence (null when absent).
+        # An entity with one starts its offense rating where earlier
+        # prior-started entities of its population settled, by least squares
+        # on their priors (learned chronologically inside the rating).
+        self.start_prior_column = start_prior_column
+        # How many games of evidence the prior is worth (0: no prior gain).
+        self.start_prior_games = float(start_prior_games)
         self.start_min_match_count_team_rating = start_min_match_count_team_rating
         self.start_hardcoded_start_rating = start_harcoded_start_rating
         self.start_defense_league_ratings = (
@@ -588,6 +599,9 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # start generator keeps its saved decision when loaded.
         state.pop("_start_min_count_for_percentiles", None)
         state.pop("_start_defense_min_count_for_percentiles", None)
+        # Saved before newcomer start priors existed: no prior.
+        state.setdefault("start_prior_column", None)
+        state.setdefault("start_prior_games", 0.0)
         super().__setstate__(state)
         required = {
             "defense_start_rating_generator",
@@ -750,6 +764,102 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         """
         cn = self.column_names
         return _START_POPULATION if cn.position else cn.league
+
+    @property
+    def _start_prior_column_name(self) -> str | None:
+        return self.start_prior_column
+
+    def _encoded_player_start_priors(
+        self,
+        work_df: pl.DataFrame,
+        player_indices: np.ndarray,
+        n_players: int,
+        prior_values: dict[Any, float] | None = None,
+    ) -> np.ndarray:
+        """Each player's start prior (NaN without one) from its first row;
+        ``prior_values`` keeps them by player id."""
+        priors = np.full(n_players, np.nan, dtype=np.float64)
+        column = self._start_prior_column_name
+        if column is None:
+            return priors
+        seen = np.zeros(n_players, dtype=np.bool_)
+        for player_index, value, player_id in zip(
+            player_indices,
+            work_df[column].to_list(),
+            work_df[self.column_names.player_id].to_list(),
+            strict=True,
+        ):
+            if seen[player_index]:
+                continue
+            seen[player_index] = True
+            if value is not None and math.isfinite(float(value)):
+                priors[player_index] = float(value)
+                if prior_values is not None:
+                    prior_values[player_id] = float(value)
+        return priors
+
+    def _state_start_priors(self, state: ArrayPlayerRatingState) -> np.ndarray:
+        priors = np.full(state.off_rating.shape[0], np.nan, dtype=np.float64)
+        prior_values = self.start_rating_generator.prior_values
+        if prior_values:
+            for state_index, player_id in enumerate(state.ids):
+                value = prior_values.get(player_id)
+                if value is not None:
+                    priors[state_index] = value
+        return priors
+
+    def _start_prior_kwargs(
+        self, priors: np.ndarray, league_names: tuple[Any, ...], *, fresh: bool
+    ) -> dict[str, Any]:
+        """Kernel prior arguments; prior stats are indexed by population + 1."""
+        stats = np.zeros((len(league_names) + 1, 5), dtype=np.float64)
+        if not fresh:
+            for slot, league in enumerate((None, *league_names)):
+                saved = self.start_rating_generator.prior_stats.get(league)
+                if saved is not None:
+                    stats[slot] = saved
+        speed = self.rating_change_multiplier_offense
+        return {
+            "player_start_priors": priors,
+            "start_prior_gain_ratios": self._start_prior_gain_ratios(),
+            "start_prior_stats": stats,
+            # Settled once the start has mostly washed out: ~2 / speed games.
+            "start_prior_label_games": (
+                int(math.ceil(2.0 / speed)) if self._start_prior_column_name and speed > 0 else 0
+            ),
+        }
+
+    def _store_start_prior_stats(
+        self, league_names: tuple[Any, ...], prior_kwargs: dict[str, Any]
+    ) -> None:
+        for slot, league in enumerate((None, *league_names)):
+            row = prior_kwargs["start_prior_stats"][slot]
+            if row[0] > 0:
+                self.start_rating_generator.prior_stats[league] = [float(v) for v in row]
+
+    def _start_prior_gain_ratios(self) -> np.ndarray:
+        """Kalman gain after g games, relative to the steady-state speed.
+
+        The offense multiplier is the rating's steady-state gain m. A prior worth
+        ``start_prior_games`` games starts the entity's uncertainty at 1/k of
+        one game's noise; each game the gain is p/(p+1) and the uncertainty
+        evolves as p/(p+1) + q, where q keeps the steady-state gain at m.
+        """
+        prior_games = self.start_prior_games
+        speed = self.rating_change_multiplier_offense
+        if prior_games <= 0.0 or not 0.0 < speed < 1.0:
+            return np.ones(0, dtype=np.float64)
+        steady = speed / (1.0 - speed)
+        drift = steady * steady / (steady + 1.0)
+        uncertainty = 1.0 / prior_games
+        ratios = []
+        for _ in range(_MAX_PRIOR_GAIN_GAMES):
+            ratio = uncertainty / (uncertainty + 1.0) / speed
+            ratios.append(ratio)
+            if abs(ratio - 1.0) < 1e-4:
+                break
+            uncertainty = uncertainty / (uncertainty + 1.0) + drift
+        return np.asarray(ratios, dtype=np.float64)
 
     def _with_start_population(self, df: pl.DataFrame) -> pl.DataFrame:
         cn = self.column_names
@@ -1186,6 +1296,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         start_population = self._start_population_column
         if start_population and start_population in df.columns:
             player_stat_cols.append(start_population)
+        if self._start_prior_column_name and self._start_prior_column_name in df.columns:
+            player_stat_cols.append(self._start_prior_column_name)
 
         if cn.team_players_playing_time and cn.team_players_playing_time in df.columns:
             player_stat_cols.append(cn.team_players_playing_time)
@@ -1362,6 +1474,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         start_max_days_ago_league_entities: int = 600,
         start_newcomer_experience_games: int = 0,
         start_defense_newcomer_experience_games: int = 0,
+        start_prior_column: str | None = None,
+        start_prior_games: float = 0.0,
         start_min_match_count_team_rating: int = 2,
         start_harcoded_start_rating: float | None = None,
         start_use_league_quantile: bool = False,
@@ -1455,6 +1569,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             start_max_days_ago_league_entities=start_max_days_ago_league_entities,
             start_newcomer_experience_games=start_newcomer_experience_games,
             start_defense_newcomer_experience_games=start_defense_newcomer_experience_games,
+            start_prior_column=start_prior_column,
+            start_prior_games=start_prior_games,
             start_min_match_count_team_rating=start_min_match_count_team_rating,
             start_harcoded_start_rating=start_harcoded_start_rating,
             start_defense_league_quantile=start_defense_league_quantile,
@@ -1679,6 +1795,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 cn.projected_participation_weight,
                 cn.projected_defense_participation_weight,
                 cn.position,
+                self._start_prior_column_name,
                 self.defense_position_group_column,
                 self.rating_reversion_period_column if self.rating_reversion_enabled else None,
                 self.rating_transition_shift_column,
@@ -2354,6 +2471,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_league_indices=prepared_input.player_league_indices,
             player_start_ratings=prepared_input.player_start_ratings,
             player_defense_start_ratings=prepared_input.player_defense_start_ratings,
+            **self._start_prior_kwargs(
+                prepared_input.player_start_priors, prepared_input.league_names, fresh=True
+            ),
             performance=prepared_input.performance,
             performance_valid=prepared_input.performance_valid,
             participation_weight=prepared_input.participation_weight,
@@ -2437,6 +2557,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_league_indices=prepared_input.player_league_indices,
             player_start_ratings=prepared_input.player_start_ratings,
             player_defense_start_ratings=prepared_input.player_defense_start_ratings,
+            **self._start_prior_kwargs(
+                prepared_input.player_start_priors, prepared_input.league_names, fresh=True
+            ),
             performance=prepared_input.performance,
             performance_valid=prepared_input.performance_valid,
             participation_weight=prepared_input.participation_weight,
@@ -2502,6 +2625,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_league_indices=prepared_input.player_league_indices,
             player_start_ratings=prepared_input.player_start_ratings,
             player_defense_start_ratings=prepared_input.player_defense_start_ratings,
+            **self._start_prior_kwargs(
+                prepared_input.player_start_priors, prepared_input.league_names, fresh=True
+            ),
             performance=prepared_input.performance,
             performance_valid=prepared_input.performance_valid,
             participation_weight=prepared_input.participation_weight,
@@ -2677,6 +2803,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             else None
         )
         extra_columns = {feature: columns[feature] for feature in self._performance_features}
+        prior_column = self._start_prior_column_name
+        prior_values = columns[prior_column] if prior_column else None
 
         state = self._array_player_state
         side_starts: list[int] = []
@@ -2744,6 +2872,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                             league,
                             defense_start_rating=defense_start,
                         )
+                        prior = prior_values[index] if prior_values is not None else None
+                        if prior is not None and math.isfinite(float(prior)):
+                            self.start_rating_generator.prior_values[pid] = float(prior)
                     elif state.leagues[state_index] is None and league is not None:
                         state.leagues[state_index] = league
                     occurrence_row_indices[occurrence_position] = int(row_indices[index])
@@ -2801,6 +2932,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
         state_league_indices, state_league_names = self._state_player_league_indices(state)
         start_kwargs = self._encoded_kernel_start_rating_kwargs(state_league_names, fresh=False)
+        state_prior_kwargs = self._start_prior_kwargs(
+            self._state_start_priors(state), state_league_names, fresh=False
+        )
         kernel_result = self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             side_starts=np.asarray(side_starts, dtype=np.int64),
@@ -2812,6 +2946,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_league_indices=state_league_indices,
             player_start_ratings=state.off_rating,
             player_defense_start_ratings=state.def_rating,
+            **state_prior_kwargs,
             performance=performance_values,
             performance_valid=performance_valid_values,
             participation_weight=participation_values,
@@ -2848,6 +2983,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **self._rating_update_propagation_kwargs(),
         )
         self._store_population_first_days(state_league_names, start_kwargs)
+        self._store_start_prior_stats(state_league_names, state_prior_kwargs)
 
         output_len = df.height
         off_out = np.empty(output_len, dtype=np.float64)
@@ -3088,6 +3224,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             league_names=league_names,
             player_start_ratings=player_start_ratings,
             player_defense_start_ratings=player_defense_start_ratings,
+            player_start_priors=self._encoded_player_start_priors(
+                work_df, player_indices, n_players
+            ),
             spans=build_match_side_spans(
                 match_codes=match_codes,
                 team_codes=team_codes,
@@ -3326,6 +3465,16 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             n_players,
             generator=self.defense_start_rating_generator,
         )
+        fresh_prior_values: dict[Any, float] = {}
+        fresh_prior_kwargs = self._start_prior_kwargs(
+            self._encoded_player_start_priors(
+                work_df, player_indices, n_players, fresh_prior_values
+            ),
+            league_names,
+            fresh=True,
+        )
+        self.start_rating_generator.prior_values = fresh_prior_values
+        self.start_rating_generator.prior_stats = {}
 
         reversion_state = self._ensure_array_period_reversion_state(state.off_rating.shape[0])
         rating_reversion_period, rating_reversion_count = self._encoded_rating_reversion_arrays(
@@ -3343,6 +3492,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_league_indices=player_league_indices,
             player_start_ratings=player_start_ratings,
             player_defense_start_ratings=player_defense_start_ratings,
+            **fresh_prior_kwargs,
             performance=performance_values,
             performance_valid=performance_valid_values,
             participation_weight=participation_values,
@@ -3379,6 +3529,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **self._rating_update_propagation_kwargs(),
         )
         self._store_population_first_days(league_names, start_kwargs)
+        self._store_start_prior_stats(league_names, fresh_prior_kwargs)
 
         output_arrays = scatter_historical_outputs(
             row_indices=row_indices,
@@ -3486,6 +3637,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         cn = self.column_names
         state = self._array_player_state
         rows = list(match_df.iter_rows(named=True))
+        new_start_priors: dict[int, float] = {}
         side_starts: list[int] = []
         side_lengths: list[int] = []
         side_match_indices: list[int] = []
@@ -3540,6 +3692,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                             league,
                             defense_start_rating=defense_start,
                         )
+                        if self._start_prior_column_name:
+                            prior = team_player.get(self._start_prior_column_name)
+                            if prior is not None and math.isfinite(float(prior)):
+                                new_start_priors[state_index] = float(prior)
                     elif state.leagues[state_index] is None and league is not None:
                         state.leagues[state_index] = league
                     player_indices.append(state_index)
@@ -3614,6 +3770,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
         state_league_indices, state_league_names = self._state_player_league_indices(state)
         start_kwargs = self._encoded_kernel_start_rating_kwargs(state_league_names, fresh=False)
+        future_priors = self._state_start_priors(state)
+        for state_index, prior in new_start_priors.items():
+            future_priors[state_index] = prior
+        future_prior_kwargs = self._start_prior_kwargs(
+            future_priors, state_league_names, fresh=False
+        )
         kernel_result: HistoricalRatingKernelResult = self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             side_starts=np.asarray(side_starts, dtype=np.int64),
@@ -3625,6 +3787,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_league_indices=state_league_indices,
             player_start_ratings=state.off_rating,
             player_defense_start_ratings=state.def_rating,
+            **future_prior_kwargs,
             performance=np.asarray(performance_values, dtype=np.float64),
             performance_valid=np.asarray(performance_valid_values, dtype=np.bool_),
             participation_weight=np.asarray(participation_values, dtype=np.float64),

@@ -44,6 +44,11 @@ class StartRatingGenerator:
         # rating in each of their first games (see the rating kernel).
         self.newcomer_experience_games = int(newcomer_experience_games)
         self.experience_offsets: dict[Any, list[float]] = {}
+        # Each prior-started entity's prior value.
+        self.prior_values: dict[Any, float] = {}
+        # Per population: least-squares sums [n, sum x, sum y, sum xx, sum xy]
+        # of settled prior-started entities (x prior, y settled rating).
+        self.prior_stats: dict[Any, list[float]] = {}
         self.team_rating_subtract = team_rating_subtract
         self.team_weight = team_weight
         self.max_days_ago_league_entities = max_days_ago_league_entities
@@ -75,6 +80,8 @@ class StartRatingGenerator:
         self._start_rating_cache = {}
         self.population_first_days = {}
         self.experience_offsets = {}
+        self.prior_values = {}
+        self.prior_stats = {}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         """Load any saved generator with the new-entity start it saved.
@@ -86,6 +93,8 @@ class StartRatingGenerator:
         min_count = state.pop("min_count_for_percentiles", None)
         state.setdefault("newcomer_experience_games", 0)
         state.setdefault("experience_offsets", {})
+        state.setdefault("prior_values", {})
+        state.setdefault("prior_stats", {})
         self.__dict__.update(state)
         if "population_first_days" in state:
             return

@@ -1,3 +1,4 @@
+import numpy as np
 import polars as pl
 import pytest
 
@@ -184,3 +185,104 @@ def test_newcomer_experience_curve_learns_early_games_and_leaves_skill_clean():
     assert first_game < second_game < 0.0
     assert first_game == pytest.approx(-0.2, abs=0.07)
     assert second_game == pytest.approx(-0.1, abs=0.07)
+
+
+def _prior_generator() -> PlayerPerformanceRatingGenerator:
+    return PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=ColumnNames(
+            player_id="player", team_id="team", match_id="game", start_date="date"
+        ),
+        use_off_def_split=False,
+        rating_change_multiplier_offense=0.5,
+        rating_change_multiplier_defense=0.5,
+        start_prior_column="prior",
+        performance_coefficients={"player_rating": 1.0},
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+    )
+
+
+def _prior_history(last_day: int = 30, probe_day: int = 30) -> pl.DataFrame:
+    # Regulars perform 0.5. A newcomer with prior x joins every third day and
+    # then performs 0.2 + x every day; "probe" (prior 0.5) joins on the last day.
+    rows = []
+    newcomers = {day: (f"n{day}", 0.1 * (day % 4)) for day in range(3, last_day - 2, 3)}
+    for day in range(1, last_day + 1):
+        playing = [("a", "A", None, 0.5), ("b", "B", None, 0.5)]
+        for joined, (player, prior) in newcomers.items():
+            if joined <= day:
+                playing.append((player, "AB"[joined % 2], prior, 0.2 + prior))
+        if day >= probe_day:
+            playing.append(("probe", "A", 0.5, 0.7))
+        rows += [
+            {
+                "player": player,
+                "team": team,
+                "prior": prior,
+                "game": f"g{day}",
+                "date": f"2021-01-{day:02d}",
+                "perf": perf,
+            }
+            for player, team, prior, perf in playing
+        ]
+    return pl.DataFrame(rows, schema_overrides={"prior": pl.Float64})
+
+
+def test_prior_started_newcomers_start_where_earlier_ones_settled():
+    history = _prior_history()
+    generator = _prior_generator()
+    calibrate_on_earlier_evidence(generator, history.filter(pl.col("game") == "g1"))
+    rows = generator.fit_transform(history)
+    probe = rows.filter(pl.col("player") == "probe")["player_off_rating_perf"][0]
+
+    # Settled newcomers sit near 0.2 + prior, so a 0.5 prior starts near 0.7.
+    assert probe == pytest.approx(0.7, abs=0.05)
+    assert generator.start_rating_generator.prior_stats[None][0] >= 3
+
+
+def test_future_prior_start_matches_history_and_is_read_only():
+    history = _prior_history()
+    historical = _prior_generator()
+    calibrate_on_earlier_evidence(historical, history.filter(pl.col("game") == "g1"))
+    expected = historical.fit_transform(history).filter(pl.col("player") == "probe")[
+        "player_off_rating_perf"
+    ][0]
+
+    generator = _prior_generator()
+    calibrate_on_earlier_evidence(generator, history.filter(pl.col("game") == "g1"))
+    generator.fit_transform(history.filter(pl.col("game") != "g30"))
+    stats = [list(v) for v in generator.start_rating_generator.prior_stats.values()]
+    future = history.filter(pl.col("game") == "g30").drop("perf")
+    first = generator.future_transform(future)
+    second = generator.future_transform(future)
+
+    assert first.equals(second)
+    assert first.filter(pl.col("player") == "probe")["player_off_rating_perf"][0] == pytest.approx(
+        expected
+    )
+    assert [list(v) for v in generator.start_rating_generator.prior_stats.values()] == stats
+
+
+def test_a_strong_prior_slows_a_newcomers_first_updates():
+    def probe_moves(prior_games: float) -> float:
+        history = _prior_history(31, probe_day=30).with_columns(
+            pl.when(pl.col("player") == "probe").then(1.0).otherwise(pl.col("perf")).alias("perf")
+        )
+        generator = _prior_generator()
+        generator.start_prior_games = prior_games
+        calibrate_on_earlier_evidence(generator, history.filter(pl.col("game") == "g1"))
+        out = generator.fit_transform(history).filter(pl.col("player") == "probe")
+        ratings = out.sort("date")["player_off_rating_perf"].to_list()
+        return ratings[1] - ratings[0]
+
+    assert 0.0 < probe_moves(20.0) < probe_moves(0.0)
+
+
+def test_prior_gain_rises_to_the_steady_speed():
+    generator = _prior_generator()
+    generator.start_prior_games = 20.0
+    ratios = generator._start_prior_gain_ratios()
+
+    assert ratios[0] < 1.0
+    assert np.all(np.diff(ratios) > 0.0)
+    assert ratios[-1] == pytest.approx(1.0, abs=1e-3)
