@@ -14,7 +14,7 @@ from spforge.feature_generator import LagTransformer, RollingWindowTransformer
 
 
 @pytest.mark.parametrize("frame_type", [pd.DataFrame, pl.DataFrame])
-def test_obsolete_fitted_pipeline_pickle_without_receipts_is_rejected(frame_type):
+def test_fitted_pipeline_pickle_without_receipts_still_loads(frame_type):
     columns = ColumnNames(
         match_id="game_id", player_id="player_id", team_id="team_id", start_date="date"
     )
@@ -38,8 +38,9 @@ def test_obsolete_fitted_pipeline_pickle_without_receipts_is_rejected(frame_type
     # Shape the serialized object as the release before refresh receipts existed.
     for state in (pipeline, *pipeline.feature_children):
         del state.__dict__["_feature_fit_receipt"]
-    with pytest.raises(RuntimeError, match="obsolete.*fitted.*rebuild"):
-        pickle.loads(pickle.dumps(pipeline))
+    restored = pickle.loads(pickle.dumps(pipeline))
+    for state in (restored, *restored.feature_children):
+        assert state.fit_receipt is not None
 
 
 def test_future_entrypoint_cannot_be_overridden():

@@ -337,7 +337,6 @@ def test_performance_predictor__current_fit_roundtrip_rejects_obsolete_saved_sta
 @pytest.mark.parametrize(
     "removed",
     [
-        "_feature_fit_receipt",
         "defense_start_rating_generator",
         "_start_defense_use_league_quantile",
     ],
@@ -1200,30 +1199,6 @@ def test_predicted_performance_optimizer__empty_fit_features_freezes_all_coeffic
     assert result.n_iterations == 1
 
 
-def test_predicted_performance_optimizer__frozen_predictor_skips_gradient_kernel(
-    monkeypatch,
-):
-    gen, df = _build_three_coefficient_optimizer()
-
-    def fail_if_called(*_args, **_kwargs):
-        raise AssertionError("frozen predictor must not evaluate gradients")
-
-    monkeypatch.setattr(
-        gen,
-        "_evaluate_weighted_mse_gradient_with_fixed_performance_predictor",
-        fail_if_called,
-    )
-
-    result = PredictedPerformanceOptimizer(
-        rating_generator=gen,
-        fit_features=[],
-        fit_intercept=False,
-    ).optimize(df)
-
-    assert result.n_iterations == 1
-    assert np.isfinite(result.loss_history[0])
-
-
 def test_performance_rating_generator__prediction_samples_are_offense_only():
     cn = ColumnNames(
         player_id="pid",
@@ -1987,7 +1962,110 @@ def test_performance_rating_generator__weights_defense_updates_by_position_group
     assert downweighted_back_rating == pytest.approx(0.4875)
 
 
-def test_performance_rating_generator__weights_offense_updates_by_position():
+def test_performance_rating_generator__declared_defense_target_ignores_non_participants():
+    """An inactive defender without a defense value must not switch the side to 1 - offense."""
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        update_match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+        defense_participation_weight="dpw",
+    )
+    frame = pl.DataFrame(
+        {
+            "pid": ["qa", "da", "ia", "qb", "db", "ib"] * 2,
+            "tid": ["A", "A", "A", "B", "B", "B"] * 2,
+            "mid": ["M1"] * 6 + ["M2"] * 6,
+            "dt": ["2024-01-01"] * 6 + ["2024-01-08"] * 6,
+            # Residual-scale targets around zero.
+            "perf": [0.1, None, None, -0.1, None, None] * 2,
+            # Defenders allowed -0.1 / +0.1; the inactive candidates have none.
+            "def_perf": [-0.1, -0.1, None, 0.1, 0.1, None] * 2,
+            "pw": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] * 2,
+            "ppw": [0.0, 1.0, 0.0, 0.0, 1.0, 0.0] * 2,
+            "dpw": [0.0, 1.0, 0.0, 0.0, 1.0, 0.0] * 2,
+        }
+    )
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        defense_performance_column="def_perf",
+        column_names=cn,
+        performance_predictor="difference",
+        performance_coefficients={"player_rating": 1.0},
+        intercept=0.0,
+        sigmoid=False,
+        requires_centered_target_mean=False,
+        fit_intercept=False,
+        use_off_def_split=True,
+        start_harcoded_start_rating=0.0,
+        rating_change_multiplier_offense=0.0,
+        rating_change_multiplier_defense=0.5,
+        confidence_weight=0.0,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.PLAYER_DEF_RATING],
+    )
+    calibrate_on_earlier_evidence(generator, frame)
+    result = generator.fit_transform(frame).filter(pl.col("mid") == "M2")
+    ratings = dict(
+        zip(result["pid"].to_list(), result["player_def_rating_perf"].to_list(), strict=True)
+    )
+
+    # Updated toward the declared residual (-0.1 / +0.1), never toward 1 - offense (~0.9 / ~1.1).
+    assert ratings["da"] < 0.0 < ratings["db"]
+    assert abs(ratings["da"]) < 0.1 and abs(ratings["db"]) < 0.1
+
+
+def test_performance_rating_generator__update_never_overshoots_observation():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        update_match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+    frame = pl.DataFrame(
+        {
+            "pid": ["a", "b"] * 2,
+            "tid": ["A", "B"] * 2,
+            "mid": ["M1"] * 2 + ["M2"] * 2,
+            "dt": ["2024-01-01"] * 2 + ["2024-01-08"] * 2,
+            "perf": [0.3, -0.3] * 2,
+            "pw": [1.0, 1.0] * 2,
+        }
+    )
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor="difference",
+        performance_coefficients={"player_rating": 1.0},
+        intercept=0.0,
+        sigmoid=False,
+        requires_centered_target_mean=False,
+        fit_intercept=False,
+        use_off_def_split=True,
+        start_harcoded_start_rating=0.0,
+        rating_change_multiplier_offense=5.0,
+        rating_change_multiplier_defense=0.0,
+        confidence_weight=0.0,
+        rating_mean_adjustment_enabled=False,
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+    )
+    calibrate_on_earlier_evidence(generator, frame)
+    result = generator.fit_transform(frame).filter(pl.col("mid") == "M2")
+    ratings = dict(
+        zip(result["pid"].to_list(), result["player_off_rating_perf"].to_list(), strict=True)
+    )
+
+    # A 5x step would land at 1.5 / -1.5; the update stops at the observation.
+    assert ratings["a"] == pytest.approx(0.3)
+    assert ratings["b"] == pytest.approx(-0.3)
+
+
+def test_performance_rating_generator__precision_update_for_declared_position():
     cn = ColumnNames(
         player_id="pid",
         team_id="tid",
@@ -2006,12 +2084,13 @@ def test_performance_rating_generator__weights_offense_updates_by_position():
             "dt": ["2024-01-01"] * 4 + ["2024-01-08"] * 4,
             "pos": ["qb", "wr", "qb", "wr"] * 2,
             "perf": [1.0, 1.0, 0.0, 0.0] * 2,
-            "pw": [1.0, 0.25, 1.0, 0.25] * 2,
-            "ppw": [1.0, 0.25, 1.0, 0.25] * 2,
+            # Receivers: raw target counts; passers: attempts scaled to [0, 1].
+            "pw": [40.0, 4.0, 40.0, 4.0] * 2,
+            "ppw": [40.0, 4.0, 40.0, 4.0] * 2,
         }
     )
 
-    def second_match_offense(receiver_multiplier: float) -> dict[str, float]:
+    def second_match_offense(prior: dict[str, float] | None) -> dict[str, float]:
         generator = PlayerPerformanceRatingGenerator(
             performance_column="perf",
             column_names=cn,
@@ -2030,7 +2109,7 @@ def test_performance_rating_generator__weights_offense_updates_by_position():
             auto_scale_participation_weights=False,
             rating_mean_adjustment_enabled=False,
             features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
-            offense_update_participation_weight_multipliers={"wr": receiver_multiplier},
+            offense_update_prior_strength=prior,
         )
         calibrate_on_earlier_evidence(generator, frame)
         result = generator.fit_transform(frame).filter(pl.col("mid") == "M2")
@@ -2038,13 +2117,14 @@ def test_performance_rating_generator__weights_offense_updates_by_position():
             zip(result["pid"].to_list(), result["player_off_rating_perf"].to_list(), strict=True)
         )
 
-    neutral = second_match_offense(1.0)
-    boosted = second_match_offense(4.0)
+    default = second_match_offense(None)
+    precision = second_match_offense({"wr": 8.0})
 
-    # Only the declared position's update scales; the passer's is unchanged.
-    assert boosted["qa"] == pytest.approx(neutral["qa"])
-    assert boosted["wa"] - 0.5 == pytest.approx(4.0 * (neutral["wa"] - 0.5))
-    assert neutral["wa"] > 0.5
+    # The passer keeps the confidence-scheduled update.
+    assert precision["qa"] == pytest.approx(default["qa"])
+    # A new receiver's 4 targets move it 4 / (0 + 8) of its 0.5 residual.
+    assert precision["wa"] == pytest.approx(0.5 + 4.0 / 8.0 * 0.5)
+    assert precision["wb"] == pytest.approx(0.5 - 4.0 / 8.0 * 0.5)
 
 
 def test_performance_rating_generator__rating_update_propagates_through_prior_graph():

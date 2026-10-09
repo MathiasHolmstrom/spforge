@@ -752,184 +752,6 @@ def build_prediction_sample_arrays(
     )
 
 
-def run_weighted_mse_gradient_kernel(
-    *,
-    compiled_predictor: CompiledPerformancePredictor,
-    coefficient_values: np.ndarray,
-    intercept: float,
-    side_starts: np.ndarray,
-    side_lengths: np.ndarray,
-    side_match_indices: np.ndarray,
-    match_day_numbers: np.ndarray,
-    match_update_indices: np.ndarray,
-    player_indices: np.ndarray,
-    player_league_indices: np.ndarray,
-    player_start_ratings: np.ndarray,
-    player_defense_start_ratings: np.ndarray,
-    player_start_priors: np.ndarray,
-    start_prior_gain_ratios: np.ndarray,
-    start_prior_stats: np.ndarray,
-    start_prior_label_games: int,
-    performance: np.ndarray,
-    performance_valid: np.ndarray,
-    participation_weight: np.ndarray,
-    projected_participation_weight: np.ndarray,
-    defense_weight: np.ndarray,
-    defense_performance: np.ndarray,
-    defense_performance_valid: np.ndarray,
-    extra_values: np.ndarray,
-    off_ratings: np.ndarray,
-    def_ratings: np.ndarray,
-    off_confidence: np.ndarray,
-    def_confidence: np.ndarray,
-    off_games: np.ndarray,
-    def_games: np.ndarray,
-    off_last_day: np.ndarray,
-    def_last_day: np.ndarray,
-    rating_reversion_period: np.ndarray,
-    rating_reversion_count: np.ndarray,
-    rating_transition_code: np.ndarray,
-    rating_transition_off_shifts: np.ndarray,
-    rating_transition_def_shifts: np.ndarray,
-    reversion_current_period: np.ndarray,
-    reversion_current_period_count: np.ndarray,
-    reversion_current_period_off_rating_sum: np.ndarray,
-    reversion_current_period_def_rating_sum: np.ndarray,
-    reversion_completed_period_count: np.ndarray,
-    reversion_history_cursor: np.ndarray,
-    reversion_history_off_rating: np.ndarray,
-    reversion_history_def_rating: np.ndarray,
-    reversion_history_count: np.ndarray,
-    rating_reversion_retention: float,
-    rating_reversion_min_periods: int,
-    rating_reversion_min_count: float,
-    use_off_def_split: bool,
-    use_projected_participation_weight: bool,
-    rating_change_multiplier_offense: float,
-    rating_change_multiplier_defense: float,
-    min_rating_change_multiplier_ratio: float,
-    confidence_value_denom: float,
-    confidence_weight: float,
-    confidence_max_days: float,
-    confidence_days_ago_multiplier: float,
-    confidence_max_sum: float,
-    default_start_rating: float,
-    hardcoded_start_rating: float,
-    start_use_league_quantile: bool,
-    start_league_quantile: float,
-    start_population_first_days: np.ndarray,
-    start_experience_offsets: np.ndarray,
-    start_max_days_ago_league_entities: int,
-    default_defense_start_rating: float,
-    hardcoded_defense_start_rating: float,
-    start_defense_use_league_quantile: bool,
-    start_defense_league_quantile: float,
-    start_defense_population_first_days: np.ndarray,
-    start_defense_experience_offsets: np.ndarray,
-    start_defense_max_days_ago_league_entities: int,
-    rating_update_propagation_strength: float = 0.0,
-    rating_update_propagation_decay: float = 0.5,
-    rating_update_propagation_iterations: int = 1,
-    rating_update_relation_update_rate: float = 0.05,
-    rating_update_relation_mode_id: int = _RATING_UPDATE_RELATION_MODE_PROVENANCE,
-    rating_update_propagation_cross_weight_power: float = 0.0,
-    rating_update_schedule_direct_weight: float = 1.0,
-    rating_update_schedule_common_weight: float = 1.0,
-    rating_update_schedule_score_scale: float = 1.0,
-    rating_update_relation_decay_days: float = 0.0,
-) -> tuple[float, np.ndarray, float]:
-    return _run_weighted_mse_gradient_kernel(
-        compiled_predictor.feature_ids,
-        coefficient_values,
-        float(intercept),
-        compiled_predictor.reference_rating,
-        compiled_predictor.target_model_id,
-        compiled_predictor.min_prediction,
-        compiled_predictor.max_prediction,
-        compiled_predictor.zero_inflated_probability,
-        side_starts,
-        side_lengths,
-        side_match_indices,
-        match_day_numbers,
-        match_update_indices,
-        player_indices,
-        player_league_indices,
-        player_start_ratings,
-        player_defense_start_ratings,
-        player_start_priors,
-        start_prior_gain_ratios,
-        start_prior_stats,
-        start_prior_label_games,
-        performance,
-        performance_valid,
-        participation_weight,
-        projected_participation_weight,
-        defense_weight,
-        defense_performance,
-        defense_performance_valid,
-        extra_values,
-        off_ratings,
-        def_ratings,
-        off_confidence,
-        def_confidence,
-        off_games,
-        def_games,
-        off_last_day,
-        def_last_day,
-        rating_reversion_period,
-        rating_reversion_count,
-        rating_transition_code,
-        rating_transition_off_shifts,
-        rating_transition_def_shifts,
-        reversion_current_period,
-        reversion_current_period_count,
-        reversion_current_period_off_rating_sum,
-        reversion_current_period_def_rating_sum,
-        reversion_completed_period_count,
-        reversion_history_cursor,
-        reversion_history_off_rating,
-        reversion_history_def_rating,
-        reversion_history_count,
-        rating_reversion_retention,
-        rating_reversion_min_periods,
-        rating_reversion_min_count,
-        use_off_def_split,
-        use_projected_participation_weight,
-        rating_change_multiplier_offense,
-        rating_change_multiplier_defense,
-        min_rating_change_multiplier_ratio,
-        confidence_value_denom,
-        confidence_weight,
-        confidence_max_days,
-        confidence_days_ago_multiplier,
-        confidence_max_sum,
-        default_start_rating,
-        hardcoded_start_rating,
-        start_use_league_quantile,
-        start_league_quantile,
-        start_population_first_days,
-        start_experience_offsets,
-        start_max_days_ago_league_entities,
-        default_defense_start_rating,
-        hardcoded_defense_start_rating,
-        start_defense_use_league_quantile,
-        start_defense_league_quantile,
-        start_defense_population_first_days,
-        start_defense_experience_offsets,
-        start_defense_max_days_ago_league_entities,
-        rating_update_propagation_strength,
-        rating_update_propagation_decay,
-        rating_update_propagation_iterations,
-        rating_update_relation_update_rate,
-        rating_update_relation_mode_id,
-        rating_update_propagation_cross_weight_power,
-        rating_update_schedule_direct_weight,
-        rating_update_schedule_common_weight,
-        rating_update_schedule_score_scale,
-        rating_update_relation_decay_days,
-    )
-
-
 def run_weighted_mse_loss_kernel(
     *,
     compiled_predictor: CompiledPerformancePredictor,
@@ -951,6 +773,7 @@ def run_weighted_mse_loss_kernel(
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
+    offense_update_prior_strength: np.ndarray,
     projected_participation_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
@@ -1041,6 +864,7 @@ def run_weighted_mse_loss_kernel(
         performance,
         performance_valid,
         participation_weight,
+        offense_update_prior_strength,
         projected_participation_weight,
         defense_weight,
         defense_performance,
@@ -1127,6 +951,7 @@ def run_historical_rating_kernel(
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
+    offense_update_prior_strength: np.ndarray,
     projected_participation_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
@@ -1226,6 +1051,7 @@ def run_historical_rating_kernel(
         performance,
         performance_valid,
         participation_weight,
+        offense_update_prior_strength,
         projected_participation_weight,
         defense_weight,
         defense_performance,
@@ -1313,6 +1139,7 @@ def predict_match_player_changes(
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
+    offense_update_prior_strength: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
@@ -1346,6 +1173,7 @@ def predict_match_player_changes(
         performance,
         performance_valid,
         participation_weight,
+        offense_update_prior_strength,
         defense_weight,
         defense_performance,
         defense_performance_valid,
@@ -1518,190 +1346,6 @@ def _build_prediction_sample_arrays(
 
 
 @njit(cache=True)
-def _run_weighted_mse_gradient_kernel(
-    feature_ids: np.ndarray,
-    coefficients: np.ndarray,
-    intercept: float,
-    reference_rating: float,
-    target_model_id: int,
-    min_prediction: float,
-    max_prediction: float,
-    zero_inflated_probability: float,
-    side_starts: np.ndarray,
-    side_lengths: np.ndarray,
-    side_match_indices: np.ndarray,
-    match_day_numbers: np.ndarray,
-    match_update_indices: np.ndarray,
-    player_indices: np.ndarray,
-    player_league_indices: np.ndarray,
-    player_start_ratings: np.ndarray,
-    player_defense_start_ratings: np.ndarray,
-    player_start_priors: np.ndarray,
-    start_prior_gain_ratios: np.ndarray,
-    start_prior_stats: np.ndarray,
-    start_prior_label_games: int,
-    performance: np.ndarray,
-    performance_valid: np.ndarray,
-    participation_weight: np.ndarray,
-    projected_participation_weight: np.ndarray,
-    defense_weight: np.ndarray,
-    defense_performance: np.ndarray,
-    defense_performance_valid: np.ndarray,
-    extra_values: np.ndarray,
-    off_ratings: np.ndarray,
-    def_ratings: np.ndarray,
-    off_confidence: np.ndarray,
-    def_confidence: np.ndarray,
-    off_games: np.ndarray,
-    def_games: np.ndarray,
-    off_last_day: np.ndarray,
-    def_last_day: np.ndarray,
-    rating_reversion_period: np.ndarray,
-    rating_reversion_count: np.ndarray,
-    rating_transition_code: np.ndarray,
-    rating_transition_off_shifts: np.ndarray,
-    rating_transition_def_shifts: np.ndarray,
-    reversion_current_period: np.ndarray,
-    reversion_current_period_count: np.ndarray,
-    reversion_current_period_off_rating_sum: np.ndarray,
-    reversion_current_period_def_rating_sum: np.ndarray,
-    reversion_completed_period_count: np.ndarray,
-    reversion_history_cursor: np.ndarray,
-    reversion_history_off_rating: np.ndarray,
-    reversion_history_def_rating: np.ndarray,
-    reversion_history_count: np.ndarray,
-    rating_reversion_retention: float,
-    rating_reversion_min_periods: int,
-    rating_reversion_min_count: float,
-    use_off_def_split: bool,
-    use_projected_participation_weight: bool,
-    rating_change_multiplier_offense: float,
-    rating_change_multiplier_defense: float,
-    min_rating_change_multiplier_ratio: float,
-    confidence_value_denom: float,
-    confidence_weight: float,
-    confidence_max_days: float,
-    confidence_days_ago_multiplier: float,
-    confidence_max_sum: float,
-    default_start_rating: float,
-    hardcoded_start_rating: float,
-    start_use_league_quantile: bool,
-    start_league_quantile: float,
-    start_population_first_days: np.ndarray,
-    start_experience_offsets: np.ndarray,
-    start_max_days_ago_league_entities: int,
-    default_defense_start_rating: float,
-    hardcoded_defense_start_rating: float,
-    start_defense_use_league_quantile: bool,
-    start_defense_league_quantile: float,
-    start_defense_population_first_days: np.ndarray,
-    start_defense_experience_offsets: np.ndarray,
-    start_defense_max_days_ago_league_entities: int,
-    rating_update_propagation_strength: float,
-    rating_update_propagation_decay: float,
-    rating_update_propagation_iterations: int,
-    rating_update_relation_update_rate: float,
-    rating_update_relation_mode_id: int,
-    rating_update_propagation_cross_weight_power: float,
-    rating_update_schedule_direct_weight: float,
-    rating_update_schedule_common_weight: float,
-    rating_update_schedule_score_scale: float,
-    rating_update_relation_decay_days: float,
-) -> tuple[float, np.ndarray, float]:
-    return _run_weighted_mse_direct_kernel(
-        feature_ids,
-        coefficients,
-        intercept,
-        reference_rating,
-        target_model_id,
-        min_prediction,
-        max_prediction,
-        zero_inflated_probability,
-        side_starts,
-        side_lengths,
-        side_match_indices,
-        match_day_numbers,
-        match_update_indices,
-        player_indices,
-        player_league_indices,
-        player_start_ratings,
-        player_defense_start_ratings,
-        player_start_priors,
-        start_prior_gain_ratios,
-        start_prior_stats,
-        start_prior_label_games,
-        performance,
-        performance_valid,
-        participation_weight,
-        projected_participation_weight,
-        defense_weight,
-        defense_performance,
-        defense_performance_valid,
-        extra_values,
-        off_ratings,
-        def_ratings,
-        off_confidence,
-        def_confidence,
-        off_games,
-        def_games,
-        off_last_day,
-        def_last_day,
-        rating_reversion_period,
-        rating_reversion_count,
-        rating_transition_code,
-        rating_transition_off_shifts,
-        rating_transition_def_shifts,
-        reversion_current_period,
-        reversion_current_period_count,
-        reversion_current_period_off_rating_sum,
-        reversion_current_period_def_rating_sum,
-        reversion_completed_period_count,
-        reversion_history_cursor,
-        reversion_history_off_rating,
-        reversion_history_def_rating,
-        reversion_history_count,
-        rating_reversion_retention,
-        rating_reversion_min_periods,
-        rating_reversion_min_count,
-        use_off_def_split,
-        use_projected_participation_weight,
-        rating_change_multiplier_offense,
-        rating_change_multiplier_defense,
-        min_rating_change_multiplier_ratio,
-        confidence_value_denom,
-        confidence_weight,
-        confidence_max_days,
-        confidence_days_ago_multiplier,
-        confidence_max_sum,
-        default_start_rating,
-        hardcoded_start_rating,
-        start_use_league_quantile,
-        start_league_quantile,
-        start_population_first_days,
-        start_experience_offsets,
-        start_max_days_ago_league_entities,
-        default_defense_start_rating,
-        hardcoded_defense_start_rating,
-        start_defense_use_league_quantile,
-        start_defense_league_quantile,
-        start_defense_population_first_days,
-        start_defense_experience_offsets,
-        start_defense_max_days_ago_league_entities,
-        rating_update_propagation_strength,
-        rating_update_propagation_decay,
-        rating_update_propagation_iterations,
-        rating_update_relation_update_rate,
-        rating_update_relation_mode_id,
-        rating_update_propagation_cross_weight_power,
-        rating_update_schedule_direct_weight,
-        rating_update_schedule_common_weight,
-        rating_update_schedule_score_scale,
-        rating_update_relation_decay_days,
-        True,
-    )
-
-
-@njit(cache=True)
 def _run_weighted_mse_direct_kernel(
     feature_ids: np.ndarray,
     coefficients: np.ndarray,
@@ -1727,6 +1371,7 @@ def _run_weighted_mse_direct_kernel(
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
+    offense_update_prior_strength: np.ndarray,
     projected_participation_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
@@ -2099,12 +1744,14 @@ def _run_weighted_mse_direct_kernel(
                 side_starts,
                 side_lengths,
                 defense_performance_valid,
+                defense_weight,
             )
             side2_complete_def = _side_has_complete_valid_values(
                 side2,
                 side_starts,
                 side_lengths,
                 defense_performance_valid,
+                defense_weight,
             )
             side1_def_perf = (
                 side1_def_mean
@@ -2142,6 +1789,7 @@ def _run_weighted_mse_direct_kernel(
             performance,
             performance_valid,
             participation_weight,
+            offense_update_prior_strength,
             projected_participation_weight,
             defense_weight,
             defense_performance,
@@ -2199,6 +1847,7 @@ def _run_weighted_mse_direct_kernel(
             performance,
             performance_valid,
             participation_weight,
+            offense_update_prior_strength,
             projected_participation_weight,
             defense_weight,
             defense_performance,
@@ -2303,6 +1952,7 @@ def _accumulate_side_weighted_mse(
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
+    offense_update_prior_strength: np.ndarray,
     projected_participation_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
@@ -2415,17 +2065,16 @@ def _accumulate_side_weighted_mse(
         off_change = 0.0
         off_confidence_weight = 0.0
         if performance_valid[occurrence_index]:
-            mult_off = _applied_multiplier_numba(
+            mult_off = _offense_update_multiplier_numba(
                 off_confidence[player_index],
+                offense_update_prior_strength[occurrence_index],
                 rating_change_multiplier_offense,
                 min_rating_change_multiplier_ratio,
                 confidence_value_denom,
                 confidence_weight,
             )
-            off_change = (
-                (performance[occurrence_index] - pred_off)
-                * mult_off
-                * participation_weight[occurrence_index]
+            off_change = (performance[occurrence_index] - pred_off) * _bounded_step_numba(
+                mult_off, participation_weight[occurrence_index]
             )
             if (
                 math.isfinite(participation_weight[occurrence_index])
@@ -2458,7 +2107,9 @@ def _accumulate_side_weighted_mse(
                     confidence_value_denom,
                     confidence_weight,
                 )
-                def_change = (def_perf - pred_def) * mult_def * defense_weight[occurrence_index]
+                def_change = (def_perf - pred_def) * _bounded_step_numba(
+                    mult_def, defense_weight[occurrence_index]
+                )
                 if defense_weight[occurrence_index] > 0.0:
                     def_confidence_weight = defense_weight[occurrence_index]
 
@@ -2500,6 +2151,7 @@ def _run_weighted_mse_loss_kernel(
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
+    offense_update_prior_strength: np.ndarray,
     projected_participation_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
@@ -2590,6 +2242,7 @@ def _run_weighted_mse_loss_kernel(
         performance,
         performance_valid,
         participation_weight,
+        offense_update_prior_strength,
         projected_participation_weight,
         defense_weight,
         defense_performance,
@@ -3183,16 +2836,25 @@ def _side_has_complete_valid_values(
     side_starts: np.ndarray,
     side_lengths: np.ndarray,
     valid: np.ndarray,
+    weights: np.ndarray,
 ) -> bool:
+    """Every participating (positive-weight) row of the side has a valid value.
+
+    Rows that did not participate (zero weight, e.g. an inactive candidate)
+    carry no evidence and never make a declared target incomplete.
+    """
     start = side_starts[side_index]
     length = side_lengths[side_index]
-    if length <= 0:
-        return False
+    participating = False
     for item in range(length):
         occurrence_index = start + item
+        weight = weights[occurrence_index]
+        if not (math.isfinite(weight) and weight > 0.0):
+            continue
+        participating = True
         if not valid[occurrence_index]:
             return False
-    return True
+    return participating
 
 
 @njit(cache=True)
@@ -3214,6 +2876,7 @@ def _queue_side_updates(
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
+    offense_update_prior_strength: np.ndarray,
     projected_participation_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
@@ -3291,17 +2954,16 @@ def _queue_side_updates(
         off_change = 0.0
         off_confidence_weight = 0.0
         if performance_valid[occurrence_index]:
-            mult_off = _applied_multiplier_numba(
+            mult_off = _offense_update_multiplier_numba(
                 off_confidence[player_index],
+                offense_update_prior_strength[occurrence_index],
                 rating_change_multiplier_offense,
                 min_rating_change_multiplier_ratio,
                 confidence_value_denom,
                 confidence_weight,
             )
-            off_change = (
-                (performance[occurrence_index] - pred_off)
-                * mult_off
-                * participation_weight[occurrence_index]
+            off_change = (performance[occurrence_index] - pred_off) * _bounded_step_numba(
+                mult_off, participation_weight[occurrence_index]
             )
             if (
                 math.isfinite(participation_weight[occurrence_index])
@@ -3334,7 +2996,9 @@ def _queue_side_updates(
                     confidence_value_denom,
                     confidence_weight,
                 )
-                def_change = (def_perf - pred_def) * mult_def * defense_weight[occurrence_index]
+                def_change = (def_perf - pred_def) * _bounded_step_numba(
+                    mult_def, defense_weight[occurrence_index]
+                )
                 if defense_weight[occurrence_index] > 0.0:
                     def_confidence_weight = defense_weight[occurrence_index]
 
@@ -4324,7 +3988,9 @@ def _run_staged_historical_rating_kernel(
                         confidence_weight,
                     )
                     off_confidence_value = post_match_participation_weight[position]
-                    off_change = (target - predicted) * multiplier * off_confidence_value
+                    off_change = (target - predicted) * _bounded_step_numba(
+                        multiplier, off_confidence_value
+                    )
                     if use_off_def_split and math.isfinite(defense_target):
                         defense_multiplier = _applied_multiplier_numba(
                             def_confidence[player_index],
@@ -4334,10 +4000,8 @@ def _run_staged_historical_rating_kernel(
                             confidence_weight,
                         )
                         def_confidence_value = post_match_participation_weight[position]
-                        def_change = (
-                            (defense_target - defense_prediction)
-                            * defense_multiplier
-                            * def_confidence_value
+                        def_change = (defense_target - defense_prediction) * _bounded_step_numba(
+                            defense_multiplier, def_confidence_value
                         )
                 pending_indices[pending_position] = player_index
                 pending_pre_off[pending_position] = off_ratings[player_index]
@@ -4425,6 +4089,7 @@ def _run_historical_rating_kernel(
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
+    offense_update_prior_strength: np.ndarray,
     projected_participation_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
@@ -4811,12 +4476,14 @@ def _run_historical_rating_kernel(
                 side_starts,
                 side_lengths,
                 defense_performance_valid,
+                defense_weight,
             )
             side2_complete_def = _side_has_complete_valid_values(
                 side2,
                 side_starts,
                 side_lengths,
                 defense_performance_valid,
+                defense_weight,
             )
             side1_def_perf = (
                 side1_def_mean
@@ -4850,6 +4517,7 @@ def _run_historical_rating_kernel(
             performance,
             performance_valid,
             participation_weight,
+            offense_update_prior_strength,
             projected_participation_weight,
             defense_weight,
             defense_performance,
@@ -4906,6 +4574,7 @@ def _run_historical_rating_kernel(
             performance,
             performance_valid,
             participation_weight,
+            offense_update_prior_strength,
             projected_participation_weight,
             defense_weight,
             defense_performance,
@@ -5751,6 +5420,43 @@ def _apply_player_rating_updates(
 
 
 @njit(cache=True)
+def _bounded_step_numba(multiplier: float, weight: float) -> float:
+    """A rating moves at most to its observed value in one update.
+
+    The own-rating term has coefficient 1, so a step of ``multiplier * weight``
+    above 1 would overshoot the observation and oscillate; it is capped at 1.
+    """
+    return min(multiplier * weight, 1.0)
+
+
+@njit(cache=True)
+def _offense_update_multiplier_numba(
+    confidence_sum: float,
+    prior_strength: float,
+    base_multiplier: float,
+    min_rating_change_multiplier_ratio: float,
+    confidence_value_denom: float,
+    confidence_weight: float,
+) -> float:
+    """Per-observation offense update rate.
+
+    A finite ``prior_strength`` k is a precision (running shrunk mean) update:
+    with raw observation counts as participation, a game of n observations
+    moves the rating by n / (accumulated observations + k) of its residual.
+    Otherwise the confidence-scheduled multiplier applies.
+    """
+    if math.isnan(prior_strength):
+        return _applied_multiplier_numba(
+            confidence_sum,
+            base_multiplier,
+            min_rating_change_multiplier_ratio,
+            confidence_value_denom,
+            confidence_weight,
+        )
+    return 1.0 / (confidence_sum + prior_strength)
+
+
+@njit(cache=True)
 def _applied_multiplier_numba(
     confidence_sum: float,
     base_multiplier: float,
@@ -5781,6 +5487,7 @@ def _predict_match_player_changes(
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
+    offense_update_prior_strength: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
@@ -5836,14 +5543,17 @@ def _predict_match_player_changes(
 
         off_change = 0.0
         if performance_valid[index]:
-            mult_off = _applied_multiplier_numba(
+            mult_off = _offense_update_multiplier_numba(
                 off_confidence[index],
+                offense_update_prior_strength[index],
                 rating_change_multiplier_offense,
                 min_rating_change_multiplier_ratio,
                 confidence_value_denom,
                 confidence_weight,
             )
-            off_change = (performance[index] - pred_off) * mult_off * participation_weight[index]
+            off_change = (performance[index] - pred_off) * _bounded_step_numba(
+                mult_off, participation_weight[index]
+            )
 
         def_change = 0.0
         if not math.isnan(team_defense_performance) and (
@@ -5869,7 +5579,9 @@ def _predict_match_player_changes(
                     confidence_value_denom,
                     confidence_weight,
                 )
-                def_change = (def_perf - pred_def) * mult_def * defense_weight[index]
+                def_change = (def_perf - pred_def) * _bounded_step_numba(
+                    mult_def, defense_weight[index]
+                )
 
         predicted_offense[index] = pred_off
         predicted_defense[index] = pred_def

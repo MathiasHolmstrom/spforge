@@ -80,12 +80,16 @@ class FeatureGenerator(FeatureState):
         self._feature_history_contract_version = 1
 
     def __setstate__(self, state):
-        required = {"_feature_fit_receipt", "_feature_history_date_column", "_feature_history_end"}
-        if not required.issubset(state) or state.get("_feature_history_contract_version") != 1:
-            raise RuntimeError(
-                f"{type(self).__name__}: obsolete persisted fitted feature state; rebuild the history artifact. "
-                "Backwards-compatible reconstruction is forbidden."
-            )
+        # State fitted before the historical/future lifecycle recorded no
+        # receipt, date column or evidence horizon. Saved state stays loadable:
+        # it was produced by a successful fit, its horizon is simply unknown,
+        # so the shared cutoff check is skipped until the next fit records it.
+        state = dict(state)
+        state.setdefault("_feature_fit_receipt", FeatureFitReceipt("pre-lifecycle-state"))
+        state.setdefault("_feature_history_date_column", None)
+        state.setdefault("_feature_history_end", None)
+        state.setdefault("_historical_only_output_schema", {})
+        state["_feature_history_contract_version"] = 1
         self.__dict__.update(state)
 
     @property

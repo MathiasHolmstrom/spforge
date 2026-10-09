@@ -64,13 +64,6 @@ class PreparedPredictionSampleBatchCollector(PredictionSampleBatchCollector, Pro
         _prepared_input: Any,
     ) -> PredictedPerformanceSampleBatch: ...
 
-    def _evaluate_weighted_mse_gradient_with_fixed_performance_predictor(
-        self,
-        _prepared_input: Any,
-        coefficient_values: np.ndarray,
-        intercept: float,
-    ) -> Any: ...
-
     def _evaluate_weighted_mse_loss_with_fixed_performance_predictor(
         self,
         _prepared_input: Any,
@@ -363,9 +356,15 @@ class PredictedPerformanceOptimizer:
 
         loss_history: list[float] = []
 
-        def objective(values: np.ndarray) -> tuple[float, np.ndarray]:
+        # The coefficients also steer every rating update, so the loss is
+        # minimized over the complete chronological replay. Its analytic
+        # gradient holds the ratings fixed and can point uphill (for example
+        # an opponent-defense term the passer and defender updates absorb),
+        # leaving the fit at its start; a derivative-free search on the true
+        # replayed loss does not.
+        def objective(values: np.ndarray) -> float:
             resolved_coefficients, resolved_intercept = unpack(values)
-            loss, coefficient_gradients, intercept_gradient = self._evaluate_prepared_weighted_mse(
+            loss = self._evaluate_prepared_weighted_mse_loss(
                 working_generator=working_generator,
                 prepared_sample_input=prepared_sample_input,
                 coefficient_values=resolved_coefficients,
@@ -375,30 +374,20 @@ class PredictedPerformanceOptimizer:
                 loss += self.l2_penalty * float(
                     np.dot(resolved_coefficients, resolved_coefficients)
                 )
-            gradients = coefficient_gradients[free_coefficient_indices]
-            if self.fit_intercept:
-                gradients = np.append(gradients, intercept_gradient)
-            return float(loss), gradients
+            return float(loss)
 
-        initial_loss, _ = objective(initial_values)
-        loss_history.append(initial_loss)
+        loss_history.append(objective(initial_values))
 
         def record_accepted(values: np.ndarray) -> None:
-            accepted_loss, _ = objective(values)
-            loss_history.append(accepted_loss)
+            loss_history.append(objective(values))
 
         result = minimize(
             objective,
             initial_values,
-            method="L-BFGS-B",
-            jac=True,
+            method="Powell",
             callback=record_accepted,
-            options={
-                "maxiter": self.max_iterations,
-                "gtol": self.tolerance,
-                "ftol": 1e-12,
-                "maxls": max(20, self.backtracking_steps + 1),
-            },
+            # Coefficients matter to ~1e-3; the replayed loss is flat there.
+            options={"maxiter": self.max_iterations, "xtol": 1e-3, "ftol": 1e-7},
         )
         best_coefficients, best_intercept = unpack(result.x)
         if not loss_history or not math.isclose(
@@ -426,26 +415,6 @@ class PredictedPerformanceOptimizer:
             n_iterations=int(result.nit),
             rating_generator=result_generator,
         )
-
-    def _evaluate_prepared_weighted_mse(
-        self,
-        *,
-        working_generator: PreparedPredictionSampleBatchCollector,
-        prepared_sample_input: Any,
-        coefficient_values: np.ndarray,
-        intercept: float,
-    ) -> tuple[float, np.ndarray, float]:
-        evaluation = (
-            working_generator._evaluate_weighted_mse_gradient_with_fixed_performance_predictor(
-                prepared_sample_input,
-                coefficient_values,
-                intercept,
-            )
-        )
-        coefficient_gradients = np.asarray(evaluation.gradients, dtype=np.float64)
-        for index in range(coefficient_values.shape[0]):
-            coefficient_gradients[index] += 2.0 * self.l2_penalty * coefficient_values[index]
-        return float(evaluation.loss), coefficient_gradients, float(evaluation.intercept_gradient)
 
     def _evaluate_prepared_weighted_mse_loss(
         self,
