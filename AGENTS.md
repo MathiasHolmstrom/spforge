@@ -35,9 +35,10 @@ pandas and Polars through Narwhals.
 
 - Preserve unrelated work in the checkout. Create or switch branches only when
   the user asks for a commit, PR, or isolated branch workflow.
-- Run focused tests while developing. Before a requested commit or PR, run the
-  complete required test suite unless an unrelated failure is explicitly
-  reported and prevents completion.
+- Run focused tests while developing. Do not run the full unit test suite
+  yourself before committing or pushing: the `unit-tests-pre-push` hook already
+  runs it on every `git push`. Push normally and let the hook do it; never run
+  it twice, and never skip it with `--no-verify`.
 - When the user requests a PR version bump, increment the patch version relative
   to `origin/main` in both `pyproject.toml` and the local spforge entry in
   `uv.lock`.
