@@ -183,7 +183,7 @@ def test_performance_rating_tuner__refits_coefficients_with_group_quantile_start
             max_prediction=1.0,
         ),
         start_use_league_quantile=False,
-        start_min_count_for_percentiles=2,
+        start_max_days_ago_league_entities=1,
         use_off_def_split=False,
         rating_mean_adjustment_enabled=False,
     )
@@ -195,7 +195,7 @@ def test_performance_rating_tuner__refits_coefficients_with_group_quantile_start
         fixed_params={
             "start_use_league_quantile": True,
             "start_league_quantile": 0.5,
-            "start_min_count_for_percentiles": 2,
+            "start_max_days_ago_league_entities": 1,
         },
         exclude_params=[
             "rating_change_multiplier_offense",
@@ -266,7 +266,7 @@ def test_performance_rating_generator__group_quantile_changes_new_player_start()
             ),
             start_use_league_quantile=use_quantile,
             start_league_quantile=0.0,
-            start_min_count_for_percentiles=2,
+            start_max_days_ago_league_entities=1,
             rating_change_multiplier_offense=0.1,
             use_off_def_split=False,
             rating_mean_adjustment_enabled=False,

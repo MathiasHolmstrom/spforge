@@ -22,7 +22,7 @@ def _generator() -> PlayerPerformanceRatingGenerator:
         rating_change_multiplier_offense=0.5,
         rating_change_multiplier_defense=0.5,
         start_use_league_quantile=True,
-        start_min_count_for_percentiles=1,
+        start_max_days_ago_league_entities=1,
         start_league_quantile=0.5,
         performance_coefficients={"player_rating": 1.0},
         features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],

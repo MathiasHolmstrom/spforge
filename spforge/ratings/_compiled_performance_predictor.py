@@ -500,13 +500,15 @@ def run_staged_historical_rating_kernel(
         "hardcoded_start_rating",
         "start_use_league_quantile",
         "start_league_quantile",
-        "start_min_count_for_percentiles",
+        "start_population_first_days",
+        "start_experience_offsets",
         "start_max_days_ago_league_entities",
         "default_defense_start_rating",
         "hardcoded_defense_start_rating",
         "start_defense_use_league_quantile",
         "start_defense_league_quantile",
-        "start_defense_min_count_for_percentiles",
+        "start_defense_population_first_days",
+        "start_defense_experience_offsets",
         "start_defense_max_days_ago_league_entities",
     }
     missing = sorted(required - set(kwargs))
@@ -590,13 +592,15 @@ def run_staged_historical_rating_kernel(
         float(kwargs["hardcoded_start_rating"]),
         bool(kwargs["start_use_league_quantile"]),
         float(kwargs["start_league_quantile"]),
-        int(kwargs["start_min_count_for_percentiles"]),
+        np.asarray(kwargs["start_population_first_days"], dtype=np.int64),
+        np.asarray(kwargs["start_experience_offsets"], dtype=np.float64),
         int(kwargs["start_max_days_ago_league_entities"]),
         float(kwargs["default_defense_start_rating"]),
         float(kwargs["hardcoded_defense_start_rating"]),
         bool(kwargs["start_defense_use_league_quantile"]),
         float(kwargs["start_defense_league_quantile"]),
-        int(kwargs["start_defense_min_count_for_percentiles"]),
+        np.asarray(kwargs["start_defense_population_first_days"], dtype=np.int64),
+        np.asarray(kwargs["start_defense_experience_offsets"], dtype=np.float64),
         int(kwargs["start_defense_max_days_ago_league_entities"]),
     )
     return HistoricalRatingKernelResult(
@@ -800,13 +804,15 @@ def run_weighted_mse_gradient_kernel(
     hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
-    start_min_count_for_percentiles: int,
+    start_population_first_days: np.ndarray,
+    start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
     hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
-    start_defense_min_count_for_percentiles: int,
+    start_defense_population_first_days: np.ndarray,
+    start_defense_experience_offsets: np.ndarray,
     start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float = 0.0,
     rating_update_propagation_decay: float = 0.5,
@@ -884,13 +890,15 @@ def run_weighted_mse_gradient_kernel(
         hardcoded_start_rating,
         start_use_league_quantile,
         start_league_quantile,
-        start_min_count_for_percentiles,
+        start_population_first_days,
+        start_experience_offsets,
         start_max_days_ago_league_entities,
         default_defense_start_rating,
         hardcoded_defense_start_rating,
         start_defense_use_league_quantile,
         start_defense_league_quantile,
-        start_defense_min_count_for_percentiles,
+        start_defense_population_first_days,
+        start_defense_experience_offsets,
         start_defense_max_days_ago_league_entities,
         rating_update_propagation_strength,
         rating_update_propagation_decay,
@@ -966,13 +974,15 @@ def run_weighted_mse_loss_kernel(
     hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
-    start_min_count_for_percentiles: int,
+    start_population_first_days: np.ndarray,
+    start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
     hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
-    start_defense_min_count_for_percentiles: int,
+    start_defense_population_first_days: np.ndarray,
+    start_defense_experience_offsets: np.ndarray,
     start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float = 0.0,
     rating_update_propagation_decay: float = 0.5,
@@ -1050,13 +1060,15 @@ def run_weighted_mse_loss_kernel(
         hardcoded_start_rating,
         start_use_league_quantile,
         start_league_quantile,
-        start_min_count_for_percentiles,
+        start_population_first_days,
+        start_experience_offsets,
         start_max_days_ago_league_entities,
         default_defense_start_rating,
         hardcoded_defense_start_rating,
         start_defense_use_league_quantile,
         start_defense_league_quantile,
-        start_defense_min_count_for_percentiles,
+        start_defense_population_first_days,
+        start_defense_experience_offsets,
         start_defense_max_days_ago_league_entities,
         rating_update_propagation_strength,
         rating_update_propagation_decay,
@@ -1130,13 +1142,15 @@ def run_historical_rating_kernel(
     hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
-    start_min_count_for_percentiles: int,
+    start_population_first_days: np.ndarray,
+    start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
     hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
-    start_defense_min_count_for_percentiles: int,
+    start_defense_population_first_days: np.ndarray,
+    start_defense_experience_offsets: np.ndarray,
     start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float = 0.0,
     rating_update_propagation_decay: float = 0.5,
@@ -1223,13 +1237,15 @@ def run_historical_rating_kernel(
         float(hardcoded_start_rating),
         bool(start_use_league_quantile),
         float(start_league_quantile),
-        int(start_min_count_for_percentiles),
+        np.asarray(start_population_first_days, dtype=np.int64),
+        np.asarray(start_experience_offsets, dtype=np.float64),
         int(start_max_days_ago_league_entities),
         float(default_defense_start_rating),
         float(hardcoded_defense_start_rating),
         bool(start_defense_use_league_quantile),
         float(start_defense_league_quantile),
-        int(start_defense_min_count_for_percentiles),
+        np.asarray(start_defense_population_first_days, dtype=np.int64),
+        np.asarray(start_defense_experience_offsets, dtype=np.float64),
         int(start_defense_max_days_ago_league_entities),
         float(rating_update_propagation_strength),
         float(rating_update_propagation_decay),
@@ -1387,6 +1403,9 @@ def apply_player_rating_updates(
         1.0,
         1.0,
         0.0,
+        np.full(off_ratings.shape[0], -1, dtype=np.int64),
+        np.zeros((1, 0), dtype=np.float64),
+        np.zeros((1, 0), dtype=np.float64),
     )
 
 
@@ -1527,13 +1546,15 @@ def _run_weighted_mse_gradient_kernel(
     hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
-    start_min_count_for_percentiles: int,
+    start_population_first_days: np.ndarray,
+    start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
     hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
-    start_defense_min_count_for_percentiles: int,
+    start_defense_population_first_days: np.ndarray,
+    start_defense_experience_offsets: np.ndarray,
     start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float,
     rating_update_propagation_decay: float,
@@ -1611,13 +1632,15 @@ def _run_weighted_mse_gradient_kernel(
         hardcoded_start_rating,
         start_use_league_quantile,
         start_league_quantile,
-        start_min_count_for_percentiles,
+        start_population_first_days,
+        start_experience_offsets,
         start_max_days_ago_league_entities,
         default_defense_start_rating,
         hardcoded_defense_start_rating,
         start_defense_use_league_quantile,
         start_defense_league_quantile,
-        start_defense_min_count_for_percentiles,
+        start_defense_population_first_days,
+        start_defense_experience_offsets,
         start_defense_max_days_ago_league_entities,
         rating_update_propagation_strength,
         rating_update_propagation_decay,
@@ -1699,13 +1722,15 @@ def _run_weighted_mse_direct_kernel(
     hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
-    start_min_count_for_percentiles: int,
+    start_population_first_days: np.ndarray,
+    start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
     hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
-    start_defense_min_count_for_percentiles: int,
+    start_defense_population_first_days: np.ndarray,
+    start_defense_experience_offsets: np.ndarray,
     start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float,
     rating_update_propagation_decay: float,
@@ -1777,6 +1802,9 @@ def _run_weighted_mse_direct_kernel(
                 rating_update_schedule_common_weight,
                 rating_update_schedule_score_scale,
                 rating_update_relation_decay_days,
+                player_league_indices,
+                start_experience_offsets,
+                start_defense_experience_offsets,
             )
             pending_position = 0
             last_update_index = update_index
@@ -1806,13 +1834,15 @@ def _run_weighted_mse_direct_kernel(
             hardcoded_start_rating,
             start_use_league_quantile,
             start_league_quantile,
-            start_min_count_for_percentiles,
+            start_population_first_days,
+            start_experience_offsets,
             start_max_days_ago_league_entities,
             default_defense_start_rating,
             hardcoded_defense_start_rating,
             start_defense_use_league_quantile,
             start_defense_league_quantile,
-            start_defense_min_count_for_percentiles,
+            start_defense_population_first_days,
+            start_defense_experience_offsets,
             start_defense_max_days_ago_league_entities,
             cached_offense_start_ratings,
             cached_defense_start_ratings,
@@ -1834,13 +1864,15 @@ def _run_weighted_mse_direct_kernel(
             hardcoded_start_rating,
             start_use_league_quantile,
             start_league_quantile,
-            start_min_count_for_percentiles,
+            start_population_first_days,
+            start_experience_offsets,
             start_max_days_ago_league_entities,
             default_defense_start_rating,
             hardcoded_defense_start_rating,
             start_defense_use_league_quantile,
             start_defense_league_quantile,
-            start_defense_min_count_for_percentiles,
+            start_defense_population_first_days,
+            start_defense_experience_offsets,
             start_defense_max_days_ago_league_entities,
             cached_offense_start_ratings,
             cached_defense_start_ratings,
@@ -2126,6 +2158,9 @@ def _run_weighted_mse_direct_kernel(
             rating_update_schedule_common_weight,
             rating_update_schedule_score_scale,
             rating_update_relation_decay_days,
+            player_league_indices,
+            start_experience_offsets,
+            start_defense_experience_offsets,
         )
 
     if weight_sum <= 0.0:
@@ -2391,13 +2426,15 @@ def _run_weighted_mse_loss_kernel(
     hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
-    start_min_count_for_percentiles: int,
+    start_population_first_days: np.ndarray,
+    start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
     hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
-    start_defense_min_count_for_percentiles: int,
+    start_defense_population_first_days: np.ndarray,
+    start_defense_experience_offsets: np.ndarray,
     start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float,
     rating_update_propagation_decay: float,
@@ -2475,13 +2512,15 @@ def _run_weighted_mse_loss_kernel(
         hardcoded_start_rating,
         start_use_league_quantile,
         start_league_quantile,
-        start_min_count_for_percentiles,
+        start_population_first_days,
+        start_experience_offsets,
         start_max_days_ago_league_entities,
         default_defense_start_rating,
         hardcoded_defense_start_rating,
         start_defense_use_league_quantile,
         start_defense_league_quantile,
-        start_defense_min_count_for_percentiles,
+        start_defense_population_first_days,
+        start_defense_experience_offsets,
         start_defense_max_days_ago_league_entities,
         rating_update_propagation_strength,
         rating_update_propagation_decay,
@@ -2660,9 +2699,16 @@ def _league_start_rating_numba(
     hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
-    start_min_count_for_percentiles: int,
+    population_first_days: np.ndarray,
     start_max_days_ago_league_entities: int,
 ) -> float:
+    """Where a new entity of a population starts.
+
+    Once the population has been observed for a full active window, entities
+    appearing in it are genuine newcomers and start at the population quantile.
+    Before that, entities appear only because the history begins, so they start
+    at the active mean.
+    """
     if math.isfinite(hardcoded_start_rating):
         return hardcoded_start_rating
 
@@ -2679,11 +2725,14 @@ def _league_start_rating_numba(
             count += 1
             total += off_ratings[index]
     if count == 0:
-        # Only before any league entity has a rating.
+        # Only before any entity of the population has a rating.
         return default_start_rating
-    if not start_use_league_quantile or count < start_min_count_for_percentiles:
-        # A new entity starts where the league's active entities are now,
-        # never at a level frozen when the rating was calibrated.
+    first_day = population_first_days[league_index + 1]
+    if (
+        not start_use_league_quantile
+        or first_day < 0
+        or current_day - first_day < start_max_days_ago_league_entities
+    ):
         return total / count
 
     values = np.empty(count, dtype=np.float64)
@@ -2726,13 +2775,15 @@ def _initialize_side_start_ratings(
     hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
-    start_min_count_for_percentiles: int,
+    start_population_first_days: np.ndarray,
+    start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
     hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
-    start_defense_min_count_for_percentiles: int,
+    start_defense_population_first_days: np.ndarray,
+    start_defense_experience_offsets: np.ndarray,
     start_defense_max_days_ago_league_entities: int,
     cached_offense_start_ratings: np.ndarray,
     cached_defense_start_ratings: np.ndarray,
@@ -2749,6 +2800,8 @@ def _initialize_side_start_ratings(
         league_index = player_league_indices[player_index]
         cache_index = league_index + 1
         if initialize_offense:
+            if start_population_first_days[cache_index] < 0:
+                start_population_first_days[cache_index] = current_day
             player_start_rating = player_start_ratings[player_index]
             if math.isfinite(hardcoded_start_rating):
                 offense_start_rating = hardcoded_start_rating
@@ -2769,12 +2822,16 @@ def _initialize_side_start_ratings(
                         hardcoded_start_rating,
                         start_use_league_quantile,
                         start_league_quantile,
-                        start_min_count_for_percentiles,
+                        start_population_first_days,
                         start_max_days_ago_league_entities,
                     )
                 offense_start_rating = cached_offense_start_ratings[cache_index]
+                if start_experience_offsets.shape[1] > 0:
+                    offense_start_rating += start_experience_offsets[cache_index, 0]
             off_ratings[player_index] = offense_start_rating
         if initialize_defense:
+            if start_defense_population_first_days[cache_index] < 0:
+                start_defense_population_first_days[cache_index] = current_day
             player_defense_start_rating = player_defense_start_ratings[player_index]
             if math.isfinite(hardcoded_defense_start_rating):
                 defense_start_rating = hardcoded_defense_start_rating
@@ -2795,10 +2852,12 @@ def _initialize_side_start_ratings(
                         hardcoded_defense_start_rating,
                         start_defense_use_league_quantile,
                         start_defense_league_quantile,
-                        start_defense_min_count_for_percentiles,
+                        start_defense_population_first_days,
                         start_defense_max_days_ago_league_entities,
                     )
                 defense_start_rating = cached_defense_start_ratings[cache_index]
+                if start_defense_experience_offsets.shape[1] > 0:
+                    defense_start_rating += start_defense_experience_offsets[cache_index, 0]
             def_ratings[player_index] = defense_start_rating
 
 
@@ -3374,13 +3433,15 @@ def _run_staged_historical_rating_kernel(
     hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
-    start_min_count_for_percentiles: int,
+    start_population_first_days: np.ndarray,
+    start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
     hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
-    start_defense_min_count_for_percentiles: int,
+    start_defense_population_first_days: np.ndarray,
+    start_defense_experience_offsets: np.ndarray,
     start_defense_max_days_ago_league_entities: int,
 ) -> tuple[
     np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
@@ -3450,6 +3511,9 @@ def _run_staged_historical_rating_kernel(
                 1.0,
                 1.0,
                 0.0,
+                player_league_indices,
+                start_experience_offsets,
+                start_defense_experience_offsets,
             )
             pending_position = 0
         last_update_index = update_index
@@ -3479,13 +3543,15 @@ def _run_staged_historical_rating_kernel(
                 hardcoded_start_rating,
                 start_use_league_quantile,
                 start_league_quantile,
-                start_min_count_for_percentiles,
+                start_population_first_days,
+                start_experience_offsets,
                 start_max_days_ago_league_entities,
                 default_defense_start_rating,
                 hardcoded_defense_start_rating,
                 start_defense_use_league_quantile,
                 start_defense_league_quantile,
-                start_defense_min_count_for_percentiles,
+                start_defense_population_first_days,
+                start_defense_experience_offsets,
                 start_defense_max_days_ago_league_entities,
                 cached_offense_start_ratings,
                 cached_defense_start_ratings,
@@ -4090,6 +4156,9 @@ def _run_staged_historical_rating_kernel(
             1.0,
             1.0,
             0.0,
+            player_league_indices,
+            start_experience_offsets,
+            start_defense_experience_offsets,
         )
     return (
         out_player_indices,
@@ -4169,13 +4238,15 @@ def _run_historical_rating_kernel(
     hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
-    start_min_count_for_percentiles: int,
+    start_population_first_days: np.ndarray,
+    start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
     hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
-    start_defense_min_count_for_percentiles: int,
+    start_defense_population_first_days: np.ndarray,
+    start_defense_experience_offsets: np.ndarray,
     start_defense_max_days_ago_league_entities: int,
     rating_update_propagation_strength: float,
     rating_update_propagation_decay: float,
@@ -4260,6 +4331,9 @@ def _run_historical_rating_kernel(
                 rating_update_schedule_common_weight,
                 rating_update_schedule_score_scale,
                 rating_update_relation_decay_days,
+                player_league_indices,
+                start_experience_offsets,
+                start_defense_experience_offsets,
             )
             pending_position = 0
             last_update_index = update_index
@@ -4289,13 +4363,15 @@ def _run_historical_rating_kernel(
             hardcoded_start_rating,
             start_use_league_quantile,
             start_league_quantile,
-            start_min_count_for_percentiles,
+            start_population_first_days,
+            start_experience_offsets,
             start_max_days_ago_league_entities,
             default_defense_start_rating,
             hardcoded_defense_start_rating,
             start_defense_use_league_quantile,
             start_defense_league_quantile,
-            start_defense_min_count_for_percentiles,
+            start_defense_population_first_days,
+            start_defense_experience_offsets,
             start_defense_max_days_ago_league_entities,
             cached_offense_start_ratings,
             cached_defense_start_ratings,
@@ -4317,13 +4393,15 @@ def _run_historical_rating_kernel(
             hardcoded_start_rating,
             start_use_league_quantile,
             start_league_quantile,
-            start_min_count_for_percentiles,
+            start_population_first_days,
+            start_experience_offsets,
             start_max_days_ago_league_entities,
             default_defense_start_rating,
             hardcoded_defense_start_rating,
             start_defense_use_league_quantile,
             start_defense_league_quantile,
-            start_defense_min_count_for_percentiles,
+            start_defense_population_first_days,
+            start_defense_experience_offsets,
             start_defense_max_days_ago_league_entities,
             cached_offense_start_ratings,
             cached_defense_start_ratings,
@@ -4608,6 +4686,9 @@ def _run_historical_rating_kernel(
             rating_update_schedule_common_weight,
             rating_update_schedule_score_scale,
             rating_update_relation_decay_days,
+            player_league_indices,
+            start_experience_offsets,
+            start_defense_experience_offsets,
         )
 
     return (
@@ -5094,6 +5175,59 @@ def _decay_schedule_overlap_relation_matrix(
 
 
 @njit(cache=True)
+def _learn_and_apply_experience_offsets(
+    player_indices: np.ndarray,
+    player_league_indices: np.ndarray,
+    ratings: np.ndarray,
+    games: np.ndarray,
+    changes: np.ndarray,
+    confidence_weights: np.ndarray,
+    experience_offsets: np.ndarray,
+) -> None:
+    """Learn and apply where newcomers perform during their first games.
+
+    ``experience_offsets[population + 1, g]`` is how far an entity of the
+    population performs from its skill rating while it has played ``g``
+    games; the offsets end after the last column. A newcomer's rating carries
+    the offset of its current experience: it starts with column 0 and, after
+    each update, moves by the difference to the next column (to zero after the
+    last), so the transient never stays in its skill rating.
+
+    Each newcomer update teaches its column the newcomer's rating change minus
+    the mean change of the population's established entities in the same
+    update, so residual shared by everyone never accumulates into the curve.
+    """
+    n_games = experience_offsets.shape[1]
+    if n_games == 0:
+        return
+    n_slots = experience_offsets.shape[0]
+    established_sum = np.zeros(n_slots)
+    established_count = np.zeros(n_slots)
+    for update_index in range(player_indices.shape[0]):
+        if confidence_weights[update_index] <= 0.0:
+            continue
+        state_index = player_indices[update_index]
+        if games[state_index] >= n_games:
+            slot = player_league_indices[state_index] + 1
+            established_sum[slot] += changes[update_index]
+            established_count[slot] += 1.0
+    for update_index in range(player_indices.shape[0]):
+        state_index = player_indices[update_index]
+        experience = int(games[state_index])
+        if experience >= n_games:
+            continue
+        slot = player_league_indices[state_index] + 1
+        current_offset = experience_offsets[slot, experience]
+        next_offset = experience_offsets[slot, experience + 1] if experience + 1 < n_games else 0.0
+        # Every update advances the games count, so the carried offset follows.
+        ratings[state_index] += next_offset - current_offset
+        if confidence_weights[update_index] > 0.0 and established_count[slot] > 0.0:
+            experience_offsets[slot, experience] += changes[update_index] - (
+                established_sum[slot] / established_count[slot]
+            )
+
+
+@njit(cache=True)
 def _apply_player_rating_updates(
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
@@ -5124,6 +5258,9 @@ def _apply_player_rating_updates(
     rating_update_schedule_common_weight: float,
     rating_update_schedule_score_scale: float,
     rating_update_relation_decay_days: float,
+    player_league_indices: np.ndarray,
+    start_experience_offsets: np.ndarray,
+    start_defense_experience_offsets: np.ndarray,
 ) -> None:
     if rating_update_relation_mode_id == _RATING_UPDATE_RELATION_MODE_SCHEDULE_OVERLAP:
         _decay_schedule_overlap_relation_matrix(
@@ -5156,6 +5293,25 @@ def _apply_player_rating_updates(
             rating_update_propagation_iterations,
             rating_update_relation_mode_id,
         )
+
+    _learn_and_apply_experience_offsets(
+        player_indices,
+        player_league_indices,
+        off_ratings,
+        off_games,
+        off_changes,
+        off_confidence_weights,
+        start_experience_offsets,
+    )
+    _learn_and_apply_experience_offsets(
+        player_indices,
+        player_league_indices,
+        def_ratings,
+        def_games,
+        def_changes,
+        def_confidence_weights,
+        start_defense_experience_offsets,
+    )
 
     for update_index in range(player_indices.shape[0]):
         state_index = player_indices[update_index]

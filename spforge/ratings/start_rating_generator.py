@@ -26,18 +26,24 @@ class StartRatingGenerator:
         default_start_rating: float = DEFAULT_START_RATING,
         use_league_quantile: bool = True,
         league_quantile: float = 0.2,
-        min_count_for_percentiles: int = 50,
         team_rating_subtract: float = 80,
         team_weight: float = 0,
         max_days_ago_league_entities: int = 600,
         min_match_count_team_rating: int = 2,
         harcoded_start_rating: float | None = None,
+        newcomer_experience_games: int = 0,
     ):
         self.league_ratings = league_ratings or {}
         self.default_start_rating = float(default_start_rating)
         self.use_league_quantile = bool(use_league_quantile)
         self.league_quantile = league_quantile
-        self.min_count_for_percentiles = min_count_for_percentiles
+        # First day each start population was observed; percentile starts begin
+        # one active window later (see _calculate_start_rating_value).
+        self.population_first_days: dict[Any, int] = {}
+        # Learned per population: how far newcomers perform from their skill
+        # rating in each of their first games (see the rating kernel).
+        self.newcomer_experience_games = int(newcomer_experience_games)
+        self.experience_offsets: dict[Any, list[float]] = {}
         self.team_rating_subtract = team_rating_subtract
         self.team_weight = team_weight
         self.max_days_ago_league_entities = max_days_ago_league_entities
@@ -66,6 +72,33 @@ class StartRatingGenerator:
         self._league_player_ratings = {}
         self._player_to_league = {}
         self._league_to_player_index = {}
+        self._start_rating_cache = {}
+        self.population_first_days = {}
+        self.experience_offsets = {}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Load any saved generator with the new-entity start it saved.
+
+        Generators saved before population first days started at the percentile
+        once enough entities were active. Each population gets the first day
+        that keeps that decision at the saved state's latest day.
+        """
+        min_count = state.pop("min_count_for_percentiles", None)
+        state.setdefault("newcomer_experience_games", 0)
+        state.setdefault("experience_offsets", {})
+        self.__dict__.update(state)
+        if "population_first_days" in state:
+            return
+        self.population_first_days = {}
+        for league, last_days in self._league_to_last_day_number.items():
+            if not last_days:
+                continue
+            latest_day = max(last_days)
+            active_count = len(self._get_new_players_ratings(latest_day, league))
+            if active_count >= int(min_count):
+                self.population_first_days[league] = latest_day - self.max_days_ago_league_entities
+            else:
+                self.population_first_days[league] = latest_day
         self._start_rating_cache = {}
 
     def generate_rating_value(
@@ -134,20 +167,33 @@ class StartRatingGenerator:
             match_day_number=match_day_number,
             league=league,
         )
-        region_player_count = len(new_player_ratings)
-        if region_player_count == 0:
+        if not new_player_ratings:
             # Only before any league entity has a rating: the configured or
             # calibrated league start.
             start_rating = self.league_ratings.get(league, self.default_start_rating)
-        elif self.use_league_quantile and region_player_count >= self.min_count_for_percentiles:
+        elif self.use_league_quantile and self._population_established(match_day_number, league):
             start_rating = self._start_rating_value_for_above_threshold(new_player_ratings)
         else:
             # A new entity starts where the league's active entities are now,
             # never at a level frozen when the rating was calibrated.
             start_rating = float(np.mean(new_player_ratings))
+        if self.newcomer_experience_games > 0 and league in self.experience_offsets:
+            start_rating += self.experience_offsets[league][0]
 
         self._start_rating_cache[cache_key] = start_rating
         return start_rating
+
+    def _population_established(self, match_day_number: int, league: Any) -> bool:
+        """True once the population was observed for a full active window.
+
+        Before that, entities appear because the history begins, not because
+        they are new; they start at the active mean.
+        """
+        first_day = self.population_first_days.get(league)
+        return (
+            first_day is not None
+            and match_day_number - first_day >= self.max_days_ago_league_entities
+        )
 
     def _get_new_players_ratings(
         self,
@@ -193,6 +239,7 @@ class StartRatingGenerator:
         league_last_day_numbers = self._league_to_last_day_number.setdefault(league, [])
         league_player_index = self._league_to_player_index.setdefault(league, {})
 
+        self.population_first_days.setdefault(league, day_number)
         player_index = league_player_index.get(id)
         if player_index is None:
             league_data.append(rating_value)

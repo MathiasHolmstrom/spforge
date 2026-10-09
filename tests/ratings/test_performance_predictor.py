@@ -64,13 +64,15 @@ def test_initialize_side_start_ratings_caches_each_side_quantile_once(monkeypatc
         np.nan,
         True,
         0.25,
-        1,
+        np.full(5, -1, dtype=np.int64),
+        np.zeros((5, 0), dtype=np.float64),
         365,
         0.0,
         np.nan,
         True,
         0.75,
-        1,
+        np.full(5, -1, dtype=np.int64),
+        np.zeros((5, 0), dtype=np.float64),
         365,
         np.full(5, np.nan, dtype=np.float64),
         np.full(5, np.nan, dtype=np.float64),
@@ -1488,7 +1490,7 @@ def test_predicted_performance_optimizer__uses_encoded_sample_path(monkeypatch):
         rating_mean_adjustment_enabled=False,
         start_use_league_quantile=True,
         start_league_quantile=0.25,
-        start_min_count_for_percentiles=1,
+        start_max_days_ago_league_entities=1,
     )
 
     def fail_build_features(*_args, **_kwargs):
@@ -2440,10 +2442,9 @@ def test_performance_rating_generator__uses_independent_offense_defense_start_qu
         start_league_ratings={"L": 0.5},
         start_offense_use_league_quantile=True,
         start_offense_league_quantile=0.25,
-        start_offense_min_count_for_percentiles=2,
+        start_max_days_ago_league_entities=1,
         start_defense_use_league_quantile=True,
         start_defense_league_quantile=0.75,
-        start_defense_min_count_for_percentiles=2,
         rating_change_multiplier_offense=0.2,
         rating_change_multiplier_defense=0.2,
         features_out=[
