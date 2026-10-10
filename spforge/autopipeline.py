@@ -173,7 +173,7 @@ def _is_linear_estimator(obj: object) -> bool:
     name = type(obj).__name__
     if "logistic" in mod or "linear" in mod:
         return True
-    return bool(name.startswith("Logistic"))
+    return bool(name.startswith(("Logistic", "Linear")))
 
 
 def _walk_objects(root: object):
