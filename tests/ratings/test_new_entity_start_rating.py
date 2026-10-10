@@ -333,3 +333,24 @@ def test_prior_gain_rises_to_the_steady_speed():
     assert ratios[0] < 1.0
     assert np.all(np.diff(ratios) > 0.0)
     assert ratios[-1] == pytest.approx(1.0, abs=1e-3)
+
+
+def test_an_early_label_lets_a_slow_rating_learn_its_prior_start():
+    def probe_start(label_games: int | None) -> tuple[float, float]:
+        history = _prior_history()
+        generator = _prior_generator()
+        generator.rating_change_multiplier_offense = 0.02
+        generator.start_prior_games = 1.0
+        generator.start_prior_label_games = label_games
+        calibrate_on_earlier_evidence(generator, history.filter(pl.col("game") == "g1"))
+        rows = generator.fit_transform(history)
+        stats = generator.start_rating_generator.prior_stats.get(None, [0.0])
+        return rows.filter(pl.col("player") == "probe")["player_off_rating_perf"][0], stats[0]
+
+    # At the steady speed newcomers settle after 100 games, beyond this history.
+    _, settled = probe_start(None)
+    probe, labelled = probe_start(4)
+
+    assert settled == 0.0
+    assert labelled >= 3
+    assert probe == pytest.approx(0.7, abs=0.07)

@@ -342,6 +342,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         start_defense_newcomer_experience_games: int = 0,
         start_prior_column: str | None = None,
         start_prior_games: float = 0.0,
+        start_prior_label_games: int | None = None,
         start_min_match_count_team_rating: int = 2,
         start_harcoded_start_rating: float | None = None,
         start_defense_league_ratings: dict[str, float] | None = None,
@@ -454,6 +455,15 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         self.start_prior_column = start_prior_column
         # How many games of evidence the prior is worth (0: no prior gain).
         self.start_prior_games = float(start_prior_games)
+        # After how many games a prior-started entity labels the prior map
+        # (None: once the start has washed out at the steady speed, ~2/speed
+        # games). Entities that leave before the label game never teach the
+        # map, so a slow rating whose short-career entities differ from its
+        # survivors needs an earlier label; the prior gain then makes the
+        # early rating a precision-weighted mean of the entity's own games.
+        self.start_prior_label_games = (
+            None if start_prior_label_games is None else int(start_prior_label_games)
+        )
         self.start_min_match_count_team_rating = start_min_match_count_team_rating
         self.start_hardcoded_start_rating = start_harcoded_start_rating
         self.start_defense_league_ratings = (
@@ -621,6 +631,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # Saved before newcomer start priors existed: no prior.
         state.setdefault("start_prior_column", None)
         state.setdefault("start_prior_games", 0.0)
+        state.setdefault("start_prior_label_games", None)
         # Saved before per-position precision updates existed: none.
         state.setdefault("offense_update_prior_strength", None)
         super().__setstate__(state)
@@ -839,16 +850,23 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 saved = self.start_rating_generator.prior_stats.get(league)
                 if saved is not None:
                     stats[slot] = saved
-        speed = self.rating_change_multiplier_offense
         return {
             "player_start_priors": priors,
             "start_prior_gain_ratios": self._start_prior_gain_ratios(),
             "start_prior_stats": stats,
-            # Settled once the start has mostly washed out: ~2 / speed games.
-            "start_prior_label_games": (
-                int(math.ceil(2.0 / speed)) if self._start_prior_column_name and speed > 0 else 0
-            ),
+            "start_prior_label_games": self._start_prior_label_game_count(),
         }
+
+    def _start_prior_label_game_count(self) -> int:
+        if not self._start_prior_column_name:
+            return 0
+        if self.start_prior_label_games is not None:
+            if self.start_prior_label_games < 1:
+                raise ValueError("start_prior_label_games must be at least 1")
+            return self.start_prior_label_games
+        speed = self.rating_change_multiplier_offense
+        # Settled once the start has mostly washed out: ~2 / speed games.
+        return int(math.ceil(2.0 / speed)) if speed > 0 else 0
 
     def _store_start_prior_stats(
         self, league_names: tuple[Any, ...], prior_kwargs: dict[str, Any]
@@ -1516,6 +1534,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         start_defense_newcomer_experience_games: int = 0,
         start_prior_column: str | None = None,
         start_prior_games: float = 0.0,
+        start_prior_label_games: int | None = None,
         start_min_match_count_team_rating: int = 2,
         start_harcoded_start_rating: float | None = None,
         start_use_league_quantile: bool = False,
@@ -1611,6 +1630,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             start_defense_newcomer_experience_games=start_defense_newcomer_experience_games,
             start_prior_column=start_prior_column,
             start_prior_games=start_prior_games,
+            start_prior_label_games=start_prior_label_games,
             start_min_match_count_team_rating=start_min_match_count_team_rating,
             start_harcoded_start_rating=start_harcoded_start_rating,
             start_defense_league_quantile=start_defense_league_quantile,
