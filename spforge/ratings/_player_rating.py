@@ -362,6 +362,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         defense_update_participation_weight_multipliers: dict[str, float] | None = None,
         defense_projection_participation_weight_multipliers: dict[str, float] | None = None,
         offense_update_prior_strength: dict[str, float] | None = None,
+        offense_update_participation_weight_multipliers: dict[str, float] | None = None,
         defense_event_credit_column: str | None = None,
         defense_event_credit_multiplier: float = 0.0,
         auto_scale_defense_performance: bool = False,
@@ -585,6 +586,31 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             not math.isfinite(k) or k <= 0.0 for k in self.offense_update_prior_strength.values()
         ):
             raise ValueError("offense_update_prior_strength must be finite and positive")
+        # Per position group scale on each realized offense update step (the
+        # offense counterpart of defense_update_participation_weight_multipliers).
+        # Applied after scaling participation to [0, 1], so a group can update
+        # faster as well as slower than the shared multiplier.
+        self.offense_update_participation_weight_multipliers = (
+            {
+                str(group): float(multiplier)
+                for group, multiplier in offense_update_participation_weight_multipliers.items()
+            }
+            if offense_update_participation_weight_multipliers is not None
+            else None
+        )
+        if self.offense_update_participation_weight_multipliers is not None:
+            if any(
+                not math.isfinite(multiplier) or multiplier < 0.0
+                for multiplier in self.offense_update_participation_weight_multipliers.values()
+            ):
+                raise ValueError(
+                    "offense_update_participation_weight_multipliers must be finite and non-negative"
+                )
+            if not scale_participation_weights:
+                raise ValueError(
+                    "offense_update_participation_weight_multipliers scales the scaled participation "
+                    "weight; it requires scale_participation_weights=True"
+                )
         self.defense_event_credit_column = defense_event_credit_column
         self.defense_event_credit_multiplier = float(defense_event_credit_multiplier)
         if (
@@ -634,6 +660,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         state.setdefault("start_prior_label_games", None)
         # Saved before per-position precision updates existed: none.
         state.setdefault("offense_update_prior_strength", None)
+        state.setdefault("offense_update_participation_weight_multipliers", None)
         super().__setstate__(state)
         required = {
             "defense_start_rating_generator",
@@ -936,7 +963,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             denom = float(self._participation_weight_max)
             df = df.with_columns(
                 pl.when(pl.col(_OFF_PRIOR).is_nan())
-                .then((pl.col(cn.participation_weight) / denom).clip(0.0, 1.0))
+                .then(
+                    (pl.col(cn.participation_weight) / denom).clip(0.0, 1.0)
+                    * self._offense_update_weight_multiplier()
+                )
                 .otherwise(pl.col(cn.participation_weight).cast(pl.Float64))
                 .alias(_SCALED_PW)
             )
@@ -998,6 +1028,23 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             )
 
         return df
+
+    def _offense_update_weight_multiplier(self) -> pl.Expr:
+        """Per-row offense update scale from the position group (1.0 when undeclared)."""
+        multipliers = self.offense_update_participation_weight_multipliers
+        if not multipliers:
+            return pl.lit(1.0)
+        position = self.column_names.position
+        if not position:
+            raise ValueError(
+                "offense_update_participation_weight_multipliers requires a position column"
+            )
+        multiplier = pl.lit(1.0)
+        for group, value in multipliers.items():
+            multiplier = (
+                pl.when(pl.col(position) == group).then(pl.lit(float(value))).otherwise(multiplier)
+            )
+        return multiplier
 
     def _with_offense_update_prior(self, df: pl.DataFrame) -> pl.DataFrame:
         """Per-row precision prior strength (NaN: confidence-scheduled update)."""

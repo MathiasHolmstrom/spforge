@@ -2644,3 +2644,64 @@ def test_performance_rating_generator__compiled_kernel_batches_shared_update_ids
 
     player_a_ratings = result.filter(pl.col("player") == "a")["player_rating_performance"].to_list()
     assert player_a_ratings == pytest.approx([0.5, 0.5, 0.7])
+
+
+def test_performance_rating_generator__offense_update_weight_multiplier_per_position():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        update_match_id="mid",
+        start_date="dt",
+        position="pos",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+    )
+    frame = pl.DataFrame(
+        {
+            "pid": ["qa", "wa", "qb", "wb"] * 2,
+            "tid": ["A", "A", "B", "B"] * 2,
+            "mid": ["M1"] * 4 + ["M2"] * 4,
+            "dt": ["2024-01-01"] * 4 + ["2024-01-08"] * 4,
+            "pos": ["qb", "wr", "qb", "wr"] * 2,
+            "perf": [1.0, 1.0, 0.0, 0.0] * 2,
+            "pw": [40.0, 4.0, 40.0, 4.0] * 2,
+            "ppw": [40.0, 4.0, 40.0, 4.0] * 2,
+        }
+    )
+
+    def second_match_offense(multipliers: dict[str, float] | None) -> dict[str, float]:
+        generator = PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            performance_predictor="difference",
+            performance_coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            sigmoid=False,
+            requires_centered_target_mean=False,
+            fit_intercept=False,
+            use_off_def_split=True,
+            start_harcoded_start_rating=0.5,
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.0,
+            confidence_weight=0.0,
+            scale_participation_weights=True,
+            auto_scale_participation_weights=False,
+            rating_mean_adjustment_enabled=False,
+            features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+            offense_update_participation_weight_multipliers=multipliers,
+        )
+        calibrate_on_earlier_evidence(generator, frame)
+        result = generator.fit_transform(frame).filter(pl.col("mid") == "M2")
+        return dict(
+            zip(result["pid"].to_list(), result["player_off_rating_perf"].to_list(), strict=True)
+        )
+
+    default = second_match_offense(None)
+    faster = second_match_offense({"wr": 2.0})
+
+    # Undeclared groups keep the shared step; a receiver's step doubles.
+    assert faster["qa"] == pytest.approx(default["qa"])
+    assert faster["wa"] - 0.5 == pytest.approx(2.0 * (default["wa"] - 0.5))
+    assert faster["wb"] - 0.5 == pytest.approx(2.0 * (default["wb"] - 0.5))
+    assert default["wa"] != pytest.approx(0.5)
