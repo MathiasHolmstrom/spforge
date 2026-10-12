@@ -1,4 +1,5 @@
 import copy
+from functools import partial
 
 import numpy as np
 import optuna
@@ -295,7 +296,8 @@ def test_param_spec__suggests_bool_correctly():
 def test_scorer_dict__aggregates_to_mean(player_rating_generator, sample_player_df_pd):
     """Test that dict scores from granular scorers are aggregated to mean."""
     scorer_granular = SklearnScorer(
-        scorer_function=log_loss,
+        # A team's validation rows can hold one class; name both labels.
+        scorer_function=partial(log_loss, labels=[0, 1]),
         pred_column="perf_pred",
         target="won",
         validation_column="is_validation",

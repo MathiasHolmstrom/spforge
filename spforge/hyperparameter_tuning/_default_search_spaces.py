@@ -156,6 +156,13 @@ def get_default_player_performance_rating_search_space() -> dict[str, ParamSpec]
             low=10.0,
             high=150.0,
         ),
+        # Confidence lost per day without a match: sets how much a season
+        # break or an absence resets a rating's update speed.
+        "confidence_days_ago_multiplier": ParamSpec(
+            param_type="float",
+            low=0.0,
+            high=0.5,
+        ),
     }
 
 
@@ -195,6 +202,11 @@ def get_default_team_rating_search_space() -> dict[str, ParamSpec]:
             param_type="float",
             low=50.0,
             high=300.0,
+        ),
+        "confidence_days_ago_multiplier": ParamSpec(
+            param_type="float",
+            low=0.0,
+            high=0.5,
         ),
     }
 

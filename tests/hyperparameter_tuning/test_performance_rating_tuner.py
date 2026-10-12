@@ -203,6 +203,7 @@ def test_performance_rating_tuner__refits_coefficients_with_group_quantile_start
             "confidence_weight",
             "confidence_value_denom",
             "confidence_max_sum",
+            "confidence_days_ago_multiplier",
         ],
         n_trials=1,
         show_progress_bar=False,
