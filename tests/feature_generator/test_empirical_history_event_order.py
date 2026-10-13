@@ -259,3 +259,59 @@ def test_same_timestamp_ties_are_ordered_deterministically_in_history_and_state(
             _native(_future(TIED.filter(pl.col("game") == 4)), backend)
         )
         assert _features(served, prefix).drop("game").to_dicts() == [expected]
+
+
+@pytest.mark.parametrize("backend", ["pandas", "polars"])
+@pytest.mark.parametrize("kind", ["lag", "rolling", "binary"])
+def test_future_match_of_a_retained_update_sees_the_evidence_before_that_update(backend, kind):
+    """A series' later game, served after its earlier games became history,
+    gets the same features its historical row has: those of the series start."""
+    series_games = [(0, 0), (0, 1), (1, 2), (1, 3), (2, 4), (2, 5)]
+    rows = []
+    for series, game in series_games:
+        for player in range(2):
+            rows.append(
+                {
+                    "game": game,
+                    "series": series,
+                    "team": player,
+                    "player": player,
+                    "start_date": pd.Timestamp("2023-01-01") + pd.Timedelta(hours=game),
+                    "points": float(game * 10 + player),
+                    "won": (game + player) % 2,
+                }
+            )
+    frame = pl.DataFrame(rows)
+    columns = ColumnNames(
+        match_id="game",
+        team_id="team",
+        player_id="player",
+        start_date="start_date",
+        update_match_id="series",
+    )
+
+    def owner():
+        if kind == "lag":
+            return LagTransformer(features=["points"], lag_length=2, granularity=["player"])
+        if kind == "rolling":
+            return RollingWindowTransformer(features=["points"], window=2, granularity=["player"])
+        return BinaryOutcomeRollingMeanTransformer(
+            features=["points"], binary_column="won", window=2, granularity=["player"]
+        )
+
+    complete = owner()
+    expected = _polars(
+        complete.fit_transform(_native(frame, backend), column_names=columns)
+    ).filter(pl.col("game") == 5)
+    # History through the first game of the last series; serve its second game.
+    fitted = owner()
+    fitted.fit_transform(_native(frame.filter(pl.col("game") <= 4), backend), column_names=columns)
+    restored = pickle.loads(pickle.dumps(fitted))
+    future = frame.filter(pl.col("game") == 5).drop("points", "won")
+    actual = _polars(restored.future_transform(_native(future, backend)))
+    features = [column for column in complete.features_out if column in actual.columns]
+    assert features
+    np.testing.assert_allclose(
+        actual.sort("player").select(pl.col(features).cast(pl.Float64)).to_numpy(),
+        expected.sort("player").select(pl.col(features).cast(pl.Float64)).to_numpy(),
+    )

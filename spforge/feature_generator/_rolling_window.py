@@ -180,7 +180,9 @@ class RollingWindowTransformer(LagGenerator):
                     f"for {self.__class__.__name__}(id={id(self)})."
                 )
 
-        state_df = self._align_backend(df, nw.from_native(self._future_state_df))
+        history = self._history_without_requested_updates(df)
+        state = self._future_state_df if history is None else self._window_state(history)
+        state_df = self._align_backend(df, nw.from_native(state))
         joined_df = df.join(state_df, on=self.granularity, how="left")
         return self._post_features_generated(joined_df)
 
@@ -189,8 +191,11 @@ class RollingWindowTransformer(LagGenerator):
         if self._df is None:
             self._future_state_df = None
             return
+        self._future_state_df = self._window_state(nw.from_native(self._df))
 
-        history_df = nw.from_native(self._df)
+    def _window_state(self, history: IntoFrameT) -> IntoFrameT:
+        """Window statistics of each entity's final ``window`` events."""
+        history_df = self._last_events(history, self.window)
         terms = self._window_terms()
         aggregated = (
             history_df.with_columns(self._term_columns(terms))
@@ -203,7 +208,7 @@ class RollingWindowTransformer(LagGenerator):
                 ]
             )
         )
-        self._future_state_df = (
+        return (
             aggregated.with_columns(
                 [
                     self._window_statistic(

@@ -261,26 +261,58 @@ class LagGenerator(FeatureGenerator):
     def _retain_last_events(self, count: int) -> None:
         """Trim retained state to each entity's final ``count`` ordered events.
 
+        When an update spans several matches (e.g. a series of games), one more
+        event is kept: a request continuing an update the history already holds
+        is served from the history before that update (see
+        ``_history_without_requested_updates``) and still sees ``count`` events.
         Call only after the current batch's historical features are computed:
         they still need the pre-batch evidence this discards.
         """
         if self._df is None or count <= 0:
             return
-        stored_df = nw.from_native(self._df)
-        order_by = self._event_order_columns(stored_df)
+        if self.update_column and self.update_column != self.match_id_column:
+            count += 1
+        self._df = self._last_events(nw.from_native(self._df), count).to_native()
+
+    def _last_events(self, history: IntoFrameT, count: int) -> IntoFrameT:
+        """Each entity's final ``count`` ordered events of ``history``."""
+        order_by = self._event_order_columns(history)
+        history = history.sort(order_by)
         if not self.granularity:
-            self._df = stored_df.sort(order_by).tail(count).to_native()
-            return
-        stored_df = stored_df.sort(order_by)
-        self._df = (
-            stored_df.with_columns(
+            return history.tail(count)
+        return (
+            history.with_columns(
                 nw.col(order_by[0]).cum_count().over(self.granularity).alias("__row_num"),
                 nw.col(order_by[0]).count().over(self.granularity).alias("__group_size"),
             )
             .filter((nw.col("__group_size") - nw.col("__row_num")) < count)
             .drop(["__row_num", "__group_size"])
-            .to_native()
         )
+
+    def _history_without_requested_updates(self, df: IntoFrameT) -> IntoFrameT | None:
+        """Retained history without the updates a future request continues.
+
+        Historical features of every match in an update are computed from the
+        evidence before the update. A future request for a later match of an
+        update whose earlier matches are already history must see the same
+        evidence, so their events are left out. None when the request continues
+        no retained update (the saved state applies).
+        """
+        if (
+            self._df is None
+            or not self.update_column
+            or self.update_column == self.match_id_column
+            or self.update_column not in df.columns
+        ):
+            return None
+        request = nw.from_native(df)
+        if isinstance(request, nw.LazyFrame):
+            request = request.collect()
+        stored = nw.from_native(self._df)
+        continued = nw.col(self.update_column).is_in(request[self.update_column].unique().to_list())
+        if stored.filter(continued).is_empty():
+            return None
+        return stored.filter(~continued)
 
     def _create_storage_unique_constraint(self) -> list[str]:
         storage_unique_constraint = (

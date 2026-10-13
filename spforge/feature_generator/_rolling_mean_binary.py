@@ -166,14 +166,20 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
     def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
         if self._binary_future_state is None:
             raise ValueError("Missing fitted binary rolling state; rebuild history artifact")
-        state = self._align_backend(df, nw.from_native(self._binary_future_state))
+        history = self._history_without_requested_updates(df)
+        saved = self._binary_future_state if history is None else self._binary_state(history)
+        state = self._align_backend(df, nw.from_native(saved))
         df = df.join(state, on=self.granularity, how="left")
         return self._add_weighted_prob(self._add_query_opponents(df))
 
     def _store_binary_future_state(self) -> None:
-        # Store post-final sufficient means, not shifted features or a history
-        # replay recipe. Each class needs its own actual observed support.
-        history = nw.from_native(self._df)
+        self._binary_future_state = self._binary_state(nw.from_native(self._df))
+
+    def _binary_state(self, history: IntoFrameT) -> pl.DataFrame:
+        # Post-final sufficient means of each entity's final ``window`` events,
+        # not shifted features or a history replay recipe. Each class needs its
+        # own actual observed support.
+        history = self._last_events(history, self.window)
         if isinstance(history, nw.LazyFrame):
             history = history.collect()
         expressions = []
@@ -187,7 +193,7 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
                     .cast(pl.Float64)
                     .alias(f"{self.prefix}_{feature}{self.window}_{outcome}")
                 )
-        self._binary_future_state = history.to_polars().group_by(self.granularity).agg(expressions)
+        return history.to_polars().group_by(self.granularity).agg(expressions)
 
     def _add_query_opponents(self, df: IntoFrameT) -> IntoFrameT:
         if not self.add_opponent:

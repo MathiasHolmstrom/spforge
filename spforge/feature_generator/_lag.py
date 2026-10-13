@@ -232,7 +232,9 @@ class LagTransformer(LagGenerator):
         if self._future_state_df is None:
             raise ValueError(_MISSING_STATE_MSG)
 
-        state_df = self._align_backend(df, nw.from_native(self._future_state_df))
+        history = self._history_without_requested_updates(df)
+        state = self._future_state_df if history is None else self._lag_state(history)
+        state_df = self._align_backend(df, nw.from_native(state))
         joined_df = df.join(state_df, on=self.granularity, how="left")
         return self._post_features_generated(joined_df)
 
@@ -241,8 +243,10 @@ class LagTransformer(LagGenerator):
         if self._df is None:
             self._future_state_df = None
             return
+        self._future_state_df = self._lag_state(nw.from_native(self._df))
 
-        history_df = nw.from_native(self._df)
+    def _lag_state(self, history_df: IntoFrameT) -> IntoFrameT:
+        """Each entity's lag values after its final retained event."""
         sort_cols = self._event_order_columns(history_df)
 
         ranked = with_row_index_compatible(
@@ -264,7 +268,7 @@ class LagTransformer(LagGenerator):
             for lag in range(1, self.lag_length + 1)
         ]
 
-        self._future_state_df = (
+        return (
             ranked.unique(self.granularity, keep="last", maintain_order=True)
             .select([*self.granularity, *lag_cols])
             .to_native()
