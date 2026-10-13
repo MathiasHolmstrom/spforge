@@ -863,6 +863,14 @@ class AutoPipeline(BaseEstimator):
         return all_features
 
     @property
+    def predict_feature_names(self) -> list[str]:
+        """The columns a fitted pipeline's predict reads (no fit-only columns
+        such as sample weights)."""
+        if not self._predict_features:
+            raise RuntimeError("Pipeline not fitted. Call fit() first.")
+        return list(self._predict_features)
+
+    @property
     def prediction_required_features(self) -> list[str]:
         """Existing prediction/context contract without added fit-only IDs.
 
