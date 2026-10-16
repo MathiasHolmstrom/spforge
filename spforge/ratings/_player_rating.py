@@ -3023,9 +3023,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     league = league_values[index] if league_values is not None else None
                     state_index = state.player_index(pid)
                     if state_index is None:
-                        offense_start, defense_start = self._array_start_ratings(
-                            day_number, league, [], []
-                        )
+                        offense_start, defense_start = self._league_default_start_ratings(league)
                         state_index = state.ensure_player(
                             pid,
                             offense_start,
@@ -3869,9 +3867,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     league = team_player.get(self._start_population_column, None)
                     state_index = state.player_index(pid)
                     if state_index is None:
-                        offense_start, defense_start = self._array_start_ratings(
-                            day_number, league, [], []
-                        )
+                        offense_start, defense_start = self._league_default_start_ratings(league)
                         state_index = state.ensure_player(
                             pid,
                             offense_start,
@@ -4106,80 +4102,15 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             league_ratings.append(float(ratings[index]))
             generator._player_to_league[player_id] = league
 
-    def _array_start_ratings(
-        self,
-        day_number: int,
-        league: str | None,
-        existing_indices: list[int],
-        existing_ppw: list[float],
-    ) -> tuple[float, float]:
-        offense = self._array_start_rating(
-            day_number,
-            league,
-            existing_indices,
-            existing_ppw,
-            generator=self.start_rating_generator,
-            rating_values=self._array_player_state.off_rating,
-            game_values=self._array_player_state.off_games,
-        )
-        defense = self._array_start_rating(
-            day_number,
-            league,
-            existing_indices,
-            existing_ppw,
-            generator=self.defense_start_rating_generator,
-            rating_values=self._array_player_state.def_rating,
-            game_values=self._array_player_state.def_games,
-        )
-        return offense, defense
-
-    def _array_start_rating(
-        self,
-        day_number: int,
-        league: str | None,
-        existing_indices: list[int],
-        existing_ppw: list[float],
-        *,
-        generator: StartRatingGenerator,
-        rating_values: np.ndarray,
-        game_values: np.ndarray,
-    ) -> float:
-        if generator.harcoded_start_rating is not None:
-            return float(generator.harcoded_start_rating)
-        if league not in generator.league_ratings:
-            generator.league_ratings[league] = generator.default_start_rating
-        if league not in generator._league_to_player_ids:
-            generator._league_to_player_ids[league] = []
-            generator._league_to_last_day_number[league] = []
-            generator._league_to_player_index[league] = {}
-        if league not in generator._league_player_ratings:
-            generator._league_player_ratings[league] = []
-
-        existing_team_rating = None
-        if generator.team_weight > 0 and existing_indices:
-            total_games = float(np.sum(game_values[existing_indices]))
-            if total_games >= generator.min_match_count_team_rating:
-                weights = np.asarray(existing_ppw, dtype=np.float64)
-                weight_sum = float(np.sum(weights))
-                if weight_sum > 0:
-                    values = rating_values[existing_indices]
-                    existing_team_rating = float(np.sum(values * weights) / weight_sum)
-
-        if existing_team_rating is None:
-            team_weight = 0.0
-            adjusted_team_start_rating = 0.0
-        else:
-            team_weight = float(generator.team_weight)
-            adjusted_team_start_rating = float(
-                existing_team_rating - generator.team_rating_subtract
-            )
-
-        start_rating_league = generator._calculate_start_rating_value(
-            match_day_number=day_number,
-            league=league,
-        )
-        return float(
-            start_rating_league * (1 - team_weight) + team_weight * adjusted_team_start_rating
+    def _league_default_start_ratings(self, league: Any) -> tuple[float, float]:
+        """A new entity's seed, exactly as a fresh fit encodes it: its
+        population's calibrated league start. The kernel starts the entity
+        from the day-start pool and keeps this seed only while that pool holds
+        no entity of the population, so continued and future transforms start
+        same-day newcomers identically to history."""
+        return tuple(
+            float(generator.league_ratings.get(league, generator.default_start_rating))
+            for generator in (self.start_rating_generator, self.defense_start_rating_generator)
         )
 
     def _apply_array_rating_mean_adjustment(self, current_day_number: int) -> None:
