@@ -106,6 +106,18 @@ _BUILT_IN_PERFORMANCE_FEATURES = {
     "rating_over_reference",
     "rating_mean_over_reference",
 }
+# Built-in performance-predictor features that, in history, aggregate the
+# teammates' or opponents' ratings by their realized playing time
+# (team_players_playing_time / opponent_players_playing_time). A predicted
+# performance using any of them is not known before the match, so it is an
+# unknown feature (player_predicted_performance). Only ``player_rating``,
+# ``log_player_rating``, the intercept and the row's own context columns are
+# pre-match; a predictor restricted to those yields the known
+# player_expected_performance.
+PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES = frozenset(
+    _BUILT_IN_PERFORMANCE_FEATURES - {"player_rating", "log_player_rating", "rating_over_reference"}
+)
+
 _RATING_UPDATE_RELATION_MODE_IDS = {
     "provenance": 0,
     "schedule_overlap": 1,
@@ -1186,8 +1198,32 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             team_rating=team,
         )
 
+    def _require_pre_match_performance_predictor(self) -> None:
+        """player_expected_performance is known only if the predictor reads no realized playing time."""
+        predictor = self._performance_predictor
+        fitted = set(predictor.fit_features)
+        dependent = sorted(
+            feature
+            for feature, coefficient in predictor.coefficients.items()
+            if feature in PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES
+            and (coefficient != 0.0 or feature in fitted)
+        )
+        if dependent:
+            raise ValueError(
+                f"{RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE} requires a performance predictor that reads "
+                f"only the player's own rating and row context; {dependent} aggregate teammates' or opponents' "
+                "realized playing time, so the prediction is not known before the match"
+            )
+
     def _add_rating_features(self, df: pl.DataFrame) -> pl.DataFrame:
         cols_to_add = set((self._features_out or []) + (self.non_predictor_features_out or []))
+        if self.PLAYER_EXPECTED_PERF_COL in cols_to_add:
+            # Same value as the predicted performance: with a pre-match
+            # predictor (validated at construction) it uses no realized
+            # participation, in history and in future_transform alike.
+            df = df.with_columns(
+                pl.col(self.PLAYER_PRED_PERF_COL).alias(self.PLAYER_EXPECTED_PERF_COL)
+            )
 
         cn = self.column_names
         extra_granularity = [
@@ -1716,6 +1752,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             for feature in self._performance_predictor.coefficients
             if feature not in _BUILT_IN_PERFORMANCE_FEATURES
         ]
+        self.PLAYER_EXPECTED_PERF_COL = self._suffix(
+            str(RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE)
+        )
+        if self.PLAYER_EXPECTED_PERF_COL in set(
+            (self._features_out or []) + (self.non_predictor_features_out or [])
+        ):
+            self._require_pre_match_performance_predictor()
         self._prediction_samples: list[PredictedPerformanceSample] = []
         self._prediction_sample_batch: PredictedPerformanceSampleBatch | None = None
         self._collect_prediction_sample_batch = False

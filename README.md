@@ -45,6 +45,8 @@ Before diving into examples, here are fundamental concepts that guide how spforg
   - `transform(df)`: Apply to more historical data (continues updating state)
   - `future_transform(df)`: Generate features for prediction WITHOUT updating internal state (read-only)
 
+- **Known vs unknown rating features**: a rating generator's outputs are split into `RatingKnownFeatures` (safe model inputs: computed only from information available before the match) and `RatingUnknownFeatures` (diagnostics). In history, the team and opponent ratings a performance predictor reads are aggregated by the teammates' and opponents' *realized* playing time, so `player_predicted_performance` is unknown whenever the predictor uses any of `PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES` (team/opponent ratings, rating differences and means, offense-vs-defense matchups). A predictor that reads only `player_rating`, `log_player_rating` or `rating_over_reference`, plus the row's own context columns (home, playoffs, a league environment, ...) and the intercept, predicts from pre-match information only; request `player_expected_performance` to get that same expected performance as a known feature. The generator refuses it at construction when the predictor reads realized participation.
+
 - **Granularity-based aggregation**: Player-level data (e.g., individual stats) can be automatically aggregated to team-level for game winner predictions.
 
 - **pandas and polars support**: All components work identically with both DataFrame types via the narwhals library.

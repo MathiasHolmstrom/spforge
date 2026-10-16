@@ -17,6 +17,11 @@ class RatingKnownFeatures(StrEnum):
     OPPONENT_RATING_PROJECTED = "opponent_rating_projected"
     TEAM_RATING_PROJECTED = "team_rating_projected"
     PLAYER_RATING_DIFFERENCE_PROJECTED = "player_rating_difference_projected"
+    # The rating's expected performance for the match, computed only from the
+    # player's own pre-match rating and the row's context features (never the
+    # teammates' or opponents' realized playing time); see
+    # PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES.
+    PLAYER_EXPECTED_PERFORMANCE = "player_expected_performance"
     TEAM_RATING_DIFFERENCE_PROJECTED = "team_rating_difference_projected"
     RATING_MEAN_PROJECTED = "rating_mean_projected"
     PLAYER_OPPONENT_MEAN_PROJECTED = "player_opponent_mean_projected"
