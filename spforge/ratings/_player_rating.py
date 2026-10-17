@@ -1818,6 +1818,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         super().__setstate__(state)
+        # Saved before player_expected_performance existed: the column name is
+        # derived, and such a model cannot have requested the feature.
+        if "PLAYER_EXPECTED_PERF_COL" not in state:
+            self.PLAYER_EXPECTED_PERF_COL = self._suffix(
+                str(RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE)
+            )
         required = {
             "_calibration_state",
             "_selection_evidence",
