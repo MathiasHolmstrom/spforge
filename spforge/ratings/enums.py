@@ -22,6 +22,10 @@ class RatingKnownFeatures(StrEnum):
     # teammates' or opponents' realized playing time); see
     # PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES.
     PLAYER_EXPECTED_PERFORMANCE = "player_expected_performance"
+    # The player's offense confidence before the match: the decayed, capped
+    # participation the rating's update speed reads (how much evidence its
+    # offense rating rests on).
+    PLAYER_OFF_CONFIDENCE = "player_off_confidence"
     TEAM_RATING_DIFFERENCE_PROJECTED = "team_rating_difference_projected"
     RATING_MEAN_PROJECTED = "rating_mean_projected"
     PLAYER_OPPONENT_MEAN_PROJECTED = "player_opponent_mean_projected"

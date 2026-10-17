@@ -409,6 +409,9 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         )
 
         self.PLAYER_OFF_RATING_COL = self._suffix(str(RatingKnownFeatures.PLAYER_OFF_RATING))
+        self.PLAYER_OFF_CONFIDENCE_COL = self._suffix(
+            str(RatingKnownFeatures.PLAYER_OFF_CONFIDENCE)
+        )
         self.PLAYER_DEF_RATING_COL = self._suffix(str(RatingKnownFeatures.PLAYER_DEF_RATING))
 
         self.PLAYER_PRED_OFF_PERF_COL = self._suffix(
@@ -1159,6 +1162,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             if c
             not in (
                 self.PLAYER_OFF_RATING_COL,
+                self.PLAYER_OFF_CONFIDENCE_COL,
                 self.PLAYER_DEF_RATING_COL,
                 self.PLAYER_PRED_OFF_PERF_COL,
                 self.PLAYER_PRED_DEF_PERF_COL,
@@ -3165,11 +3169,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         pred_off_out = np.empty(output_len, dtype=np.float64)
         pred_def_out = np.empty(output_len, dtype=np.float64)
         rating_diff_out = np.empty(output_len, dtype=np.float64)
+        off_confidence_out = np.empty(output_len, dtype=np.float64)
         for output_index, row_index in enumerate(occurrence_row_indices):
             side_index = int(kernel_result.team_side_indices[output_index])
             player_index = int(kernel_result.player_indices[output_index])
             state.most_recent_team_ids[player_index] = side_team_ids[side_index]
             off_out[row_index] = float(kernel_result.pre_off_ratings[output_index])
+            off_confidence_out[row_index] = float(kernel_result.pre_off_confidence[output_index])
             def_out[row_index] = float(kernel_result.pre_def_ratings[output_index])
             pred_off_out[row_index] = float(kernel_result.predicted_offense[output_index])
             pred_def_out[row_index] = float(kernel_result.predicted_defense[output_index])
@@ -3192,6 +3198,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
         directly_available = {
             self.DIFF_PROJ_COL,
+            self.PLAYER_OFF_CONFIDENCE_COL,
             self.PLAYER_OFF_RATING_COL,
             self.PLAYER_DEF_RATING_COL,
             self.PLAYER_PRED_OFF_PERF_COL,
@@ -3207,6 +3214,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 predicted_offense=pred_off_out,
                 predicted_defense=pred_def_out,
                 rating_difference=rating_diff_out,
+                off_confidence=off_confidence_out,
             )
             result = df.with_columns(*direct_series) if direct_series else df
             return self._remove_internal_scaled_columns(result)
@@ -3218,6 +3226,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             pl.Series(self.PLAYER_PRED_DEF_PERF_COL, pred_def_out),
             pl.Series(self.PLAYER_RATING_COL, off_out),
             pl.Series(self.PLAYER_PRED_PERF_COL, pred_off_out),
+            *self._requested_confidence_series(off_confidence_out),
         )
         result = self._add_rating_features(result)
         return self._remove_internal_scaled_columns(result)
@@ -3226,6 +3235,18 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if value is None:
             raise ValueError(f"performance feature {feature!r} contains null values")
         return 1.0 if value is True else 0.0 if value is False else float(value)
+
+    def _requested_output_columns(self) -> set[str]:
+        return set((self._features_out or []) + (self.non_predictor_features_out or []))
+
+    def _requested_confidence_series(
+        self, off_confidence: np.ndarray, requested_cols: set[str] | None = None
+    ) -> list[pl.Series]:
+        """The pre-match offense confidence, only when the rating declares it as an output."""
+        requested = self._requested_output_columns() if requested_cols is None else requested_cols
+        if self.PLAYER_OFF_CONFIDENCE_COL not in requested:
+            return []
+        return [pl.Series(self.PLAYER_OFF_CONFIDENCE_COL, off_confidence)]
 
     def _direct_output_feature_series(
         self,
@@ -3236,8 +3257,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         predicted_offense: np.ndarray,
         predicted_defense: np.ndarray,
         rating_difference: np.ndarray,
+        off_confidence: np.ndarray,
     ) -> list[pl.Series]:
-        series = []
+        series = list(self._requested_confidence_series(off_confidence, requested_cols))
         if self.PLAYER_OFF_RATING_COL in requested_cols:
             series.append(pl.Series(self.PLAYER_OFF_RATING_COL, off_ratings))
         if self.PLAYER_DEF_RATING_COL in requested_cols:
@@ -3746,6 +3768,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
         directly_available = {
             self.DIFF_PROJ_COL,
+            self.PLAYER_OFF_CONFIDENCE_COL,
             self.PLAYER_OFF_RATING_COL,
             self.PLAYER_DEF_RATING_COL,
             self.PLAYER_PRED_OFF_PERF_COL,
@@ -3761,6 +3784,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 predicted_offense=output_arrays.predicted_offense,
                 predicted_defense=output_arrays.predicted_defense,
                 rating_difference=output_arrays.rating_difference,
+                off_confidence=output_arrays.off_confidence,
             )
             result = df.with_columns(*direct_series) if direct_series else df
             return self._remove_internal_scaled_columns(result)
@@ -3772,6 +3796,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             pl.Series(self.PLAYER_PRED_DEF_PERF_COL, output_arrays.predicted_defense),
             pl.Series(self.PLAYER_RATING_COL, output_arrays.off_ratings),
             pl.Series(self.PLAYER_PRED_PERF_COL, output_arrays.predicted_offense),
+            *self._requested_confidence_series(output_arrays.off_confidence),
         )
         result = self._add_rating_features(result)
         return self._remove_internal_scaled_columns(result)
@@ -4034,6 +4059,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             self.PLAYER_RATING_COL: [],
             self.PLAYER_PRED_PERF_COL: [],
         }
+        emit_confidence = self.PLAYER_OFF_CONFIDENCE_COL in self._requested_output_columns()
+        if emit_confidence:
+            out[self.PLAYER_OFF_CONFIDENCE_COL] = []
         extra_out_cols = [
             col for col in getattr(self, "extra_granularity", []) if col in match_df.columns
         ]
@@ -4063,6 +4091,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             )
             out[self.PLAYER_RATING_COL].append(off_pre)
             out[self.PLAYER_PRED_PERF_COL].append(pred_off)
+            if emit_confidence:
+                out[self.PLAYER_OFF_CONFIDENCE_COL].append(
+                    float(kernel_result.pre_off_confidence[output_index])
+                )
 
         self._sync_array_ratings_to_public()
         self._sync_start_generator_from_array_state()

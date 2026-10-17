@@ -425,6 +425,9 @@ class HistoricalRatingKernelResult:
     predicted_defense: np.ndarray
     team_ratings: np.ndarray
     opponent_ratings: np.ndarray
+    # Offense confidence before each update: the decayed, capped participation
+    # the rating's update speed reads (known before the match).
+    pre_off_confidence: np.ndarray
 
 
 def run_staged_historical_rating_kernel(
@@ -685,6 +688,7 @@ def run_staged_historical_rating_kernel(
         predicted_defense=result[5],
         team_ratings=result[6],
         opponent_ratings=result[7],
+        pre_off_confidence=result[8],
     )
 
 
@@ -706,6 +710,7 @@ class HistoricalOutputArrays:
     predicted_defense: np.ndarray
     rating_difference: np.ndarray
     latest_team_codes: np.ndarray
+    off_confidence: np.ndarray
 
 
 def build_match_side_spans(
@@ -753,6 +758,7 @@ def scatter_historical_outputs(
         predicted_defense,
         rating_difference,
         latest_team_codes,
+        off_confidence,
     ) = _scatter_historical_outputs(
         row_indices,
         side_team_codes,
@@ -764,6 +770,7 @@ def scatter_historical_outputs(
         kernel_result.predicted_defense,
         kernel_result.team_ratings,
         kernel_result.opponent_ratings,
+        kernel_result.pre_off_confidence,
         int(output_len),
         int(n_players),
     )
@@ -774,6 +781,7 @@ def scatter_historical_outputs(
         predicted_defense=predicted_defense,
         rating_difference=rating_difference,
         latest_team_codes=latest_team_codes,
+        off_confidence=off_confidence,
     )
 
 
@@ -1104,6 +1112,7 @@ def run_historical_rating_kernel(
         pred_def,
         team_ratings,
         opponent_ratings,
+        pre_off_confidence,
     ) = _run_historical_rating_kernel(
         compiled_predictor.feature_ids,
         compiled_predictor.coefficients,
@@ -1212,6 +1221,7 @@ def run_historical_rating_kernel(
         predicted_defense=pred_def,
         team_ratings=team_ratings,
         opponent_ratings=opponent_ratings,
+        pre_off_confidence=pre_off_confidence,
     )
 
 
@@ -2518,10 +2528,12 @@ def _scatter_historical_outputs(
     predicted_defense: np.ndarray,
     team_ratings: np.ndarray,
     opponent_ratings: np.ndarray,
+    pre_off_confidence: np.ndarray,
     output_len: int,
     n_players: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     off_out = np.empty(output_len, dtype=np.float64)
+    off_confidence_out = np.empty(output_len, dtype=np.float64)
     def_out = np.empty(output_len, dtype=np.float64)
     pred_off_out = np.empty(output_len, dtype=np.float64)
     pred_def_out = np.empty(output_len, dtype=np.float64)
@@ -2534,6 +2546,7 @@ def _scatter_historical_outputs(
         player_index = player_indices[output_index]
         latest_team_codes[player_index] = side_team_codes[side_index]
         off_out[row_index] = pre_off_ratings[output_index]
+        off_confidence_out[row_index] = pre_off_confidence[output_index]
         def_out[row_index] = pre_def_ratings[output_index]
         pred_off_out[row_index] = predicted_offense[output_index]
         pred_def_out[row_index] = predicted_defense[output_index]
@@ -2546,6 +2559,7 @@ def _scatter_historical_outputs(
         pred_def_out,
         diff_out,
         latest_team_codes,
+        off_confidence_out,
     )
 
 
@@ -3000,6 +3014,7 @@ def _queue_side_updates(
     out_pred_def: np.ndarray,
     out_team_ratings: np.ndarray,
     out_opponent_ratings: np.ndarray,
+    out_pre_off_confidence: np.ndarray,
 ) -> tuple[int, int]:
     start = side_starts[side_index]
     length = side_lengths[side_index]
@@ -3091,6 +3106,7 @@ def _queue_side_updates(
         out_player_indices[output_position] = player_index
         out_team_side_indices[output_position] = side_index
         out_pre_off[output_position] = off_pre
+        out_pre_off_confidence[output_position] = off_confidence[player_index]
         out_pre_def[output_position] = def_pre
         out_pred_off[output_position] = pred_off
         out_pred_def[output_position] = pred_def
@@ -3382,6 +3398,7 @@ def _run_staged_historical_rating_kernel(
     out_pred_def = np.empty(n_occurrences, dtype=np.float64)
     out_team_ratings = np.empty(n_occurrences, dtype=np.float64)
     out_opponent_ratings = np.empty(n_occurrences, dtype=np.float64)
+    out_pre_off_confidence = np.empty(n_occurrences, dtype=np.float64)
 
     pending_indices = np.empty(n_occurrences, dtype=np.int64)
     pending_pre_off = np.empty(n_occurrences, dtype=np.float64)
@@ -3628,6 +3645,7 @@ def _run_staged_historical_rating_kernel(
                 out_player_indices[output_position] = player_index
                 out_team_side_indices[output_position] = side
                 out_pre_off[output_position] = off_ratings[player_index]
+                out_pre_off_confidence[output_position] = off_confidence[player_index]
                 out_pre_def[output_position] = def_ratings[player_index]
                 out_pred_off[output_position] = player_prediction
                 out_pred_def[output_position] = player_prediction
@@ -4176,6 +4194,7 @@ def _run_staged_historical_rating_kernel(
         out_pred_def,
         out_team_ratings,
         out_opponent_ratings,
+        out_pre_off_confidence,
     )
 
 
@@ -4298,6 +4317,7 @@ def _run_historical_rating_kernel(
     out_pred_def = np.empty(n_occurrences, dtype=np.float64)
     out_team_ratings = np.empty(n_occurrences, dtype=np.float64)
     out_opponent_ratings = np.empty(n_occurrences, dtype=np.float64)
+    out_pre_off_confidence = np.empty(n_occurrences, dtype=np.float64)
 
     pending_player_indices = np.empty(n_occurrences, dtype=np.int64)
     pending_pre_off = np.empty(n_occurrences, dtype=np.float64)
@@ -4679,6 +4699,7 @@ def _run_historical_rating_kernel(
             out_pred_def,
             out_team_ratings,
             out_opponent_ratings,
+            out_pre_off_confidence,
         )
         output_position, pending_position = _queue_side_updates(
             side2,
@@ -4736,6 +4757,7 @@ def _run_historical_rating_kernel(
             out_pred_def,
             out_team_ratings,
             out_opponent_ratings,
+            out_pre_off_confidence,
         )
         if last_update_index == -1:
             last_update_index = update_index
@@ -4811,6 +4833,7 @@ def _run_historical_rating_kernel(
         out_pred_def,
         out_team_ratings,
         out_opponent_ratings,
+        out_pre_off_confidence,
     )
 
 
