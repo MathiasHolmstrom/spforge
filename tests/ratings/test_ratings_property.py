@@ -10,7 +10,6 @@ from spforge import ColumnNames
 from spforge.data_structures import PlayerRatingsResult, TeamRatingsResult
 from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
-    TeamRatingGenerator,
 )
 from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
@@ -65,42 +64,6 @@ def player_df():
     )
 
 
-class TestTeamRatingsProperty:
-    def test_team_ratings_exposes_fitted_public_state(self, team_column_names, team_df):
-        gen = TeamRatingGenerator(
-            performance_column="won",
-            column_names=team_column_names,
-            confidence_weight=0.0,
-        )
-        gen.fit_transform(team_df)
-
-        ratings = gen.team_ratings
-
-        assert isinstance(ratings, dict)
-        assert "T1" in ratings
-        assert "T2" in ratings
-        assert isinstance(ratings["T1"], TeamRatingsResult)
-        assert isinstance(ratings["T2"], TeamRatingsResult)
-        rating = ratings["T1"]
-        assert rating.id == "T1"
-        assert isinstance(rating.offense_rating, float)
-        assert isinstance(rating.defense_rating, float)
-        assert isinstance(rating.offense_games_played, float)
-        assert isinstance(rating.defense_games_played, float)
-        assert isinstance(rating.offense_confidence_sum, float)
-        assert isinstance(rating.defense_confidence_sum, float)
-        for result in ratings.values():
-            assert result.offense_games_played == 2.0
-            assert result.defense_games_played == 2.0
-
-    def test_team_ratings_empty_before_fit(self, team_column_names):
-        """Before fit_transform is called, team_ratings should be empty."""
-        gen = TeamRatingGenerator(
-            performance_column="won",
-            column_names=team_column_names,
-        )
-
-        assert gen.team_ratings == {}
 
 
 class TestPlayerRatingsProperty:

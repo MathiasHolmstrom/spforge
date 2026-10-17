@@ -225,7 +225,6 @@ class BaseScorer(ABC):
         compare_to_naive: bool = False,
         naive_granularity: list[str] | None = None,
         name: str | None = None,
-        _name_override: str | None = None,
         sample_weight_column: str | None = None,
     ):
         """
@@ -240,7 +239,6 @@ class BaseScorer(ABC):
         :param compare_to_naive: If True, returns naive_score - model_score (improvement over naive baseline)
         :param naive_granularity: Granularity for computing naive baseline predictions
         :param name: Optional user-provided scorer name
-        :param _name_override: Override auto-generated name (internal use)
         :param sample_weight_column: Optional column name containing sample weights for the scoring function
         """
         self.target = target
@@ -260,9 +258,7 @@ class BaseScorer(ABC):
         self.granularity = granularity
         self.compare_to_naive = compare_to_naive
         self.naive_granularity = naive_granularity
-        if name is not None and _name_override is not None and name != _name_override:
-            raise ValueError("Received both name and _name_override with different values.")
-        self._name_override = name if name is not None else _name_override
+        self._name_override = name
         self.sample_weight_column = sample_weight_column
 
     def _resolve_aggregation_method(self, key: str) -> Any:
@@ -498,7 +494,7 @@ class BaseScorer(ABC):
 
         Format: {scorer_id}[_gran:{cols}][_naive[:cols]][_agg:{cols}][_filters:{n}]
 
-        Can be overridden by passing _name_override to constructor.
+        Can be overridden by passing name to the constructor.
 
         Examples:
             >>> scorer = MeanBiasScorer(target="points", pred_column="pred")
@@ -509,7 +505,7 @@ class BaseScorer(ABC):
             >>> scorer.name
             'bias_gran:team_id_naive'
         """
-        if hasattr(self, "_name_override") and self._name_override is not None:
+        if self._name_override is not None:
             if self.granularity:
                 gran_str = self._format_column_list(self.granularity)
                 return f"{self._name_override}_gran:{gran_str}"
@@ -543,7 +539,6 @@ class PWMSE(BaseScorer):
         naive_granularity: list[str] | None = None,
         evaluation_labels: list[int] | None = None,
         name: str | None = None,
-        _name_override: str | None = None,
         sample_weight_column: str | None = None,
     ):
         super().__init__(
@@ -557,7 +552,6 @@ class PWMSE(BaseScorer):
             compare_to_naive=compare_to_naive,
             naive_granularity=naive_granularity,
             name=name,
-            _name_override=_name_override,
             sample_weight_column=sample_weight_column,
         )
         self.labels = labels
@@ -725,7 +719,6 @@ class MeanBiasScorer(BaseScorer):
         compare_to_naive: bool = False,
         naive_granularity: list[str] | None = None,
         name: str | None = None,
-        _name_override: str | None = None,
         sample_weight_column: str | None = None,
         relative_bias_column: str | None = None,
     ):
@@ -739,7 +732,6 @@ class MeanBiasScorer(BaseScorer):
         :param filters: The filters to apply before calculating
         :param labels: The labels corresponding to each index in probability distributions (e.g., [-5, -4, ..., 35] for rush yards)
         :param name: Optional user-provided scorer name
-        :param _name_override: Override auto-generated name (internal use)
         :param sample_weight_column: Optional column name containing sample weights for the scoring function
         :param relative_bias_column: Optional binary column used to compute relative bias:
             (mean_pred_when_1 - mean_pred_when_0) - (mean_target_when_1 - mean_target_when_0)
@@ -758,7 +750,6 @@ class MeanBiasScorer(BaseScorer):
             compare_to_naive=compare_to_naive,
             naive_granularity=naive_granularity,
             name=name,
-            _name_override=_name_override,
             sample_weight_column=sample_weight_column,
         )
 
@@ -995,7 +986,6 @@ class SklearnScorer(BaseScorer):
         compare_to_naive: bool = False,
         naive_granularity: list[str] | None = None,
         name: str | None = None,
-        _name_override: str | None = None,
         sample_weight_column: str | None = None,
     ):
         """
@@ -1008,7 +998,6 @@ class SklearnScorer(BaseScorer):
         :param granularity: The columns to calculate separate scores for each unique combination (e.g., different scores for each team)
         :param filters: The filters to apply before calculating
         :param name: Optional user-provided scorer name
-        :param _name_override: Override auto-generated name (internal use)
         :param sample_weight_column: Optional column name containing sample weights for the scoring function
         """
 
@@ -1023,7 +1012,6 @@ class SklearnScorer(BaseScorer):
             compare_to_naive=compare_to_naive,
             naive_granularity=naive_granularity,
             name=name,
-            _name_override=_name_override,
             sample_weight_column=sample_weight_column,
         )
         self.scorer_function = scorer_function
@@ -1162,7 +1150,6 @@ class OrdinalLossScorer(BaseScorer):
         compare_to_naive: bool = False,
         naive_granularity: list[str] | None = None,
         name: str | None = None,
-        _name_override: str | None = None,
     ):
         super().__init__(
             target=target,
@@ -1175,7 +1162,6 @@ class OrdinalLossScorer(BaseScorer):
             compare_to_naive=compare_to_naive,
             naive_granularity=naive_granularity,
             name=name,
-            _name_override=_name_override,
         )
         self.classes = classes
 
@@ -1460,7 +1446,6 @@ class ThresholdEventScorer(BaseScorer):
         compare_to_naive: bool = False,
         naive_granularity: list[str] | None = None,
         name: str | None = None,
-        _name_override: str | None = None,
     ):
         super().__init__(
             target=self._EVENT_COL,
@@ -1473,7 +1458,6 @@ class ThresholdEventScorer(BaseScorer):
             compare_to_naive=compare_to_naive,
             naive_granularity=naive_granularity,
             name=name,
-            _name_override=_name_override,
         )
 
         self.dist_column = dist_column

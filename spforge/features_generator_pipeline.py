@@ -94,11 +94,7 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         # pipeline is current only if every state-owning child has a receipt.
         return False
 
-    def _aggregate_to_team_level(
-        self, df: nw.DataFrame, preferred_weight_col: str | None, fallback_weight_col: str | None
-    ) -> nw.DataFrame:
-        if not self.column_names:
-            raise ValueError("column_names must be set for auto_aggregate_to_team")
+    def _aggregate_to_team_level(self, df: nw.DataFrame, weight_col: str | None) -> nw.DataFrame:
         cn = self.column_names
 
         group_cols = [cn.match_id, cn.team_id, cn.start_date]
@@ -117,20 +113,9 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         if not agg_cols:
             return df.select(group_cols).unique().sort(group_cols)
 
-        has_pref = preferred_weight_col and preferred_weight_col in df.columns
-        has_fallback = fallback_weight_col and fallback_weight_col in df.columns
-
-        weight_expr = None
-        if has_pref and has_fallback:
-            weight_expr = (
-                nw.when(~nw.col(preferred_weight_col).is_null())
-                .then(nw.col(preferred_weight_col))
-                .otherwise(nw.col(fallback_weight_col))
-            )
-        elif has_pref:
-            weight_expr = nw.col(preferred_weight_col)
-        elif has_fallback:
-            weight_expr = nw.col(fallback_weight_col)
+        if weight_col is not None and weight_col not in df.columns:
+            raise ValueError(f"Missing weight column for auto_aggregate_to_team: {weight_col}")
+        weight_expr = nw.col(weight_col) if weight_col is not None else None
 
         if weight_expr is None:
             aggs = []
@@ -180,7 +165,7 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         historical: bool,
         generator_fit_kwargs: Mapping[Any, Mapping[str, Any]] | None = None,
     ) -> nw.DataFrame:
-        contract = getattr(self, "serving_contract", None)
+        contract = self.serving_contract
         if contract is not None:
             validate = contract.validate_historical if historical else contract.validate_future
             validate(df.to_native(), owner=type(self).__name__)
@@ -247,12 +232,17 @@ class FeatureGeneratorPipeline(FeatureGenerator):
                 )
 
         if self.auto_aggregate_to_team:
-            weights = (
-                self.column_names.participation_weight,
-                self.column_names.projected_participation_weight,
-            )
+            if not self.column_names:
+                raise ValueError("column_names must be set for auto_aggregate_to_team")
+            observed = self.column_names.participation_weight
+            projected = self.column_names.projected_participation_weight
+            if (observed is None) != (projected is None):
+                raise ValueError(
+                    "auto_aggregate_to_team needs both participation_weight (historical) and "
+                    "projected_participation_weight (future), or neither"
+                )
             df = FeatureGeneratorPipeline._aggregate_to_team_level(
-                self, df, *(weights if historical else weights[::-1])
+                self, df, observed if historical else projected
             )
 
         if restore_column is not None:

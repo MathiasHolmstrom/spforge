@@ -12,10 +12,8 @@ from narwhals.typing import IntoFrameT
 from spforge.cross_validator import MatchKFoldCrossValidator
 from spforge.hyperparameter_tuning._default_search_spaces import (
     get_default_estimator_search_space,
-    get_default_search_space,
 )
 from spforge.hyperparameter_tuning._param_spec import ParamSpec as ParamSpec
-from spforge.ratings import PlayerPerformanceRatingGenerator, TeamRatingGenerator
 from spforge.scorer import BaseScorer
 
 logger = logging.getLogger(__name__)
@@ -68,302 +66,14 @@ class BoostingStageConfig:
             raise ValueError("plateau_patience must be positive")
 
 
-def _set_nested_param(obj: Any, param_name: str, param_value: Any) -> None:
-    if "__" not in param_name:
-        setattr(obj, param_name, param_value)
-        return
-
-    root_name, nested_name = param_name.split("__", 1)
-    if not hasattr(obj, root_name):
-        raise ValueError(f"Cannot set nested parameter '{param_name}': '{root_name}' is missing")
-
-    target = getattr(obj, root_name)
-    if target is None:
-        raise ValueError(f"Cannot set nested parameter '{param_name}': '{root_name}' is None")
-
-    if hasattr(target, "set_params"):
-        target.set_params(**{nested_name: param_value})
-    elif isinstance(target, dict):
-        target[nested_name] = param_value
-    else:
-        _set_nested_param(target, nested_name, param_value)
-
-
-class RatingHyperparameterTuner:
-    """
-    Main tuning orchestrator for rating generator hyperparameters.
-
-    Uses Optuna to optimize rating generator parameters by evaluating
-    performance through cross-validation with a specified scorer.
-    """
-
-    def __init__(
-        self,
-        rating_generator: PlayerPerformanceRatingGenerator | TeamRatingGenerator,
-        cross_validator: MatchKFoldCrossValidator,
-        scorer: BaseScorer,
-        direction: Literal["minimize", "maximize"],
-        param_search_space: dict[str, ParamSpec] | None = None,
-        param_ranges: dict[str, tuple[float | int, float | int]] | None = None,
-        exclude_params: list[str] | None = None,
-        fixed_params: dict[str, Any] | None = None,
-        n_trials: int = 50,
-        n_jobs: int = 1,
-        storage: str | None = None,
-        study_name: str | None = None,
-        timeout: float | None = None,
-        show_progress_bar: bool = True,
-        sampler: optuna.samplers.BaseSampler | None = None,
-        pruner: optuna.pruners.BasePruner | None = None,
-    ):
-        """
-        Initialize hyperparameter tuner.
-
-        Args:
-            rating_generator: The rating generator to tune (will be deep copied per trial)
-            cross_validator: Pre-configured cross-validator with estimator
-            scorer: Scorer for evaluation (must have score(df) -> float | dict)
-            direction: "minimize" or "maximize"
-            param_search_space: Custom search space (merges with defaults if provided)
-            param_ranges: Easy range override for float/int params. Maps param name to
-                (low, high) tuple. Preserves param_type and log scale from defaults.
-                Example: {"confidence_weight": (0.2, 1.0)}
-            exclude_params: List of param names to exclude from tuning entirely.
-                Example: ["performance_predictor", "use_off_def_split"]
-            fixed_params: Parameters to fix at specific values (not tuned).
-                These values are applied to the rating generator each trial.
-                Example: {"performance_predictor": "mean"}
-            n_trials: Number of optimization trials
-            n_jobs: Number of parallel jobs (1 = sequential)
-            storage: Optuna storage URL (e.g., "sqlite:///optuna.db") for persistence
-            study_name: Name for the study (required if using storage)
-            timeout: Stop after N seconds
-            show_progress_bar: Display Optuna progress bar
-            sampler: Custom Optuna sampler (default: TPESampler)
-            pruner: Custom Optuna pruner (default: None)
-        """
-        self.rating_generator = rating_generator
-        self.cross_validator = cross_validator
-        self.scorer = scorer
-        self.direction = direction
-        self.custom_search_space = param_search_space
-        self.param_ranges = param_ranges
-        self.exclude_params = exclude_params or []
-        self.fixed_params = fixed_params or {}
-        self.n_trials = n_trials
-        self.n_jobs = n_jobs
-        self.storage = storage
-        self.study_name = study_name
-        self.timeout = timeout
-        self.show_progress_bar = show_progress_bar
-        self.sampler = sampler
-        self.pruner = pruner
-
-        if direction not in ["minimize", "maximize"]:
-            raise ValueError(f"direction must be 'minimize' or 'maximize', got: {direction}")
-
-        if storage is not None and study_name is None:
-            raise ValueError("study_name is required when using storage")
-
-    def optimize(self, df: IntoFrameT) -> OptunaResult:
-        """
-        Run hyperparameter optimization on the provided DataFrame.
-
-        Args:
-            df: Input DataFrame with historical data
-
-        Returns:
-            OptunaResult containing best parameters, best value, and study object
-        """
-        default_search_space = get_default_search_space(self.rating_generator)
-        search_space = self._merge_search_spaces(self.custom_search_space, default_search_space)
-        search_space = self._filter_performance_coefficient_search_space(search_space)
-
-        study = optuna.create_study(
-            direction=self.direction,
-            sampler=self.sampler,
-            pruner=self.pruner,
-            storage=self.storage,
-            study_name=self.study_name,
-            load_if_exists=bool(self.storage),
-        )
-
-        study.optimize(
-            lambda trial: self._objective(trial, df, search_space),
-            n_trials=self.n_trials,
-            n_jobs=self.n_jobs,
-            timeout=self.timeout,
-            show_progress_bar=self.show_progress_bar,
-        )
-
-        return OptunaResult(
-            best_params=study.best_params,
-            best_value=study.best_value,
-            best_trial=study.best_trial,
-            study=study,
-        )
-
-    def _objective(
-        self, trial: optuna.Trial, df: IntoFrameT, search_space: dict[str, ParamSpec]
-    ) -> float:
-        """
-        Objective function for a single trial.
-
-        Args:
-            trial: Optuna trial object
-            df: Input DataFrame
-            search_space: Merged search space
-
-        Returns:
-            Score value (float)
-        """
-        copied_gen = copy.deepcopy(self.rating_generator)
-
-        for param_name, param_value in self.fixed_params.items():
-            _set_nested_param(copied_gen, param_name, param_value)
-
-        trial_params = self._suggest_params(trial, search_space)
-
-        for param_name, param_value in trial_params.items():
-            _set_nested_param(copied_gen, param_name, param_value)
-
-        df_with_features = copied_gen.fit_transform(df)
-
-        validation_df = self.cross_validator.generate_validation_df(df_with_features)
-
-        score = self.scorer.score(validation_df)
-
-        score_value = self._aggregate_score(score)
-
-        if not math.isfinite(score_value):
-            raise ValueError(f"Trial {trial.number} returned a non-finite score: {score_value}")
-
-        return score_value
-
-    def _suggest_params(
-        self, trial: optuna.Trial, search_space: dict[str, ParamSpec]
-    ) -> dict[str, Any]:
-        """
-        Suggest parameters for this trial.
-
-        Args:
-            trial: Optuna trial object
-            search_space: Parameter search space
-
-        Returns:
-            Dictionary of suggested parameter values
-        """
-        params = {}
-        for param_name, param_spec in search_space.items():
-            params[param_name] = param_spec.suggest(trial, param_name)
-        return params
-
-    def _merge_search_spaces(
-        self,
-        custom: dict[str, ParamSpec] | None,
-        defaults: dict[str, ParamSpec],
-    ) -> dict[str, ParamSpec]:
-        """
-        Merge custom search space with defaults.
-
-        Priority order (highest to lowest):
-        1. exclude_params - removes param entirely
-        2. fixed_params - removes from search (applied separately)
-        3. custom (param_search_space) - full ParamSpec override
-        4. param_ranges - updates only low/high bounds
-        5. defaults - base search space
-
-        Args:
-            custom: Custom search space (may be None)
-            defaults: Default search space
-
-        Returns:
-            Merged search space (excludes fixed_params, those are applied separately)
-        """
-        merged = defaults.copy()
-
-        if self.param_ranges:
-            for param_name, (low, high) in self.param_ranges.items():
-                if param_name not in merged:
-                    raise ValueError(
-                        f"param_ranges contains unknown parameter: '{param_name}'. "
-                        f"Available parameters: {list(merged.keys())}"
-                    )
-                existing = merged[param_name]
-                if existing.param_type not in ("float", "int"):
-                    raise ValueError(
-                        f"param_ranges can only override float/int parameters. "
-                        f"'{param_name}' is {existing.param_type}."
-                    )
-                merged[param_name] = ParamSpec(
-                    param_type=existing.param_type,
-                    low=low,
-                    high=high,
-                    log=existing.log,
-                    step=existing.step,
-                )
-
-        if custom:
-            merged.update(custom)
-
-        for param_name in self.exclude_params:
-            merged.pop(param_name, None)
-
-        for param_name in self.fixed_params:
-            merged.pop(param_name, None)
-
-        return merged
-
-    def _filter_performance_coefficient_search_space(
-        self, search_space: dict[str, ParamSpec]
-    ) -> dict[str, ParamSpec]:
-        predictor = getattr(self.rating_generator, "_performance_predictor", None)
-        coefficients = getattr(predictor, "coefficients", None)
-        if not isinstance(coefficients, dict):
-            return search_space
-
-        filtered = dict(search_space)
-        coefficient_params = {
-            "rating_diff_coef": "rating_difference",
-            "rating_diff_team_from_entity_coef": "rating_diff_team_from_entity",
-            "team_rating_diff_coef": "team_rating_diff",
-        }
-        for param_name, feature_name in coefficient_params.items():
-            if feature_name not in coefficients:
-                filtered.pop(param_name, None)
-
-        if len(coefficients) == 1:
-            feature_name = next(iter(coefficients))
-            if feature_name in {"rating_mean_over_reference", "rating_over_reference"}:
-                filtered.setdefault(
-                    "coef",
-                    ParamSpec(
-                        param_type="float",
-                        low=0.0005,
-                        high=0.02,
-                        log=True,
-                    ),
-                )
-
-        return filtered
-
-    @staticmethod
-    def _aggregate_score(score: float | dict) -> float:
-        """
-        Convert dict scores to float (mean of values).
-
-        Args:
-            score: Score value (float or dict)
-
-        Returns:
-            Aggregated float score
-        """
-        if isinstance(score, dict):
-            values = list(score.values())
-            if any(math.isnan(v) or math.isinf(v) for v in values):
-                raise ValueError("Scorer returned invalid values in dict")
-            return float(np.mean(values))
-        return float(score)
+def _aggregate_score(score: float | dict) -> float:
+    """Mean of a dict score; a plain score unchanged."""
+    if isinstance(score, dict):
+        values = list(score.values())
+        if any(math.isnan(v) or math.isinf(v) for v in values):
+            raise ValueError("Scorer returned invalid values in dict")
+        return float(np.mean(values))
+    return float(score)
 
 
 def _is_estimator(obj: object) -> bool:
@@ -755,14 +465,14 @@ class EstimatorHyperparameterTuner:
         cv.estimator = copied_estimator
 
         def report_fold(fold_df: IntoFrameT, fold_index: int) -> None:
-            fold_score = RatingHyperparameterTuner._aggregate_score(self.scorer.score(fold_df))
+            fold_score = _aggregate_score(self.scorer.score(fold_df))
             trial.report(fold_score, fold_index)
             if trial.should_prune():
                 raise optuna.TrialPruned(f"Pruned after chronological fold {fold_index + 1}")
 
         validation_df = cv.generate_validation_df(df, fold_callback=report_fold)
         score = self.scorer.score(validation_df)
-        score_value = RatingHyperparameterTuner._aggregate_score(score)
+        score_value = _aggregate_score(score)
 
         if not math.isfinite(score_value):
             raise ValueError(f"Trial {trial.number} returned a non-finite score: {score_value}")

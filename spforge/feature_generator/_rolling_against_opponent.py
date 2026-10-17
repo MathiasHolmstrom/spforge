@@ -90,12 +90,12 @@ class RollingAgainstOpponentTransformer(LagGenerator):
         self.team_column = team_column
         self.opponent_column = opponent_column
         self.transformation = transformation
-        self._transformer: LagGenerator
+        self._transformer: LagGenerator | None = None
         self._reset_pandas_index_output = True
         self._opponent_is_provided: bool | None = None
 
     def __setstate__(self, state):
-        if "_opponent_is_provided" not in state:
+        if "_opponent_is_provided" not in state or "_transformer" not in state:
             raise RuntimeError(
                 "Obsolete opponent rolling history artifact; rebuild through fit_transform"
             )
@@ -138,8 +138,7 @@ class RollingAgainstOpponentTransformer(LagGenerator):
 
     @property
     def feature_children(self) -> tuple[FeatureGenerator, ...]:
-        transformer = getattr(self, "_transformer", None)
-        return (transformer,) if transformer is not None else ()
+        return (self._transformer,) if self._transformer is not None else ()
 
     @nw.narwhalify
     @historical_lag_transformations_wrapper

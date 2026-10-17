@@ -5,7 +5,6 @@ from ._player_rating import (
 from ._team_rating import (
     StagedTeamPerformanceRatingGenerator as StagedTeamPerformanceRatingGenerator,
     TeamPerformanceRatingGenerator as TeamPerformanceRatingGenerator,
-    TeamRatingGenerator as TeamRatingGenerator,
 )
 from .calibration import (
     calibrate_reference_rating as calibrate_reference_rating,

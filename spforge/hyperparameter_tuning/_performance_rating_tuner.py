@@ -26,7 +26,6 @@ from spforge.hyperparameter_tuning._default_search_spaces import (
     get_default_search_space,
 )
 from spforge.hyperparameter_tuning._param_spec import ParamSpec
-from spforge.hyperparameter_tuning._tuner import _set_nested_param
 from spforge.ratings.performance_calibration import PerformanceRatingCalibration
 from spforge.ratings.predicted_performance_optimizer import (
     OptimizerLoss,
@@ -49,6 +48,30 @@ _FORBIDDEN_OPTIMIZER_KWARGS = (
 ObjectiveLevel = Literal["player", "team", "game"]
 GroupWeightStrategy = Literal["sum_target_weight", "equal"]
 PerformanceRatingValidationScorer = Callable[[pl.DataFrame, Any], float]
+
+
+def _set_nested_param(obj: Any, param_name: str, param_value: Any) -> None:
+    if "__" not in param_name:
+        # A name the object does not define would be stored and never read.
+        if not hasattr(obj, param_name):
+            raise ValueError(f"Cannot set unknown parameter {param_name!r} on {type(obj).__name__}")
+        setattr(obj, param_name, param_value)
+        return
+
+    root_name, nested_name = param_name.split("__", 1)
+    if not hasattr(obj, root_name):
+        raise ValueError(f"Cannot set nested parameter '{param_name}': '{root_name}' is missing")
+
+    target = getattr(obj, root_name)
+    if target is None:
+        raise ValueError(f"Cannot set nested parameter '{param_name}': '{root_name}' is None")
+
+    if hasattr(target, "set_params"):
+        target.set_params(**{nested_name: param_value})
+    elif isinstance(target, dict):
+        target[nested_name] = param_value
+    else:
+        _set_nested_param(target, nested_name, param_value)
 
 
 @dataclass

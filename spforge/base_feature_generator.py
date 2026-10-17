@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pickle
 from abc import abstractmethod
-from typing import final
+from typing import Any, final
 from uuid import uuid4
 
 import narwhals.stable.v2 as nw
@@ -53,7 +53,21 @@ def _history_dates(df: IntoFrameT, column: str) -> pl.Series:
     return dates.cast(pl.Datetime(time_unit="ns", time_zone="UTC")).to_physical()
 
 
+_LIFECYCLE_STATE = frozenset(
+    {
+        "_feature_fit_receipt",
+        "_feature_history_date_column",
+        "_feature_history_end",
+        "_historical_only_output_schema",
+    }
+)
+
+
 class FeatureGenerator(FeatureState):
+    # Owner-declared serving contract (validate_historical/validate_future and
+    # column declarations); owners without one keep None.
+    serving_contract: Any = None
+
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         if cls.fit_transform is not FeatureGenerator.fit_transform:
@@ -80,16 +94,13 @@ class FeatureGenerator(FeatureState):
         self._feature_history_contract_version = 1
 
     def __setstate__(self, state):
-        # State fitted before the historical/future lifecycle recorded no
-        # receipt, date column or evidence horizon. Saved state stays loadable:
-        # it was produced by a successful fit, its horizon is simply unknown,
-        # so the shared cutoff check is skipped until the next fit records it.
-        state = dict(state)
-        state.setdefault("_feature_fit_receipt", FeatureFitReceipt("pre-lifecycle-state"))
-        state.setdefault("_feature_history_date_column", None)
-        state.setdefault("_feature_history_end", None)
-        state.setdefault("_historical_only_output_schema", {})
-        state["_feature_history_contract_version"] = 1
+        if state.get("_feature_history_contract_version") != 1 or not _LIFECYCLE_STATE.issubset(
+            state
+        ):
+            raise RuntimeError(
+                f"Obsolete {type(self).__name__} artifact predates the historical/future "
+                "feature lifecycle; rebuild it through the owning historical pipeline"
+            )
         self.__dict__.update(state)
 
     @property
@@ -119,7 +130,7 @@ class FeatureGenerator(FeatureState):
         serving contract. These are two declaration surfaces for the same role,
         not two inference implementations.
         """
-        serving = getattr(self, "serving_contract", None)
+        serving = self.serving_contract
         native = self.history_validation_contract
         if (
             serving is not None
@@ -194,7 +205,7 @@ class FeatureGenerator(FeatureState):
         execution = FeatureFitExecution.current()
         observer = execution.observer if execution is not None else None
         try:
-            contract = getattr(self, "serving_contract", None)
+            contract = self.serving_contract
             if contract is not None:
                 contract.validate_historical(_contract_frame(df), owner=type(self).__name__)
             capture = observer.begin_fit(self, df, args, kwargs) if observer is not None else None
@@ -283,7 +294,7 @@ class FeatureGenerator(FeatureState):
                 if isinstance(self, StatelessFeatureGenerator)
                 else None
             )
-            contract = getattr(self, "serving_contract", None)
+            contract = self.serving_contract
             if contract is not None:
                 contract.validate_future(_contract_frame(df), owner=type(self).__name__)
             columns = self.historical_only_output_columns

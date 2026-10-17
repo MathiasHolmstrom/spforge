@@ -123,7 +123,6 @@ def test_market_anchor_projects_same_state_to_probability_tolerance(frame_type: 
         use_off_def_split=False,
         rating_change_multiplier_offense=0.0,
         confidence_weight=0.0,
-        start_harcoded_start_rating=0.5,
         anchor_performance_column="market",
         anchor_update_weight_column="update",
         anchor_probability_tolerance=0.05,
@@ -178,7 +177,6 @@ def test_historical_replay_accepts_absent_market_phase_when_anchor_weight_is_zer
         use_off_def_split=False,
         rating_change_multiplier_offense=0.1,
         confidence_weight=0.0,
-        start_harcoded_start_rating=0.5,
         anchor_performance_column="market",
         anchor_update_weight_column="update",
         anchor_probability_tolerance=0.0,
@@ -245,7 +243,6 @@ def test_market_anchor_rating_change_multiplier_controls_persisted_move(
         use_off_def_split=False,
         rating_change_multiplier_offense=0.0,
         confidence_weight=0.0,
-        start_harcoded_start_rating=0.5,
         anchor_performance_column="market",
         anchor_update_weight_column="update",
         anchor_rating_change_multiplier=multiplier,
@@ -319,7 +316,7 @@ def test_staged_rating_keeps_player_state_after_league_transfer() -> None:
         rating_change_multiplier_offense=0.0,
         confidence_weight=0.0,
         start_league_ratings={"league_a": 0.5, "league_b": -1.0},
-        start_use_league_quantile=False,
+        start_offense_use_league_quantile=False,
         anchor_performance_column="market",
         anchor_update_weight_column="update",
         anchor_probability_tolerance=0.0,
@@ -401,7 +398,6 @@ def test_market_anchor_uses_updated_probability_tolerance() -> None:
         use_off_def_split=False,
         rating_change_multiplier_offense=0.0,
         confidence_weight=0.0,
-        start_harcoded_start_rating=0.5,
         anchor_performance_column="market",
         anchor_update_weight_column="update",
         anchor_probability_tolerance=0.2,
@@ -451,7 +447,6 @@ def test_staged_future_transform_does_not_consume_unobserved_market() -> None:
         use_off_def_split=False,
         rating_change_multiplier_offense=0.0,
         confidence_weight=0.0,
-        start_harcoded_start_rating=0.5,
         anchor_performance_column="market",
         anchor_update_weight_column="update",
         anchor_probability_tolerance=0.0,
@@ -528,7 +523,6 @@ def test_staged_team_rating_uses_team_contract_without_player_ids(
         use_off_def_split=False,
         rating_change_multiplier_offense=0.0,
         confidence_weight=0.0,
-        start_harcoded_start_rating=0.5,
         anchor_performance_column="market",
         anchor_update_weight_column="anchor_weight",
         anchor_probability_tolerance=0.05,
@@ -581,7 +575,6 @@ def test_staged_coefficient_fit_pass_does_not_apply_market_anchor() -> None:
         use_off_def_split=False,
         rating_change_multiplier_offense=0.0,
         confidence_weight=0.0,
-        start_harcoded_start_rating=0.5,
         anchor_performance_column="market",
         anchor_update_weight_column="update",
         anchor_probability_tolerance=0.0,
@@ -642,7 +635,6 @@ def test_linear_team_pair_anchor_projects_shared_environment_to_tolerance(
         auto_scale_participation_weights=False,
         rating_change_multiplier_offense=0.0,
         confidence_weight=0.0,
-        start_harcoded_start_rating=4.0,
         anchor_performance_column="market_rate",
         anchor_update_weight_column="update",
         anchor_tolerance=0.1,
@@ -686,7 +678,6 @@ def test_linear_team_pair_anchor_rejects_player_rating_terms() -> None:
         use_off_def_split=False,
         scale_participation_weights=False,
         auto_scale_participation_weights=False,
-        start_harcoded_start_rating=4.0,
         anchor_performance_column="market_rate",
         anchor_update_weight_column="update",
         anchor_tolerance=0.1,
@@ -756,7 +747,6 @@ def test_linear_offense_defense_pair_anchor_projects_both_goal_expectations() ->
         rating_change_multiplier_offense=0.0,
         rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
-        start_harcoded_start_rating=1.0,
         anchor_performance_column="market_rate",
         anchor_update_weight_column="update",
         anchor_tolerance=0.0,
@@ -868,7 +858,6 @@ def test_goal_market_anchor_uses_complete_1x2_and_total_inside_staged_kernel() -
         rating_change_multiplier_offense=0.0,
         rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
-        start_harcoded_start_rating=1.0,
         anchor_performance_column="p_home",
         anchor_update_weight_column="market_weight",
         anchor_tolerance=0.0,
@@ -1006,7 +995,6 @@ def test_linear_entity_anchor_projects_each_player_independently(
         auto_scale_participation_weights=False,
         rating_change_multiplier_offense=0.0,
         confidence_weight=0.0,
-        start_harcoded_start_rating=4.0,
         anchor_performance_column="market_rate",
         anchor_update_weight_column="update",
         anchor_tolerance=0.1,
@@ -1034,12 +1022,15 @@ def test_linear_entity_anchor_projects_each_player_independently(
         "game_id", "player_id", "player_predicted_performance_market"
     ).sort(["game_id", "player_id"])
 
-    assert predictions.filter(pl.col("game_id") == 1)[
-        "player_predicted_performance_market"
-    ].to_list() == pytest.approx([5.0, 5.0, 5.0, 5.0])
-    assert predictions.filter(pl.col("game_id") == 2)[
-        "player_predicted_performance_market"
-    ].to_list() == pytest.approx([5.9, 4.1, 6.9, 3.1])
+    first = predictions.filter(pl.col("game_id") == 1)["player_predicted_performance_market"]
+    second = predictions.filter(pl.col("game_id") == 2)["player_predicted_performance_market"]
+    start = first[0]
+    assert first.to_list() == pytest.approx([start] * 4)
+    # Each player is pulled independently to within the tolerance of its own market.
+    markets = [market_by_player[p] for p in ("a1", "a2", "h1", "h2")]
+    assert second.to_list() == pytest.approx(
+        [min(max(start, market - 0.1), market + 0.1) for market in markets]
+    )
 
 
 def test_linear_entity_anchor_requires_player_rating_term() -> None:
@@ -1049,7 +1040,6 @@ def test_linear_entity_anchor_requires_player_rating_term() -> None:
         target_model="linear",
         fit_intercept=False,
         use_off_def_split=False,
-        start_harcoded_start_rating=4.0,
         anchor_performance_column="market_rate",
         anchor_update_weight_column="update",
         anchor_tolerance=0.1,
@@ -1121,7 +1111,6 @@ def test_staged_market_column_that_is_a_prediction_term_stays_future_required() 
         scale_participation_weights=False,
         auto_scale_participation_weights=False,
         confidence_weight=0.0,
-        start_harcoded_start_rating=1.0,
         anchor_performance_column="p_home",
         anchor_update_weight_column="market_weight",
         anchor_tolerance=0.0,
@@ -1201,7 +1190,6 @@ def test_staged_future_request_may_omit_unobserved_staged_columns() -> None:
         scale_participation_weights=False,
         auto_scale_participation_weights=False,
         confidence_weight=0.0,
-        start_harcoded_start_rating=1.0,
         anchor_performance_column="p_home",
         anchor_update_weight_column="market_weight",
         anchor_tolerance=0.0,
@@ -1256,3 +1244,205 @@ def test_staged_future_request_may_omit_unobserved_staged_columns() -> None:
         )
     )
     assert poisoned[column].to_list() == served[column].to_list()
+
+
+def _goal_market_rows(lambda_home: float, lambda_away: float) -> list[dict[str, object]]:
+    p_home, p_draw, p_away, p_over, p_under = _dixon_coles_market(
+        lambda_home, lambda_away, 0.0, 2.5
+    )
+    rows = []
+    for game_id, day in ((1, "2025-01-01"), (2, "2025-01-02")):
+        for team_id, player_ids in (("home", ("h1", "h2")), ("away", ("a1", "a2"))):
+            for player_id in player_ids:
+                rows.append(
+                    {
+                        "game_id": game_id,
+                        "date": day,
+                        "team_id": team_id,
+                        "player_id": player_id,
+                        "actual_goals": 1.0,
+                        "projected": 0.5,
+                        "market_weight": 1.0,
+                        "actual_weight": 0.0,
+                        "p_home": p_home,
+                        "p_draw": p_draw,
+                        "p_away": p_away,
+                        "p_over": p_over,
+                        "p_under": p_under,
+                        "total_line": 2.5,
+                        "home_side": 1.0 if team_id == "home" else -1.0,
+                    }
+                )
+    return rows
+
+
+def _log_goal_market_generator(**overrides: object) -> StagedPlayerPerformanceRatingGenerator:
+    coefficients = {"team_rating": 1.0, "opponent_rating": -1.0}
+    kwargs: dict[str, object] = {
+        "performance_column": "actual_goals",
+        "defense_performance_column": "actual_goals",
+        "performance_coefficients": coefficients,
+        "intercept": math.log(1.3),
+        "target_model": "log",
+        "fit_intercept": False,
+        "use_off_def_split": True,
+        "scale_participation_weights": False,
+        "auto_scale_participation_weights": False,
+        "rating_change_multiplier_offense": 0.0,
+        "rating_change_multiplier_defense": 0.0,
+        "confidence_weight": 0.0,
+        "anchor_performance_column": "p_home",
+        "anchor_update_weight_column": "market_weight",
+        "anchor_tolerance": 0.0,
+        "anchor_projection": "goal_market_offense_defense_pair",
+        "anchor_market_home_probability_column": "p_home",
+        "anchor_market_draw_probability_column": "p_draw",
+        "anchor_market_away_probability_column": "p_away",
+        "anchor_market_over_probability_column": "p_over",
+        "anchor_market_under_probability_column": "p_under",
+        "anchor_market_total_line_column": "total_line",
+        "anchor_market_home_indicator_column": "home_side",
+        "anchor_score_correlation": 0.0,
+        "post_match_performance_column": "actual_goals",
+        "post_match_participation_weight_column": "actual_weight",
+        "post_match_share_primary_predictor": True,
+        "column_names": ColumnNames(
+            match_id="game_id",
+            team_id="team_id",
+            player_id="player_id",
+            start_date="date",
+            participation_weight="actual_weight",
+            defense_participation_weight="actual_weight",
+            projected_participation_weight="projected",
+        ),
+        "output_suffix": "goal_market",
+        "features_out": [
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingKnownFeatures.PLAYER_DEF_RATING,
+        ],
+        "non_predictor_features_out": [RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+    }
+    kwargs.update(overrides)
+    return StagedPlayerPerformanceRatingGenerator(**kwargs)
+
+
+def test_log_link_goal_market_anchor_matches_market_with_unbounded_ratings() -> None:
+    # A lopsided market drives the weak side's log ratings well below zero;
+    # the log link keeps every expected-goal prediction positive and exact.
+    lambda_home, lambda_away = 3.2, 0.25
+    rows = _goal_market_rows(lambda_home, lambda_away)
+    generator = _log_goal_market_generator()
+
+    calibrate_on_earlier_evidence(generator, pl.DataFrame(rows))
+    transformed = generator.fit_transform(pl.DataFrame(rows))
+    second = transformed.filter(pl.col("game_id") == 2)
+    predictions = dict(
+        second.group_by("team_id")
+        .agg(pl.col("player_predicted_performance_goal_market").mean())
+        .iter_rows()
+    )
+    ratings = second.group_by("team_id").agg(
+        pl.col("player_off_rating_goal_market").mean().alias("offense"),
+        pl.col("player_def_rating_goal_market").mean().alias("defense"),
+    )
+    away = ratings.filter(pl.col("team_id") == "away").row(0, named=True)
+    home = ratings.filter(pl.col("team_id") == "home").row(0, named=True)
+
+    assert predictions == pytest.approx({"home": lambda_home, "away": lambda_away}, abs=0.015)
+    # Exported in goals: attack is goals against an average defense, defense is
+    # goals an average attack scores against it (lower is better).
+    average = math.exp(math.log(1.3))
+    assert away["offense"] < average < home["offense"]
+    assert home["defense"] < average < away["defense"]
+
+
+def test_log_link_goal_market_anchor_rejects_prediction_clamps() -> None:
+    rows = _goal_market_rows(2.0, 0.8)
+    generator = _log_goal_market_generator(min_prediction=0.05)
+
+    with pytest.raises(ValueError, match="clamps"):
+        calibrate_on_earlier_evidence(generator, pl.DataFrame(rows))
+        generator.fit_transform(pl.DataFrame(rows))
+
+
+def test_post_match_defense_update_follows_negative_opponent_coefficient() -> None:
+    # With opponent_rating = -1 a higher internal defense rating lowers the
+    # opponent's goals, so conceding above expectation must weaken the defense:
+    # its exported value (goals an average attack scores against it) rises.
+    rows = [
+        {
+            **row,
+            "actual_goals": 0.0 if row["team_id"] == "home" else 3.0,
+            "market_weight": 0.0,
+            "actual_weight": 1.0,
+        }
+        for row in _goal_market_rows(1.3, 1.3)
+    ]
+    generator = _log_goal_market_generator(
+        rating_change_multiplier_offense=0.1,
+        rating_change_multiplier_defense=0.1,
+    )
+
+    calibrate_on_earlier_evidence(generator, pl.DataFrame(rows))
+    transformed = generator.fit_transform(pl.DataFrame(rows))
+    first = transformed.filter(pl.col("game_id") == 1)
+    second = transformed.filter(pl.col("game_id") == 2)
+
+    def side_means(frame: pl.DataFrame, team_id: str) -> dict[str, float]:
+        return (
+            frame.filter(pl.col("team_id") == team_id)
+            .select(
+                pl.col("player_off_rating_goal_market").mean().alias("offense"),
+                pl.col("player_def_rating_goal_market").mean().alias("defense"),
+                pl.col("player_predicted_performance_goal_market").mean().alias("goals"),
+            )
+            .row(0, named=True)
+        )
+
+    home_before, home_after = side_means(first, "home"), side_means(second, "home")
+    away_before, away_after = side_means(first, "away"), side_means(second, "away")
+    assert home_after["defense"] > home_before["defense"]
+    assert home_after["offense"] < home_before["offense"]
+    assert away_after["defense"] < away_before["defense"]
+    assert away_after["goals"] > away_before["goals"]
+    assert home_after["goals"] < home_before["goals"]
+
+
+def test_log_link_rating_outputs_are_readable_goal_rates() -> None:
+    # Ratings are learned on the log scale but exported in goals: attack is
+    # expected goals against an average defense, defense is goals an average
+    # attack scores against it, so a matchup is attack * defense / average.
+    lambda_home, lambda_away = 2.4, 0.9
+    rows = _goal_market_rows(lambda_home, lambda_away)
+    generator = _log_goal_market_generator()
+
+    calibrate_on_earlier_evidence(generator, pl.DataFrame(rows))
+    transformed = generator.fit_transform(pl.DataFrame(rows))
+    average = math.exp(
+        math.log(1.3)
+        + generator.start_rating_generator.default_start_rating
+        - generator.defense_start_rating_generator.default_start_rating
+    )
+
+    first = transformed.filter(pl.col("game_id") == 1)
+    assert first["player_off_rating_goal_market"].to_list() == pytest.approx([average] * 4)
+    assert first["player_def_rating_goal_market"].to_list() == pytest.approx([average] * 4)
+
+    second = transformed.filter(pl.col("game_id") == 2)
+    side = {
+        row["team_id"]: row
+        for row in second.group_by("team_id")
+        .agg(
+            pl.col("player_off_rating_goal_market").mean().alias("attack"),
+            pl.col("player_def_rating_goal_market").mean().alias("defense"),
+            pl.col("player_predicted_performance_goal_market").mean().alias("goals"),
+        )
+        .iter_rows(named=True)
+    }
+    assert side["home"]["goals"] == pytest.approx(
+        side["home"]["attack"] * side["away"]["defense"] / average
+    )
+    assert side["away"]["goals"] == pytest.approx(
+        side["away"]["attack"] * side["home"]["defense"] / average
+    )
+    assert side["home"]["goals"] == pytest.approx(lambda_home, abs=0.015)

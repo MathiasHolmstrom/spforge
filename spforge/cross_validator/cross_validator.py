@@ -65,33 +65,26 @@ class MatchKFoldCrossValidator:
         self.features = features  # Optional: if None, will infer from DataFrame
         self.binomial_probabilities_to_index1 = binomial_probabilities_to_index1
 
-    def _get_features(self, df):
+    def _get_features(self):
         if self.features is not None:
             return self.features
 
-        # Auto-detect if estimator is AutoPipeline with required_features
         if hasattr(self.estimator, "required_features"):
             return self.estimator.required_features
 
-        # Fallback to current inference logic
-        exclude_cols = {
-            self.target_column,
-            "__match_num",
-            self.prediction_column_name,
-            self.date_column_name,
-            self.match_id_column_name,
-        }
-
-        return [c for c in df.columns if c not in exclude_cols]
+        raise ValueError(
+            "MatchKFoldCrossValidator needs explicit features or an estimator exposing "
+            f"required_features; {type(self.estimator).__name__} has neither"
+        )
 
     def _fit_estimator(self, est, train_df: IntoFrameT):
-        features = self._get_features(train_df)
+        features = self._get_features()
         X = train_df.select(features)
         y = train_df[self.target_column].to_list()
         est.fit(X, y)
 
     def _predict_smart(self, est, df: IntoFrameT) -> IntoFrameT:
-        features = self._get_features(df)
+        features = self._get_features()
         X = df.select(features)
 
         if hasattr(est, "predict_proba"):
@@ -182,15 +175,12 @@ class MatchKFoldCrossValidator:
         global_min_m = df["__match_num"].min()
         min_m = df.filter(nw.col(self.date_column_name) >= min_val_date)["__match_num"].min()
 
-        # If min_validation_date is before (or at) the start of the dataset,
-        # all data qualifies as validation and the first fold would have no
-        # training data.  Fall back to the median-date heuristic so there is
-        # always a training portion.
-        if min_m <= global_min_m:
-            unique_dates = df[self.date_column_name].unique(maintain_order=True)
-            median_number = len(unique_dates) // 2
-            fallback_date = unique_dates[median_number]
-            min_m = df.filter(nw.col(self.date_column_name) >= fallback_date)["__match_num"].min()
+        if min_m is None or min_m <= global_min_m:
+            raise ValueError(
+                f"min_validation_date {self.min_validation_date!r} leaves no training data before "
+                "the first validation fold or no validation data at all; choose a date strictly "
+                "inside the dataset's date range"
+            )
 
         step = (max_m - min_m) // self.n_splits
         if step <= 0:

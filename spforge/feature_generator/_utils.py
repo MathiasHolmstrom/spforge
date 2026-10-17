@@ -96,16 +96,6 @@ def to_polars(method: Callable[..., Any]):
     return wrapper
 
 
-def _maybe_force_polars_input(df: IntoFrameT, force_polars_backend: bool) -> tuple[IntoFrameT, str]:
-    if not force_polars_backend:
-        return df, "native"
-
-    native = nw.to_native(df)
-    if isinstance(native, pd.DataFrame):
-        return nw.from_native(pl.DataFrame(native)), "pd"
-    return df, "native"
-
-
 def _is_polars_lazy(df: IntoFrameT) -> bool:
     return isinstance(nw.to_native(df), pl.LazyFrame)
 
@@ -132,9 +122,6 @@ def future_lag_transformations_wrapper(method):
         input_cols = df.columns
         if "__row_index" not in df.columns:
             df = with_row_index_compatible(df, "__row_index")
-        df, original_backend = _maybe_force_polars_input(
-            df, getattr(self, "_force_polars_backend", False)
-        )
 
         if self.unique_constraint and not _is_polars_lazy(df):
             assert len(df.select(self.unique_constraint)) == len(df), (
@@ -145,9 +132,7 @@ def future_lag_transformations_wrapper(method):
 
         input_cols = [c for c in input_cols]
         result = result.select(list(dict.fromkeys(input_cols + self.features_out)))
-        if original_backend == "pd":
-            return result.to_pandas()
-        if native_is_pandas and getattr(self, "_reset_pandas_index_output", False):
+        if native_is_pandas and self._reset_pandas_index_output:
             return result.to_pandas().reset_index(drop=True)
         return result
 
@@ -216,16 +201,11 @@ def historical_lag_transformations_wrapper(method):
         self.update_column = self.update_column or self.column_names.update_match_id
 
         self.group_to_granularity = self.group_to_granularity or self.unique_constraint
-        df, original_backend = _maybe_force_polars_input(
-            df, getattr(self, "_force_polars_backend", False)
-        )
         result = method(self, df, *args, **kwargs).sort("__row_index")
 
         input_cols = [c for c in input_cols]
         result = result.select(list(dict.fromkeys(input_cols + self.features_out)))
-        if original_backend == "pd":
-            return result.to_pandas()
-        if native_is_pandas and getattr(self, "_reset_pandas_index_output", False):
+        if native_is_pandas and self._reset_pandas_index_output:
             return result.to_pandas().reset_index(drop=True)
         return result
 

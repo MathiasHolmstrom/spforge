@@ -9,6 +9,7 @@ import numpy as np
 from narwhals.typing import IntoFrameT
 from scipy.optimize import minimize
 
+from spforge.ratings._compiled_performance_predictor import NonPositiveLogPredictionError
 from spforge.ratings.performance_calibration import PerformancePredictorFittedState
 from spforge.ratings.player_performance_predictor import (
     PerformancePredictor,
@@ -364,12 +365,16 @@ class PredictedPerformanceOptimizer:
         # replayed loss does not.
         def objective(values: np.ndarray) -> float:
             resolved_coefficients, resolved_intercept = unpack(values)
-            loss = self._evaluate_prepared_weighted_mse_loss(
-                working_generator=working_generator,
-                prepared_sample_input=prepared_sample_input,
-                coefficient_values=resolved_coefficients,
-                intercept=resolved_intercept,
-            )
+            try:
+                loss = self._evaluate_prepared_weighted_mse_loss(
+                    working_generator=working_generator,
+                    prepared_sample_input=prepared_sample_input,
+                    coefficient_values=resolved_coefficients,
+                    intercept=resolved_intercept,
+                )
+            except NonPositiveLogPredictionError:
+                # Coefficients whose log-link predictions underflow are infeasible.
+                return math.inf
             if self.l2_penalty:
                 loss += self.l2_penalty * float(
                     np.dot(resolved_coefficients, resolved_coefficients)

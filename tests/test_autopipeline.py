@@ -1252,22 +1252,6 @@ def test_extra_passthrough_single_value_uses_normal_path(frame):
     assert "scenario_id" not in capture.last_predict_columns
 
 
-def test_extra_passthrough_columns_not_set_on_old_pickled_model():
-    """Pickled AutoPipeline objects without _extra_passthrough_columns must still
-    predict correctly (backwards compatibility via getattr fallback)."""
-    capture = _CaptureFinalEstimator()
-    df_train = pd.DataFrame({"f1": [1.0, 2.0, 3.0], "y": [1.0, 2.0, 3.0]})
-    model = AutoPipeline(estimator=capture, estimator_features=["f1"])
-    model.fit(df_train, df_train["y"])
-
-    # Simulate old pickled model by deleting the attribute
-    del model._extra_passthrough_columns
-
-    df_pred = pd.DataFrame({"f1": [1.0, 2.0]})
-    preds = model.predict(df_pred)
-    assert len(preds) == 2
-
-
 @pytest.mark.parametrize("frame", ["pd", "pl"])
 def test_extra_passthrough_columns_reach_final_classifier_predict_proba(frame):
     """Columns in _extra_passthrough_columns must reach final estimator in predict_proba()."""

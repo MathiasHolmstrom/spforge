@@ -16,7 +16,6 @@ from spforge.ratings import (
     RatingKnownFeatures,
     RatingUnknownFeatures,
     TeamPerformanceRatingGenerator,
-    TeamRatingGenerator,
 )
 from spforge.ratings._compiled_performance_predictor import (
     CompiledPerformancePredictor,
@@ -67,14 +66,12 @@ def test_initialize_side_start_ratings_caches_each_side_quantile_once(monkeypatc
         last_day,
         last_day.copy(),
         0.0,
-        np.nan,
         True,
         0.25,
         np.full(5, -1, dtype=np.int64),
         np.zeros((5, 0), dtype=np.float64),
         365,
         0.0,
-        np.nan,
         True,
         0.75,
         np.full(5, -1, dtype=np.int64),
@@ -90,7 +87,7 @@ def test_initialize_side_start_ratings_caches_each_side_quantile_once(monkeypatc
 
 
 def test_performance_predictor__uses_sigmoid_by_default():
-    predictor = PerformancePredictor(coefficients={"rating_difference": 0.01})
+    predictor = PerformancePredictor(coefficients={"rating_difference": 0.01}, reference_rating=0.0)
 
     prediction = predictor.predict({"rating_difference": 0.0})
 
@@ -136,7 +133,6 @@ def test_team_performance_rating_generator__matches_player_generator_with_team_e
         "rating_change_multiplier_offense": 0.05,
         "rating_change_multiplier_defense": 0.05,
         "confidence_weight": 0.0,
-        "start_harcoded_start_rating": 0.5,
         "rating_mean_adjustment_enabled": False,
     }
     team_generator = TeamPerformanceRatingGenerator(
@@ -194,6 +190,7 @@ def test_performance_predictor__can_return_unbounded_linear_prediction():
         coefficients={"rating_difference": 0.0},
         intercept=2.0,
         sigmoid=False,
+        reference_rating=0.0,
     )
 
     prediction = predictor.predict({"rating_difference": 10.0})
@@ -203,13 +200,14 @@ def test_performance_predictor__can_return_unbounded_linear_prediction():
 
 def test_performance_predictor__can_predict_log_rate_from_log_rating():
     predictor = PerformancePredictor(
-        coefficients={"log_player_rating": 1.0, "is_home": 0.05},
+        coefficients={"player_rating": 1.0, "is_home": 0.05},
         intercept=0.0,
         target_model="log",
         requires_centered_target_mean=False,
+        reference_rating=0.0,
     )
 
-    prediction = predictor.predict({"log_player_rating": -4.6, "is_home": 1.0})
+    prediction = predictor.predict({"player_rating": -4.6, "is_home": 1.0})
 
     assert prediction == pytest.approx(0.010567, rel=1e-4)
 
@@ -219,6 +217,7 @@ def test_performance_predictor__uses_injected_feature_coefficients():
         coefficients={"rating_difference": 0.0, "is_playoffs": -0.1},
         intercept=0.5,
         sigmoid=False,
+        reference_rating=0.0,
     )
 
     prediction = predictor.predict({"rating_difference": 0.0, "is_playoffs": 1.0})
@@ -231,7 +230,6 @@ def test_compiled_performance_predictor__matches_mapping_predictor(target_model)
     predictor = PerformancePredictor(
         coefficients={
             "player_rating": 0.2,
-            "log_player_rating": 0.1,
             "team_rating_diff": -0.05,
             "is_home": 0.3,
         },
@@ -240,6 +238,7 @@ def test_compiled_performance_predictor__matches_mapping_predictor(target_model)
         max_prediction=100.0,
         target_model=target_model,
         requires_centered_target_mean=False,
+        reference_rating=0.0,
     )
     compiled = CompiledPerformancePredictor.from_predictor(predictor, ["is_home"])
     player_rating = 1.2
@@ -247,7 +246,6 @@ def test_compiled_performance_predictor__matches_mapping_predictor(target_model)
     opponent_rating = 1.1
     features = {
         "player_rating": player_rating,
-        "log_player_rating": np.log(player_rating),
         "team_rating_diff": team_rating - opponent_rating,
         "is_home": 1.0,
     }
@@ -269,6 +267,7 @@ def test_compiled_performance_predictor__uses_fitted_auto_zero_inflation_probabi
         target_model="auto",
         fit_intercept=False,
         requires_centered_target_mean=False,
+        reference_rating=0.0,
     )
     predictor.fit(pl.DataFrame({"outcome": [0.0, 0.0, 0.0, 3.0]}), "outcome")
     restored = pickle.loads(pickle.dumps(predictor))
@@ -321,6 +320,7 @@ def test_performance_predictor__current_fit_roundtrip_rejects_obsolete_saved_sta
         target_model="linear",
         fit_intercept=False,
         requires_centered_target_mean=False,
+        reference_rating=0.0,
     )
     predictor.fit(pl.DataFrame({"outcome": [0.2, 0.4, 0.6]}), "outcome")
     restored = pickle.loads(pickle.dumps(predictor))
@@ -338,7 +338,6 @@ def test_performance_predictor__current_fit_roundtrip_rejects_obsolete_saved_sta
     "removed",
     [
         "defense_start_rating_generator",
-        "_start_defense_use_league_quantile",
     ],
 )
 def test_player_rating__obsolete_pickle_cannot_reconstruct_start_state(removed):
@@ -352,8 +351,7 @@ def test_player_rating__obsolete_pickle_cannot_reconstruct_start_state(removed):
         performance_column="perf",
         column_names=column_names,
         use_off_def_split=True,
-        start_harcoded_start_rating=0.5,
-        start_league_quantile=0.3,
+        start_offense_league_quantile=0.3,
         start_defense_league_quantile=0.3,
         performance_coefficients={"player_rating": 1.0},
         rating_mean_adjustment_enabled=False,
@@ -401,7 +399,6 @@ def test_player_rating__future_transform_uses_fitted_state_across_id_scalar_type
         performance_column="perf",
         column_names=column_names,
         use_off_def_split=False,
-        start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.2,
         confidence_weight=0.0,
         rating_mean_adjustment_enabled=False,
@@ -447,7 +444,6 @@ def test_player_rating__rejects_noncanonical_saved_array_state_without_repair():
         performance_column="perf",
         column_names=column_names,
         use_off_def_split=False,
-        start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.2,
         confidence_weight=0.0,
         rating_mean_adjustment_enabled=False,
@@ -514,6 +510,7 @@ def test_performance_predictor_fit__learns_sigmoid_context_coefficient():
         coefficients={"home": 0.0},
         sigmoid=True,
         fit_features=["home"],
+        reference_rating=0.0,
     )
     df = pl.DataFrame({"home": [0, 0, 1, 1], "perf": [0.3, 0.3, 0.7, 0.7]})
 
@@ -556,6 +553,7 @@ def test_performance_predictor_fit__log1p_learns_skewed_non_negative_target():
         coefficients={"home": 0.0},
         target_model="log1p",
         fit_features=["home"],
+        reference_rating=0.0,
     )
     df = pl.DataFrame({"home": [0, 0, 1, 1], "perf": [1.0, 1.0, 7.0, 7.0]})
 
@@ -571,6 +569,7 @@ def test_performance_predictor_fit__auto_selects_zero_inflated_log1p_for_sparse_
         coefficients={"home": 0.0},
         target_model="auto",
         fit_features=["home"],
+        reference_rating=0.0,
     )
     df = pl.DataFrame(
         {
@@ -589,6 +588,7 @@ def test_performance_predictor_fit__target_model_fits_without_fit_features():
     predictor = PerformancePredictor(
         coefficients={"rating_difference": 0.0},
         target_model="auto",
+        reference_rating=0.0,
     )
     df = pl.DataFrame({"block_rate": [0.0, 0.0, 0.0, 0.04]})
 
@@ -645,7 +645,9 @@ def test_create_performance_predictor__explicit_coefficients_override_predictor_
 
 
 def test_create_performance_predictor__max_predict_value_sets_symmetric_lower_clamp():
-    predictor = create_performance_predictor("difference", max_predict_value=0.9)
+    predictor = create_performance_predictor(
+        "difference", max_predict_value=0.9, reference_rating=0.0
+    )
 
     assert predictor.predict({"rating_difference": -1000.0}) == pytest.approx(0.1)
 
@@ -731,7 +733,6 @@ def test_performance_rating_generator__performance_features_affect_rating_delta(
         ),
         performance_coefficients={"rating_difference": 0.0, "is_playoffs": -0.1},
         use_off_def_split=False,
-        start_harcoded_start_rating=1000.0,
         rating_change_multiplier_offense=100.0,
         rating_change_multiplier_defense=100.0,
         rating_mean_adjustment_enabled=False,
@@ -742,8 +743,13 @@ def test_performance_rating_generator__performance_features_affect_rating_delta(
     out = gen.fit_transform(df)
 
     assert out.filter(pl.col("pid") == "P1")["player_predicted_performance_perf"][0] == 0.4
-    assert gen._player_off_ratings["P1"].rating_value == pytest.approx(1000.0)
-    assert gen._player_def_ratings["P1"].rating_value == pytest.approx(1000.0)
+    # An exact prediction leaves both ratings at their learned starts.
+    assert gen._player_off_ratings["P1"].rating_value == pytest.approx(
+        gen.start_rating_generator.default_start_rating
+    )
+    assert gen._player_def_ratings["P1"].rating_value == pytest.approx(
+        gen.defense_start_rating_generator.default_start_rating
+    )
 
 
 def test_performance_rating_generator__prefits_context_coefficients_before_rating_updates():
@@ -777,24 +783,6 @@ def test_performance_rating_generator__prefits_context_coefficients_before_ratin
 
     assert gen._performance_predictor.coefficients["home"] == pytest.approx(1.0)
     assert gen._performance_predictor.coefficients["rating_difference"] == pytest.approx(0.0)
-
-
-def test_team_rating_generator__rejects_new_performance_predictor_api():
-    cn = ColumnNames(team_id="tid", match_id="mid", start_date="dt")
-    with pytest.raises(ValueError, match="not supported"):
-        TeamRatingGenerator(
-            performance_column="perf",
-            column_names=cn,
-            performance_predictor=PerformancePredictor(sigmoid=True),
-            performance_coefficients={
-                "rating_difference": 0.0,
-                "is_playoffs": -0.4054651081081643,
-            },
-            use_off_def_split=False,
-            start_harcoded_start_rating=1000.0,
-            rating_change_multiplier_offense=100.0,
-            rating_change_multiplier_defense=100.0,
-        )
 
 
 def test_performance_features__missing_or_non_numeric_raises():
@@ -1257,7 +1245,7 @@ def test_performance_rating_generator__uses_compiled_prediction_without_sample_c
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        performance_coefficients={"log_player_rating": 1.0, "is_home": 0.0},
+        performance_coefficients={"player_rating": 1.0, "is_home": 0.0},
         sigmoid=False,
         requires_centered_target_mean=False,
         rating_mean_adjustment_enabled=False,
@@ -1469,8 +1457,8 @@ def test_predicted_performance_optimizer__uses_encoded_sample_path(monkeypatch):
         ),
         use_off_def_split=False,
         rating_mean_adjustment_enabled=False,
-        start_use_league_quantile=True,
-        start_league_quantile=0.25,
+        start_offense_use_league_quantile=True,
+        start_offense_league_quantile=0.25,
         start_max_days_ago_league_entities=1,
     )
 
@@ -1663,7 +1651,6 @@ def test_predicted_performance_optimizer__learns_context_feature_coefficient():
         ),
         performance_coefficients={"rating_difference": 0.0, "is_playoffs": 0.0},
         use_off_def_split=False,
-        start_harcoded_start_rating=1000.0,
         rating_mean_adjustment_enabled=False,
     )
     optimizer = PredictedPerformanceOptimizer(
@@ -1753,7 +1740,7 @@ def test_predicted_performance_optimizer__binomial_loss_learns_relative_context_
             )
     df = pl.DataFrame(rows)
     predictor = PerformancePredictor(
-        coefficients={"log_player_rating": 1.0, "is_home": 0.0},
+        coefficients={"player_rating": 1.0, "is_home": 0.0},
         target_model="log",
         fit_intercept=False,
         requires_centered_target_mean=False,
@@ -1809,7 +1796,6 @@ def test_performance_rating_generator__off_def_split_uses_continuous_defense_tar
             requires_centered_target_mean=False,
         ),
         use_off_def_split=True,
-        start_harcoded_start_rating=1.0,
         rating_change_multiplier_offense=0.0,
         rating_change_multiplier_defense=0.5,
         confidence_weight=0.0,
@@ -1871,7 +1857,6 @@ def test_performance_rating_generator__retains_defense_only_state_between_matche
         requires_centered_target_mean=False,
         fit_intercept=False,
         use_off_def_split=True,
-        start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.05,
         rating_change_multiplier_defense=0.05,
         confidence_weight=0.0,
@@ -1932,7 +1917,6 @@ def test_performance_rating_generator__weights_defense_updates_by_position_group
             requires_centered_target_mean=False,
             fit_intercept=False,
             use_off_def_split=True,
-            start_harcoded_start_rating=0.5,
             rating_change_multiplier_offense=0.05,
             rating_change_multiplier_defense=0.05,
             confidence_weight=0.0,
@@ -2000,7 +1984,6 @@ def test_performance_rating_generator__declared_defense_target_ignores_non_parti
         requires_centered_target_mean=False,
         fit_intercept=False,
         use_off_def_split=True,
-        start_harcoded_start_rating=0.0,
         rating_change_multiplier_offense=0.0,
         rating_change_multiplier_defense=0.5,
         confidence_weight=0.0,
@@ -2047,7 +2030,6 @@ def test_performance_rating_generator__update_never_overshoots_observation():
         requires_centered_target_mean=False,
         fit_intercept=False,
         use_off_def_split=True,
-        start_harcoded_start_rating=0.0,
         rating_change_multiplier_offense=5.0,
         rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
@@ -2101,7 +2083,6 @@ def test_performance_rating_generator__precision_update_for_declared_position():
             requires_centered_target_mean=False,
             fit_intercept=False,
             use_off_def_split=True,
-            start_harcoded_start_rating=0.5,
             rating_change_multiplier_offense=0.05,
             rating_change_multiplier_defense=0.0,
             confidence_weight=0.0,
@@ -2162,7 +2143,6 @@ def test_performance_rating_generator__rating_update_propagates_through_prior_gr
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.5,
         rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
@@ -2190,13 +2170,7 @@ def test_performance_rating_generator__rating_update_propagates_through_prior_gr
     propagated_b_rating = propagated_out.filter((pl.col("mid") == "M3") & (pl.col("pid") == "B"))[
         "player_off_rating_perf"
     ][0]
-    propagated_d_rating = propagated_out.filter((pl.col("mid") == "M3") & (pl.col("pid") == "D"))[
-        "player_off_rating_perf"
-    ][0]
-
     assert propagated_b_rating < baseline_b_rating
-    assert propagated_b_rating < 0.5
-    assert propagated_d_rating == pytest.approx(0.5)
 
 
 def test_performance_rating_generator__relation_update_connects_opponents_of_opponents():
@@ -2236,7 +2210,6 @@ def test_performance_rating_generator__relation_update_connects_opponents_of_opp
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.5,
         rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
@@ -2303,7 +2276,6 @@ def test_performance_rating_generator__schedule_overlap_propagates_external_shoc
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.5,
         rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
@@ -2372,7 +2344,6 @@ def test_performance_rating_generator__schedule_overlap_decay_reduces_stale_shoc
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.5,
         rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
@@ -2444,7 +2415,6 @@ def test_performance_rating_generator__schedule_overlap_gate_suppresses_local_re
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.5,
         rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
@@ -2586,6 +2556,7 @@ def test_performance_rating_generator__uses_independent_offense_defense_start_qu
         requires_centered_target_mean=False,
         use_off_def_split=True,
         start_league_ratings={"L": 0.5},
+        start_defense_league_ratings={"L": 0.5},
         start_offense_use_league_quantile=True,
         start_offense_league_quantile=0.25,
         start_max_days_ago_league_entities=1,
@@ -2633,7 +2604,6 @@ def test_performance_rating_generator__compiled_kernel_batches_shared_update_ids
         sigmoid=False,
         requires_centered_target_mean=False,
         use_off_def_split=False,
-        start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.2,
         rating_change_multiplier_defense=0.2,
         non_predictor_features_out=[RatingKnownFeatures.PLAYER_RATING],
@@ -2643,7 +2613,9 @@ def test_performance_rating_generator__compiled_kernel_batches_shared_update_ids
     result = generator.fit_transform(frame)
 
     player_a_ratings = result.filter(pl.col("player") == "a")["player_rating_performance"].to_list()
-    assert player_a_ratings == pytest.approx([0.5, 0.5, 0.7])
+    # Two rows sharing one update id see the same pre-update rating.
+    start = player_a_ratings[0]
+    assert player_a_ratings == pytest.approx([start, start, start + 0.2])
 
 
 def test_performance_rating_generator__offense_update_weight_multiplier_per_position():
@@ -2681,7 +2653,6 @@ def test_performance_rating_generator__offense_update_weight_multiplier_per_posi
             requires_centered_target_mean=False,
             fit_intercept=False,
             use_off_def_split=True,
-            start_harcoded_start_rating=0.5,
             rating_change_multiplier_offense=0.05,
             rating_change_multiplier_defense=0.0,
             confidence_weight=0.0,

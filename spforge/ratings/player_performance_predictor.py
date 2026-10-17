@@ -11,7 +11,8 @@ import numpy as np
 
 DEFAULT_RATING_DIFFERENCE_COEF = 0.005757
 DEFAULT_REFERENCE_RATING_COEF = 0.0015
-DEFAULT_REFERENCE_RATING = 1000.0
+# Unset until the owning rating learns it from its outcome population.
+DEFAULT_REFERENCE_RATING = math.nan
 DEFAULT_RATING_MEAN_COEF = 0.005757
 TargetModelName = Literal["linear", "logistic", "log", "log1p", "zero_inflated_log1p", "auto"]
 _LOG_TARGET_FLOOR = 1e-12
@@ -63,6 +64,10 @@ class PerformanceTargetModel:
     def inverse(self, score: float) -> float:
         return float(score)
 
+    def link(self, value: float) -> float:
+        """The score whose prediction is ``value`` (inverse of :meth:`inverse`)."""
+        return float(value)
+
     def derivative(self, score: float, prediction: float) -> float:
         return 1.0
 
@@ -83,6 +88,11 @@ class LogisticTargetModel(PerformanceTargetModel):
     def inverse(self, score: float) -> float:
         return float(1 / (1 + math.exp(-score)))
 
+    def link(self, value: float) -> float:
+        if not 0.0 < value < 1.0:
+            raise ValueError(f"Logistic link needs a value in (0, 1), got {value}")
+        return float(math.log(value / (1.0 - value)))
+
     def derivative(self, score: float, prediction: float) -> float:
         return float(prediction * (1.0 - prediction))
 
@@ -98,6 +108,11 @@ class LogTargetModel(PerformanceTargetModel):
     def inverse(self, score: float) -> float:
         return float(math.exp(score))
 
+    def link(self, value: float) -> float:
+        if not value > 0.0:
+            raise ValueError(f"Log link needs a positive value, got {value}")
+        return float(math.log(value))
+
     def derivative(self, score: float, prediction: float) -> float:
         return float(prediction)
 
@@ -112,6 +127,11 @@ class Log1pTargetModel(PerformanceTargetModel):
 
     def inverse(self, score: float) -> float:
         return float(max(0.0, math.expm1(score)))
+
+    def link(self, value: float) -> float:
+        if not value >= 0.0:
+            raise ValueError(f"Log1p link needs a non-negative value, got {value}")
+        return float(math.log1p(value))
 
     def derivative(self, score: float, prediction: float) -> float:
         return float(math.exp(score))
@@ -135,6 +155,11 @@ class ZeroInflatedLog1pTargetModel(Log1pTargetModel):
 
     def inverse(self, score: float) -> float:
         return float(self.nonzero_probability * max(0.0, math.expm1(score)))
+
+    def link(self, value: float) -> float:
+        if not value >= 0.0 or not self.nonzero_probability > 0.0:
+            raise ValueError("Zero-inflated log1p link needs a non-negative value and nonzero mass")
+        return float(math.log1p(value / self.nonzero_probability))
 
     def derivative(self, score: float, prediction: float) -> float:
         return float(self.nonzero_probability * math.exp(score))
@@ -167,6 +192,9 @@ class AutoTargetModel(PerformanceTargetModel):
 
     def inverse(self, score: float) -> float:
         return self.selected_model.inverse(score)
+
+    def link(self, value: float) -> float:
+        return self.selected_model.link(value)
 
     def derivative(self, score: float, prediction: float) -> float:
         return self.selected_model.derivative(score, prediction)
