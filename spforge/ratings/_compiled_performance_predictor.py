@@ -635,6 +635,7 @@ def run_staged_historical_rating_kernel(
         np.asarray(post_match_performance_valid, dtype=np.bool_),
         np.asarray(post_match_participation_weight, dtype=np.float64),
         np.asarray(kwargs["extra_values"], dtype=np.float64),
+        _confidence_shock_array(kwargs.get("confidence_shock"), kwargs["extra_values"]),
         np.asarray(kwargs["off_ratings"], dtype=np.float64),
         np.asarray(kwargs["def_ratings"], dtype=np.float64),
         np.asarray(kwargs["off_confidence"], dtype=np.float64),
@@ -690,6 +691,19 @@ def run_staged_historical_rating_kernel(
         opponent_ratings=result[7],
         pre_off_confidence=result[8],
     )
+
+
+def _confidence_shock_array(
+    confidence_shock: np.ndarray | None, extra_values: np.ndarray
+) -> np.ndarray:
+    """Per-row confidence reduction; no declared shocks is zero on every row."""
+    n_rows = int(np.asarray(extra_values).shape[0])
+    if confidence_shock is None:
+        return np.zeros(n_rows, dtype=np.float64)
+    shock = np.asarray(confidence_shock, dtype=np.float64)
+    if shock.shape != (n_rows,) or not np.all(np.isfinite(shock)) or np.any(shock < 0.0):
+        raise ValueError("confidence_shock must be one finite, non-negative value per row")
+    return shock
 
 
 @dataclass(slots=True)
@@ -851,6 +865,7 @@ def run_weighted_mse_loss_kernel(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray | None = None,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -942,6 +957,7 @@ def run_weighted_mse_loss_kernel(
         defense_performance,
         defense_performance_valid,
         extra_values,
+        _confidence_shock_array(confidence_shock, extra_values),
         off_ratings,
         def_ratings,
         off_confidence,
@@ -1029,6 +1045,7 @@ def run_historical_rating_kernel(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray | None = None,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -1144,6 +1161,7 @@ def run_historical_rating_kernel(
         defense_performance,
         defense_performance_valid,
         extra_values,
+        _confidence_shock_array(confidence_shock, extra_values),
         off_ratings,
         def_ratings,
         off_confidence,
@@ -1240,6 +1258,7 @@ def predict_match_player_changes(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray | None = None,
     off_team_rating: np.ndarray,
     off_opponent_rating: np.ndarray,
     def_team_rating: np.ndarray,
@@ -1274,6 +1293,7 @@ def predict_match_player_changes(
         defense_performance,
         defense_performance_valid,
         extra_values,
+        _confidence_shock_array(confidence_shock, extra_values),
         off_team_rating,
         off_opponent_rating,
         def_team_rating,
@@ -1473,6 +1493,7 @@ def _run_weighted_mse_direct_kernel(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -1891,6 +1912,7 @@ def _run_weighted_mse_direct_kernel(
             defense_performance,
             defense_performance_valid,
             extra_values,
+            confidence_shock,
             off_ratings,
             def_ratings,
             off_confidence,
@@ -1949,6 +1971,7 @@ def _run_weighted_mse_direct_kernel(
             defense_performance,
             defense_performance_valid,
             extra_values,
+            confidence_shock,
             off_ratings,
             def_ratings,
             off_confidence,
@@ -2054,6 +2077,7 @@ def _accumulate_side_weighted_mse(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -2090,6 +2114,9 @@ def _accumulate_side_weighted_mse(
     for item in range(length):
         occurrence_index = start + item
         player_index = player_indices[occurrence_index]
+        _apply_confidence_shock_numba(
+            off_confidence, def_confidence, player_index, confidence_shock[occurrence_index]
+        )
         off_pre = off_ratings[player_index]
         def_pre = def_ratings[player_index]
         pred_off = _predict_compiled_performance(
@@ -2253,6 +2280,7 @@ def _run_weighted_mse_loss_kernel(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -2344,6 +2372,7 @@ def _run_weighted_mse_loss_kernel(
         defense_performance,
         defense_performance_valid,
         extra_values,
+        confidence_shock,
         off_ratings,
         def_ratings,
         off_confidence,
@@ -2982,6 +3011,7 @@ def _queue_side_updates(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -3021,6 +3051,9 @@ def _queue_side_updates(
     for item in range(length):
         occurrence_index = start + item
         player_index = player_indices[occurrence_index]
+        _apply_confidence_shock_numba(
+            off_confidence, def_confidence, player_index, confidence_shock[occurrence_index]
+        )
         off_pre = off_ratings[player_index]
         def_pre = def_ratings[player_index]
         pred_off = _predict_compiled_performance(
@@ -3342,6 +3375,7 @@ def _run_staged_historical_rating_kernel(
     post_match_performance_valid: np.ndarray,
     post_match_participation_weight: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -3625,6 +3659,9 @@ def _run_staged_historical_rating_kernel(
             end = start + side_lengths[side]
             for position in range(start, end):
                 player_index = player_indices[position]
+                _apply_confidence_shock_numba(
+                    off_confidence, def_confidence, player_index, confidence_shock[position]
+                )
                 player_prediction = prediction
                 if anchor_projection_mode == _STAGED_ANCHOR_LINEAR_ENTITY:
                     player_prediction = _predict_compiled_performance(
@@ -4230,6 +4267,7 @@ def _run_historical_rating_kernel(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -4667,6 +4705,7 @@ def _run_historical_rating_kernel(
             defense_performance,
             defense_performance_valid,
             extra_values,
+            confidence_shock,
             off_ratings,
             def_ratings,
             off_confidence,
@@ -4725,6 +4764,7 @@ def _run_historical_rating_kernel(
             defense_performance,
             defense_performance_valid,
             extra_values,
+            confidence_shock,
             off_ratings,
             def_ratings,
             off_confidence,
@@ -5589,6 +5629,19 @@ def _apply_player_rating_updates(
 
 
 @njit(cache=True)
+def _apply_confidence_shock_numba(
+    off_confidence: np.ndarray,
+    def_confidence: np.ndarray,
+    player_index: int,
+    shock: float,
+) -> None:
+    """An event that makes a player's level less certain lowers her confidence before the update."""
+    if shock > 0.0:
+        off_confidence[player_index] = max(0.0, off_confidence[player_index] - shock)
+        def_confidence[player_index] = max(0.0, def_confidence[player_index] - shock)
+
+
+@njit(cache=True)
 def _bounded_step_numba(multiplier: float, weight: float) -> float:
     """A rating moves at most to its observed value in one update.
 
@@ -5661,6 +5714,7 @@ def _predict_match_player_changes(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_team_rating: np.ndarray,
     off_opponent_rating: np.ndarray,
     def_team_rating: np.ndarray,
@@ -5681,6 +5735,9 @@ def _predict_match_player_changes(
     defense_changes = np.empty(n_players, dtype=np.float64)
 
     for index in range(n_players):
+        _apply_confidence_shock_numba(
+            off_confidence, def_confidence, index, confidence_shock[index]
+        )
         pred_off = _predict_compiled_performance(
             feature_ids,
             coefficients,

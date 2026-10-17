@@ -344,7 +344,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         min_rating_change_multiplier_ratio: float = 0.1,
         league_rating_change_update_threshold: float = 100,
         league_rating_adjustor_multiplier: float = 0.05,
-        team_id_change_confidence_sum_decrease: float = 3,
+        confidence_shocks: dict[str, float] | None = None,
         start_league_ratings: dict[str, float] | None = None,
         start_league_quantile: float = 0.2,
         start_team_rating_subtract: float = 80,
@@ -396,7 +396,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             confidence_max_sum=confidence_max_sum,
             confidence_weight=confidence_weight,
             min_rating_change_multiplier_ratio=min_rating_change_multiplier_ratio,
-            team_id_change_confidence_sum_decrease=team_id_change_confidence_sum_decrease,
+            confidence_shocks=confidence_shocks,
             features_out=features_out,  # unsuffixed (enums)
             performance_manager=performance_manager,
             auto_scale_performance=auto_scale_performance,
@@ -510,7 +510,12 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
             self._performance_predictor.reference_rating = effective_start
 
-        self.team_id_change_confidence_sum_decrease = team_id_change_confidence_sum_decrease
+        # Declared row columns that make a player's level less certain (a team
+        # change, a long absence, a new role): each lowers her confidence by its
+        # tuned size times the column's value before that game's update.
+        self.confidence_shocks = {
+            str(column): float(size) for column, size in (confidence_shocks or {}).items()
+        }
         self.column_names = column_names
         self.extra_granularity: list[str] = list(extra_granularity) if extra_granularity else []
 
@@ -1611,7 +1616,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         min_rating_change_multiplier_ratio: float = 0.1,
         league_rating_change_update_threshold: float = 1.0,
         league_rating_adjustor_multiplier: float = 0.05,
-        team_id_change_confidence_sum_decrease: float = 3,
+        confidence_shocks: dict[str, float] | None = None,
         start_league_ratings: dict[str, float] | None = None,
         start_league_quantile: float = 0.2,
         start_team_rating_subtract: float = 0.0,
@@ -1703,7 +1708,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             min_rating_change_multiplier_ratio=min_rating_change_multiplier_ratio,
             league_rating_change_update_threshold=league_rating_change_update_threshold,
             league_rating_adjustor_multiplier=league_rating_adjustor_multiplier,
-            team_id_change_confidence_sum_decrease=team_id_change_confidence_sum_decrease,
+            confidence_shocks=confidence_shocks,
             start_league_ratings=start_league_ratings,
             start_league_quantile=(
                 start_league_quantile
@@ -1756,6 +1761,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             for feature in self._performance_predictor.coefficients
             if feature not in _BUILT_IN_PERFORMANCE_FEATURES
         ]
+        self._performance_features.extend(
+            column
+            for column in getattr(self, "confidence_shocks", {})
+            if column not in self._performance_features
+        )
         self.PLAYER_EXPECTED_PERF_COL = self._suffix(
             str(RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE)
         )
@@ -2748,7 +2758,22 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
-        return run_historical_rating_kernel(**kwargs)
+        return run_historical_rating_kernel(
+            **kwargs, confidence_shock=self._confidence_shock(kwargs["extra_values"])
+        )
+
+    def _confidence_shock(self, extra_values: np.ndarray) -> np.ndarray | None:
+        """Per-row confidence reduction: each declared shock's size times its column."""
+        if not self.confidence_shocks:
+            return None
+        columns = [self._performance_features.index(column) for column in self.confidence_shocks]
+        values = np.asarray(extra_values, dtype=np.float64)[:, columns]
+        if not np.all(np.isfinite(values)) or np.any(values < 0.0):
+            raise ValueError("Confidence shock columns must be finite and non-negative")
+        sizes = np.asarray(list(self.confidence_shocks.values()), dtype=np.float64)
+        if np.any(sizes < 0.0):
+            raise ValueError("Confidence shock sizes must be non-negative")
+        return values @ sizes
 
     def _predict_prepared_with_fixed_performance_predictor(
         self,
@@ -2804,6 +2829,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             defense_performance=prepared_input.defense_performance,
             defense_performance_valid=prepared_input.defense_performance_valid,
             extra_values=prepared_input.extra_values,
+            confidence_shock=self._confidence_shock(prepared_input.extra_values),
             off_ratings=state.off_ratings,
             def_ratings=state.def_ratings,
             off_confidence=state.off_confidence,
@@ -5003,6 +5029,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         post_weight = extra_values[:, post_weight_index]
         kwargs.pop("compiled_predictor", None)
         return run_staged_historical_rating_kernel(
+            confidence_shock=self._confidence_shock(extra_values),
             compiled_predictor=self._compiled_performance_predictor,
             post_match_predictor=self._compiled_post_match_performance_predictor,
             anchor_performance=anchor_performance,
