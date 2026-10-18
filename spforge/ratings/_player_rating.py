@@ -408,54 +408,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             **kwargs,
         )
 
-        self.PLAYER_OFF_RATING_COL = self._suffix(str(RatingKnownFeatures.PLAYER_OFF_RATING))
-        self.PLAYER_OFF_CONFIDENCE_COL = self._suffix(
-            str(RatingKnownFeatures.PLAYER_OFF_CONFIDENCE)
-        )
-        self.PLAYER_DEF_RATING_COL = self._suffix(str(RatingKnownFeatures.PLAYER_DEF_RATING))
-
-        self.PLAYER_PRED_OFF_PERF_COL = self._suffix(
-            str(RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE)
-        )
-        self.PLAYER_PRED_DEF_PERF_COL = self._suffix(
-            str(RatingUnknownFeatures.PLAYER_PREDICTED_DEF_PERFORMANCE)
-        )
-
-        self.PLAYER_RATING_COL = self._suffix(str(RatingKnownFeatures.PLAYER_RATING))
-        self.PLAYER_PRED_PERF_COL = self._suffix(
-            str(RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE)
-        )
-
-        self.TEAM_RATING_PROJ_COL = self._suffix(str(RatingKnownFeatures.TEAM_RATING_PROJECTED))
-        self.OPP_RATING_PROJ_COL = self._suffix(str(RatingKnownFeatures.OPPONENT_RATING_PROJECTED))
-        self.DIFF_PROJ_COL = self._suffix(str(RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED))
-        self.PLAYER_DIFF_PROJ_COL = self._suffix(
-            str(RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED)
-        )
-        self.MEAN_PROJ_COL = self._suffix(str(RatingKnownFeatures.RATING_MEAN_PROJECTED))
-        self.PLAYER_DIFF_FROM_TEAM_PROJ_COL = self._suffix(
-            str(RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_FROM_TEAM_PROJECTED)
-        )
-        self.PLAYER_OPP_MEAN_PROJ_COL = self._suffix(
-            str(RatingKnownFeatures.PLAYER_OPPONENT_MEAN_PROJECTED)
-        )
-
-        self.TEAM_OFF_RATING_PROJ_COL = self._suffix(
-            str(RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED)
-        )
-        self.TEAM_DEF_RATING_PROJ_COL = self._suffix(
-            str(RatingKnownFeatures.TEAM_DEF_RATING_PROJECTED)
-        )
-        self.OPP_OFF_RATING_PROJ_COL = self._suffix(
-            str(RatingKnownFeatures.OPPONENT_OFF_RATING_PROJECTED)
-        )
-        self.OPP_DEF_RATING_PROJ_COL = self._suffix(
-            str(RatingKnownFeatures.OPPONENT_DEF_RATING_PROJECTED)
-        )
-
-        self.TEAM_RATING_COL = self._suffix(str(RatingUnknownFeatures.TEAM_RATING))
-        self.OPP_RATING_COL = self._suffix(str(RatingUnknownFeatures.OPPONENT_RATING))
-        self.DIFF_COL = self._suffix(str(RatingUnknownFeatures.TEAM_RATING_DIFFERENCE))
+        self._derive_column_names()
 
         self.start_league_ratings = start_league_ratings
         self.start_league_quantile = start_league_quantile
@@ -668,6 +621,61 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             newcomer_experience_games=self.start_defense_newcomer_experience_games,
         )
 
+    def _derive_column_names(self) -> None:
+        """Every output column name, derived from the suffix.
+
+        Called on construction and on load, so a state saved before a column
+        existed still names it (such a model cannot have requested it).
+        """
+        self.PLAYER_OFF_RATING_COL = self._suffix(str(RatingKnownFeatures.PLAYER_OFF_RATING))
+        self.PLAYER_OFF_CONFIDENCE_COL = self._suffix(
+            str(RatingKnownFeatures.PLAYER_OFF_CONFIDENCE)
+        )
+        self.PLAYER_DEF_RATING_COL = self._suffix(str(RatingKnownFeatures.PLAYER_DEF_RATING))
+
+        self.PLAYER_PRED_OFF_PERF_COL = self._suffix(
+            str(RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE)
+        )
+        self.PLAYER_PRED_DEF_PERF_COL = self._suffix(
+            str(RatingUnknownFeatures.PLAYER_PREDICTED_DEF_PERFORMANCE)
+        )
+
+        self.PLAYER_RATING_COL = self._suffix(str(RatingKnownFeatures.PLAYER_RATING))
+        self.PLAYER_PRED_PERF_COL = self._suffix(
+            str(RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE)
+        )
+
+        self.TEAM_RATING_PROJ_COL = self._suffix(str(RatingKnownFeatures.TEAM_RATING_PROJECTED))
+        self.OPP_RATING_PROJ_COL = self._suffix(str(RatingKnownFeatures.OPPONENT_RATING_PROJECTED))
+        self.DIFF_PROJ_COL = self._suffix(str(RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED))
+        self.PLAYER_DIFF_PROJ_COL = self._suffix(
+            str(RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED)
+        )
+        self.MEAN_PROJ_COL = self._suffix(str(RatingKnownFeatures.RATING_MEAN_PROJECTED))
+        self.PLAYER_DIFF_FROM_TEAM_PROJ_COL = self._suffix(
+            str(RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_FROM_TEAM_PROJECTED)
+        )
+        self.PLAYER_OPP_MEAN_PROJ_COL = self._suffix(
+            str(RatingKnownFeatures.PLAYER_OPPONENT_MEAN_PROJECTED)
+        )
+
+        self.TEAM_OFF_RATING_PROJ_COL = self._suffix(
+            str(RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED)
+        )
+        self.TEAM_DEF_RATING_PROJ_COL = self._suffix(
+            str(RatingKnownFeatures.TEAM_DEF_RATING_PROJECTED)
+        )
+        self.OPP_OFF_RATING_PROJ_COL = self._suffix(
+            str(RatingKnownFeatures.OPPONENT_OFF_RATING_PROJECTED)
+        )
+        self.OPP_DEF_RATING_PROJ_COL = self._suffix(
+            str(RatingKnownFeatures.OPPONENT_DEF_RATING_PROJECTED)
+        )
+
+        self.TEAM_RATING_COL = self._suffix(str(RatingUnknownFeatures.TEAM_RATING))
+        self.OPP_RATING_COL = self._suffix(str(RatingUnknownFeatures.OPPONENT_RATING))
+        self.DIFF_COL = self._suffix(str(RatingUnknownFeatures.TEAM_RATING_DIFFERENCE))
+
     def __setstate__(self, state: dict[str, Any]) -> None:
         """Reject incomplete saved state; never manufacture historical policy."""
         # Saved before start percentiles were gated by population age; each
@@ -681,7 +689,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # Saved before per-position precision updates existed: none.
         state.setdefault("offense_update_prior_strength", None)
         state.setdefault("offense_update_participation_weight_multipliers", None)
+        # Saved before declared confidence shocks existed: none.
+        state.setdefault("confidence_shocks", {})
         super().__setstate__(state)
+        self._derive_column_names()
         required = {
             "defense_start_rating_generator",
             "start_defense_league_ratings",
@@ -1766,9 +1777,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             for column in getattr(self, "confidence_shocks", {})
             if column not in self._performance_features
         )
-        self.PLAYER_EXPECTED_PERF_COL = self._suffix(
-            str(RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE)
-        )
         if self.PLAYER_EXPECTED_PERF_COL in set(
             (self._features_out or []) + (self.non_predictor_features_out or [])
         ):
@@ -1830,14 +1838,14 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if selection_evidence is not None:
             self.install_selection_evidence(selection_evidence)
 
+    def _derive_column_names(self) -> None:
+        super()._derive_column_names()
+        self.PLAYER_EXPECTED_PERF_COL = self._suffix(
+            str(RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE)
+        )
+
     def __setstate__(self, state: dict[str, Any]) -> None:
         super().__setstate__(state)
-        # Saved before player_expected_performance existed: the column name is
-        # derived, and such a model cannot have requested the feature.
-        if "PLAYER_EXPECTED_PERF_COL" not in state:
-            self.PLAYER_EXPECTED_PERF_COL = self._suffix(
-                str(RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE)
-            )
         required = {
             "_calibration_state",
             "_selection_evidence",
@@ -2764,13 +2772,14 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
     def _confidence_shock(self, extra_values: np.ndarray) -> np.ndarray | None:
         """Per-row confidence reduction: each declared shock's size times its column."""
-        if not self.confidence_shocks:
+        shocks = self.confidence_shocks
+        if not shocks:
             return None
-        columns = [self._performance_features.index(column) for column in self.confidence_shocks]
+        columns = [self._performance_features.index(column) for column in shocks]
         values = np.asarray(extra_values, dtype=np.float64)[:, columns]
         if not np.all(np.isfinite(values)) or np.any(values < 0.0):
             raise ValueError("Confidence shock columns must be finite and non-negative")
-        sizes = np.asarray(list(self.confidence_shocks.values()), dtype=np.float64)
+        sizes = np.asarray(list(shocks.values()), dtype=np.float64)
         if np.any(sizes < 0.0):
             raise ValueError("Confidence shock sizes must be non-negative")
         return values @ sizes
