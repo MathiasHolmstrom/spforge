@@ -19,6 +19,10 @@ class ColumnNames:
     team_players_playing_time: str | None = None
     opponent_players_playing_time: str | None = None
     other_values: list[str] | None = None
+    # Explicit start rating group: a new entity starts from the active
+    # entities of its group (combined with ``league`` when declared). Unset,
+    # ``position`` keeps that role, so existing configurations are unchanged.
+    start_rating_group: str | None = None
 
     def __post_init__(self):
         if self.update_match_id is None:

@@ -848,14 +848,21 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 self._projected_defense_participation_weight_max = float(q_val)
 
     @property
+    def _start_group_column(self) -> str | None:
+        """The declared start rating group, else the position (unchanged behaviour when no group is declared)."""
+        cn = self.column_names
+        return getattr(cn, "start_rating_group", None) or cn.position
+
+    @property
     def _start_population_column(self) -> str | None:
         """Column naming a new entity's start population.
 
-        Entities of different positions never share one: a percentile or
-        active-entity count over mixed positions describes no position.
+        Entities of different start rating groups (positions by default) never
+        share one: a percentile or active-entity count over mixed groups
+        describes no group.
         """
         cn = self.column_names
-        return _START_POPULATION if cn.position else cn.league
+        return _START_POPULATION if self._start_group_column else cn.league
 
     @property
     def _start_prior_column_name(self) -> str | None:
@@ -962,9 +969,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
     def _with_start_population(self, df: pl.DataFrame) -> pl.DataFrame:
         cn = self.column_names
-        if not cn.position:
+        group = self._start_group_column
+        if not group:
             return df
-        keys = [cn.league, cn.position] if cn.league else [cn.position]
+        keys = [cn.league, group] if cn.league else [group]
         return df.with_columns(
             pl.concat_str([pl.col(key).cast(pl.String) for key in keys], separator="|").alias(
                 _START_POPULATION
@@ -1472,6 +1480,9 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
         if cn.position and cn.position in df.columns:
             player_stat_cols.append(cn.position)
+        start_group = getattr(cn, "start_rating_group", None)
+        if start_group and start_group in df.columns and start_group not in player_stat_cols:
+            player_stat_cols.append(start_group)
 
         start_population = self._start_population_column
         if start_population and start_population in df.columns:
@@ -1993,6 +2004,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 cn.projected_participation_weight,
                 cn.projected_defense_participation_weight,
                 cn.position,
+                getattr(cn, "start_rating_group", None),
                 self._start_prior_column_name,
                 self.defense_position_group_column,
                 self.rating_reversion_period_column if self.rating_reversion_enabled else None,
@@ -2091,6 +2103,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         for column in (
             cn.league,
             cn.position,
+            getattr(cn, "start_rating_group", None),
             cn.participation_weight,
             cn.projected_participation_weight,
             cn.defense_participation_weight,
