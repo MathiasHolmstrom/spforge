@@ -3170,6 +3170,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
         has_row_level_projected_weights = bool(cn.projected_participation_weight)
         unsupported: list[str] = []
+        if self._rating_mean_adjustment_enabled and self.use_off_def_split:
+            # The anchor shifts the offense state; a separate defense state
+            # would drift against it in every rating difference.
+            unsupported.append("rating_mean_adjustment_enabled with an offense/defense split")
         if self.start_rating_generator.team_weight != 0:
             unsupported.append("start_team_weight")
         if has_playing_time_maps and not has_row_level_projected_weights:
