@@ -14,7 +14,12 @@ from narwhals.stable.v2.typing import IntoFrameT
 from spforge.data_structures import ColumnNames, GameColumnNames, TeamRatingsResult
 from spforge.feature_generator._utils import _to_polars_eager, to_polars
 from spforge.performance_transformers._performance_manager import ColumnWeight, PerformanceManager
-from spforge.ratings._base import RatingGenerator, RatingState
+from spforge.ratings._base import (
+    RatingGenerator,
+    RatingState,
+    required_update_multiplier,
+    resolve_defense_update_multiplier,
+)
 from spforge.ratings._player_rating import (
     PlayerPerformanceRatingGenerator,
     StagedPlayerPerformanceRatingGenerator,
@@ -285,8 +290,8 @@ class TeamRatingGenerator(RatingGenerator):
         auto_scale_performance: bool = False,
         performance_predictor: Literal["difference", "mean", "ignore_opponent"] = "difference",
         use_off_def_split: bool = True,
-        rating_change_multiplier_offense: float = 50,
-        rating_change_multiplier_defense: float = 50,
+        rating_change_multiplier_offense: float | None = None,
+        rating_change_multiplier_defense: float | None = None,
         confidence_days_ago_multiplier: float = 0.06,
         confidence_max_days: int = 90,
         confidence_value_denom: float = 140,
@@ -327,8 +332,12 @@ class TeamRatingGenerator(RatingGenerator):
             performance_manager=performance_manager,
             auto_scale_performance=auto_scale_performance,
             performance_predictor=performance_predictor,
-            rating_change_multiplier_offense=rating_change_multiplier_offense,
-            rating_change_multiplier_defense=rating_change_multiplier_defense,
+            rating_change_multiplier_offense=required_update_multiplier(
+                rating_change_multiplier_offense, "rating_change_multiplier_offense"
+            ),
+            rating_change_multiplier_defense=resolve_defense_update_multiplier(
+                rating_change_multiplier_defense, use_off_def_split=use_off_def_split
+            ),
             confidence_days_ago_multiplier=confidence_days_ago_multiplier,
             confidence_max_days=confidence_max_days,
             confidence_value_denom=confidence_value_denom,
@@ -431,6 +440,9 @@ class TeamRatingGenerator(RatingGenerator):
         return self._team_off_ratings[team_id]
 
     def _ensure_team_def(self, team_id: str, day_number: int, league: str) -> RatingState:
+        if not self.use_off_def_split:
+            # One state per team: its defense rating is its rating.
+            return self._ensure_team_off(team_id, day_number=day_number, league=league)
         if team_id not in self._team_def_ratings:
             rating = self.start_rating_generator.generate_rating_value(
                 day_number=day_number, league=league
@@ -598,7 +610,7 @@ class TeamRatingGenerator(RatingGenerator):
                 def_perf = 1.0 - opp_off_perf if self.use_off_def_split else off_perf
 
                 mult_off = self._applied_multiplier(s_off, self.rating_change_multiplier_offense)
-                mult_def = self._applied_multiplier(s_def, self.rating_change_multiplier_defense)
+                mult_def = self._applied_multiplier(s_def, self._defense_update_multiplier)
 
                 off_change = (off_perf - pred_off) * mult_off
                 def_change = (def_perf - pred_def) * mult_def
@@ -623,7 +635,8 @@ class TeamRatingGenerator(RatingGenerator):
             )
 
             pending_updates.append(("off", team_id, off_change, day_number))
-            pending_updates.append(("def", team_id, def_change, day_number))
+            if self.use_off_def_split:
+                pending_updates.append(("def", team_id, def_change, day_number))
 
             if last_update_id is None:
                 last_update_id = update_id
@@ -794,7 +807,7 @@ class TeamRatingGenerator(RatingGenerator):
 
         for team_id in all_team_ids:
             off_state = self._team_off_ratings.get(team_id)
-            def_state = self._team_def_ratings.get(team_id)
+            def_state = self._team_def_ratings.get(team_id) if self.use_off_def_split else off_state
 
             result[team_id] = TeamRatingsResult(
                 id=team_id,

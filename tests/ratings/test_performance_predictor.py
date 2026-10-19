@@ -82,6 +82,7 @@ def test_initialize_side_start_ratings_caches_each_side_quantile_once(monkeypatc
         365,
         np.full(5, np.nan, dtype=np.float64),
         np.full(5, np.nan, dtype=np.float64),
+        True,
     )
 
     assert quantile_calls == 2
@@ -137,7 +138,6 @@ def test_team_performance_rating_generator__matches_player_generator_with_team_e
         "rating_change_multiplier_defense": 0.05,
         "confidence_weight": 0.0,
         "start_harcoded_start_rating": 0.5,
-        "rating_mean_adjustment_enabled": False,
     }
     team_generator = TeamPerformanceRatingGenerator(
         **common_kwargs,
@@ -356,12 +356,13 @@ def test_player_rating__obsolete_pickle_cannot_reconstruct_start_state(removed):
         start_league_quantile=0.3,
         start_defense_league_quantile=0.3,
         performance_coefficients={"player_rating": 1.0},
-        rating_mean_adjustment_enabled=False,
         features_out=[
             RatingKnownFeatures.PLAYER_OFF_RATING,
             RatingKnownFeatures.PLAYER_DEF_RATING,
             RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE,
         ],
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
     history = pl.DataFrame(
         {
@@ -404,7 +405,6 @@ def test_player_rating__future_transform_uses_fitted_state_across_id_scalar_type
         start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.2,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
         features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
     )
     history = pl.DataFrame(
@@ -450,7 +450,6 @@ def test_player_rating__rejects_noncanonical_saved_array_state_without_repair():
         start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.2,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
         features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
     )
     history = pl.DataFrame(
@@ -668,7 +667,7 @@ def test_performance_rating_generator__coefficients_override_preset_side_effects
         performance_predictor="ignore_opponent",
         performance_coefficients={"rating_difference": 0.0, "is_playoffs": 0.0},
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
 
     calibrate_on_earlier_evidence(gen, df)
@@ -733,8 +732,6 @@ def test_performance_rating_generator__performance_features_affect_rating_delta(
         use_off_def_split=False,
         start_harcoded_start_rating=1000.0,
         rating_change_multiplier_offense=100.0,
-        rating_change_multiplier_defense=100.0,
-        rating_mean_adjustment_enabled=False,
         features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
     )
 
@@ -769,7 +766,7 @@ def test_performance_rating_generator__prefits_context_coefficients_before_ratin
         column_names=cn,
         performance_predictor=predictor,
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
 
     calibrate_on_earlier_evidence(gen, df)
@@ -793,7 +790,6 @@ def test_team_rating_generator__rejects_new_performance_predictor_api():
             use_off_def_split=False,
             start_harcoded_start_rating=1000.0,
             rating_change_multiplier_offense=100.0,
-            rating_change_multiplier_defense=100.0,
         )
 
 
@@ -803,6 +799,8 @@ def test_performance_features__missing_or_non_numeric_raises():
         performance_column="perf",
         column_names=cn,
         performance_coefficients={"rating_difference": 0.0, "is_playoffs": 0.0},
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
     missing_df = pl.DataFrame(
         {
@@ -835,6 +833,8 @@ def test_performance_coefficients__built_ins_do_not_require_dataframe_columns():
         performance_column="perf",
         column_names=cn,
         performance_coefficients={"rating_difference": 0.0},
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
 
     df = pl.DataFrame(
@@ -878,7 +878,7 @@ def test_performance_rating_generator__linear_predictor_accepts_unbounded_perfor
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
 
     calibrate_on_earlier_evidence(gen, df)
@@ -902,7 +902,8 @@ def test_performance_rating_generator__sigmoid_predictor_rejects_unbounded_perfo
         performance_column="perf",
         column_names=cn,
         performance_predictor=PerformancePredictor(),
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
 
     # The target is consumed by the predictor-learning stage, which owns its domain.
@@ -938,7 +939,7 @@ def test_predicted_performance_optimizer__updates_intercept():
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
@@ -974,6 +975,7 @@ def test_predicted_performance_optimizer__supports_performance_rating_generator(
         performance_column="perf",
         column_names=cn,
         use_off_def_split=False,
+        rating_change_multiplier_offense=0.05,
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
@@ -1018,7 +1020,7 @@ def test_predicted_performance_optimizer__binomial_uses_prepared_numba_path(
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
 
     def fail_slow_transform(*_args, **_kwargs):
@@ -1076,7 +1078,7 @@ def _build_three_coefficient_optimizer():
             max_prediction=1.0,
         ),
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
     return gen, df
 
@@ -1132,7 +1134,7 @@ def test_predicted_performance_optimizer__fit_intercept_false_keeps_intercept():
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
@@ -1220,7 +1222,8 @@ def test_performance_rating_generator__prediction_samples_are_offense_only():
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
 
     gen.enable_prediction_sample_collection(True)
@@ -1260,7 +1263,8 @@ def test_performance_rating_generator__uses_compiled_prediction_without_sample_c
         performance_coefficients={"log_player_rating": 1.0, "is_home": 0.0},
         sigmoid=False,
         requires_centered_target_mean=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
 
     def fail_build_features(*_args, **_kwargs):
@@ -1316,7 +1320,7 @@ def test_performance_rating_generator__rejects_invalid_saved_compiled_predictor(
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
     calibrate_on_earlier_evidence(gen, train_df)
     gen.fit_transform(train_df)
@@ -1379,7 +1383,7 @@ def test_performance_rating_generator__uses_encoded_path_with_sample_collection(
         sigmoid=False,
         requires_centered_target_mean=False,
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
 
     def fail_build_features(*_args, **_kwargs):
@@ -1426,8 +1430,8 @@ def test_performance_rating_generator__encoded_path_supports_integer_ids():
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
         features_out=[RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED],
+        rating_change_multiplier_offense=0.05,
     )
 
     calibrate_on_earlier_evidence(gen, df)
@@ -1468,10 +1472,10 @@ def test_predicted_performance_optimizer__uses_encoded_sample_path(monkeypatch):
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
         start_use_league_quantile=True,
         start_league_quantile=0.25,
         start_max_days_ago_league_entities=1,
+        rating_change_multiplier_offense=0.05,
     )
 
     def fail_build_features(*_args, **_kwargs):
@@ -1521,7 +1525,7 @@ def test_predicted_performance_optimizer__uses_target_model_derivative():
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
@@ -1538,7 +1542,12 @@ def test_predicted_performance_optimizer__uses_target_model_derivative():
 
 def test_predicted_performance_optimizer__rejects_non_offense_sample_target():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
-    gen = PlayerPerformanceRatingGenerator(performance_column="perf", column_names=cn)
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
+    )
 
     with pytest.raises(ValueError, match="Only offense"):
         PredictedPerformanceOptimizer(gen, sample_target="defense")
@@ -1546,7 +1555,12 @@ def test_predicted_performance_optimizer__rejects_non_offense_sample_target():
 
 def test_predicted_performance_optimizer__uses_loss_specific_defaults():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
-    gen = PlayerPerformanceRatingGenerator(performance_column="perf", column_names=cn)
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
+    )
 
     weighted_mse = PredictedPerformanceOptimizer(gen)
     binomial = PredictedPerformanceOptimizer(gen, loss="binomial")
@@ -1582,7 +1596,8 @@ def test_predicted_performance_optimizer__keeps_best_loss_with_aggressive_step()
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
@@ -1624,7 +1639,7 @@ def test_predicted_performance_optimizer__returns_fitted_auto_target_model():
             requires_centered_target_mean=False,
         ),
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
@@ -1664,7 +1679,7 @@ def test_predicted_performance_optimizer__learns_context_feature_coefficient():
         performance_coefficients={"rating_difference": 0.0, "is_playoffs": 0.0},
         use_off_def_split=False,
         start_harcoded_start_rating=1000.0,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
@@ -1708,7 +1723,7 @@ def test_predicted_performance_optimizer__refines_prefit_context_coefficient():
         column_names=cn,
         performance_predictor=predictor,
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
@@ -1764,11 +1779,9 @@ def test_predicted_performance_optimizer__binomial_loss_learns_relative_context_
         performance_predictor=predictor,
         use_off_def_split=False,
         rating_change_multiplier_offense=0.0,
-        rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
         scale_participation_weights=False,
         auto_scale_participation_weights=False,
-        rating_mean_adjustment_enabled=False,
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
@@ -1813,7 +1826,6 @@ def test_performance_rating_generator__off_def_split_uses_continuous_defense_tar
         rating_change_multiplier_offense=0.0,
         rating_change_multiplier_defense=0.5,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
         features_out=[RatingKnownFeatures.PLAYER_DEF_RATING],
     )
 
@@ -1875,7 +1887,6 @@ def test_performance_rating_generator__retains_defense_only_state_between_matche
         rating_change_multiplier_offense=0.05,
         rating_change_multiplier_defense=0.05,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
         features_out=[RatingKnownFeatures.PLAYER_DEF_RATING],
     )
 
@@ -1938,7 +1949,6 @@ def test_performance_rating_generator__weights_defense_updates_by_position_group
             confidence_weight=0.0,
             scale_participation_weights=True,
             auto_scale_participation_weights=False,
-            rating_mean_adjustment_enabled=False,
             features_out=[RatingKnownFeatures.PLAYER_DEF_RATING],
             defense_position_group_column="defense_group",
             defense_participation_weight_multipliers={
@@ -2004,7 +2014,6 @@ def test_performance_rating_generator__declared_defense_target_ignores_non_parti
         rating_change_multiplier_offense=0.0,
         rating_change_multiplier_defense=0.5,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
         features_out=[RatingKnownFeatures.PLAYER_DEF_RATING],
     )
     calibrate_on_earlier_evidence(generator, frame)
@@ -2051,7 +2060,6 @@ def test_performance_rating_generator__update_never_overshoots_observation():
         rating_change_multiplier_offense=5.0,
         rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
         features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
     )
     calibrate_on_earlier_evidence(generator, frame)
@@ -2107,7 +2115,6 @@ def test_performance_rating_generator__precision_update_for_declared_position():
             confidence_weight=0.0,
             scale_participation_weights=True,
             auto_scale_participation_weights=False,
-            rating_mean_adjustment_enabled=False,
             features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
             offense_update_prior_strength=prior,
         )
@@ -2164,9 +2171,7 @@ def test_performance_rating_generator__rating_update_propagates_through_prior_gr
         use_off_def_split=False,
         start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.5,
-        rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
         features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
     )
 
@@ -2238,9 +2243,7 @@ def test_performance_rating_generator__relation_update_connects_opponents_of_opp
         use_off_def_split=False,
         start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.5,
-        rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
         features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
     )
 
@@ -2305,9 +2308,7 @@ def test_performance_rating_generator__schedule_overlap_propagates_external_shoc
         use_off_def_split=False,
         start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.5,
-        rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
         features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
     )
 
@@ -2374,9 +2375,7 @@ def test_performance_rating_generator__schedule_overlap_decay_reduces_stale_shoc
         use_off_def_split=False,
         start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.5,
-        rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
         features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
         rating_update_relation_mode="schedule_overlap",
         rating_update_propagation_strength=0.5,
@@ -2446,9 +2445,7 @@ def test_performance_rating_generator__schedule_overlap_gate_suppresses_local_re
         use_off_def_split=False,
         start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.5,
-        rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
         features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
         rating_update_relation_mode="schedule_overlap",
         rating_update_propagation_strength=0.5,
@@ -2635,7 +2632,6 @@ def test_performance_rating_generator__compiled_kernel_batches_shared_update_ids
         use_off_def_split=False,
         start_harcoded_start_rating=0.5,
         rating_change_multiplier_offense=0.2,
-        rating_change_multiplier_defense=0.2,
         non_predictor_features_out=[RatingKnownFeatures.PLAYER_RATING],
     )
 
@@ -2687,7 +2683,6 @@ def test_performance_rating_generator__offense_update_weight_multiplier_per_posi
             confidence_weight=0.0,
             scale_participation_weights=True,
             auto_scale_participation_weights=False,
-            rating_mean_adjustment_enabled=False,
             features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
             offense_update_participation_weight_multipliers=multipliers,
         )

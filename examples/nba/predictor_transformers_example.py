@@ -82,6 +82,8 @@ player_rating_generator = PlayerPerformanceRatingGenerator(
     requires_centered_target_mean=False,
     column_names=column_names,
     features_out=[RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED],
+    rating_change_multiplier_offense=0.05,
+    rating_change_multiplier_defense=0.05,
 )
 
 # Lag features: previous game stats

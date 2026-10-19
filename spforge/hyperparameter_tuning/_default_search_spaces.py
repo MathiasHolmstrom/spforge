@@ -228,6 +228,8 @@ def get_default_search_space(
     """
     if isinstance(rating_generator, PlayerPerformanceRatingGenerator):
         result = get_default_player_performance_rating_search_space()
+        if not rating_generator.use_off_def_split:
+            del result["rating_change_multiplier_defense"]
         if isinstance(rating_generator, StagedPlayerPerformanceRatingGenerator):
             result["anchor_rating_change_multiplier"] = ParamSpec(
                 param_type="float",
@@ -236,7 +238,10 @@ def get_default_search_space(
             )
         return result
     if isinstance(rating_generator, TeamRatingGenerator):
-        return get_default_team_rating_search_space()
+        result = get_default_team_rating_search_space()
+        if not rating_generator.use_off_def_split:
+            del result["rating_change_multiplier_defense"]
+        return result
     else:
         raise TypeError(
             f"Unsupported rating generator type: {type(rating_generator)}. "

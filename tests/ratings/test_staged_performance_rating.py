@@ -359,6 +359,8 @@ def test_market_anchor_rating_change_multiplier_must_be_valid(multiplier: float)
             anchor_probability_tolerance=0.0,
             post_match_performance_column="post_performance",
             post_match_participation_weight_column="actual",
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.05,
         )
 
 
@@ -702,6 +704,7 @@ def test_linear_team_pair_anchor_rejects_player_rating_terms() -> None:
             participation_weight="actual_weight",
             projected_participation_weight="projected",
         ),
+        rating_change_multiplier_offense=0.05,
     )
     frame = pl.DataFrame(
         {
@@ -1065,6 +1068,7 @@ def test_linear_entity_anchor_requires_player_rating_term() -> None:
             participation_weight="actual_weight",
             projected_participation_weight="projected",
         ),
+        rating_change_multiplier_offense=0.05,
     )
     frame = pl.DataFrame(
         {
@@ -1152,6 +1156,8 @@ def test_staged_market_column_that_is_a_prediction_term_stays_future_required() 
         ),
         output_suffix="goal_market",
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
     calibrate_on_earlier_evidence(generator, pl.DataFrame(rows))
     contract = generator.history_validation_contract
@@ -1232,6 +1238,8 @@ def test_staged_future_request_may_omit_unobserved_staged_columns() -> None:
         ),
         output_suffix="goal_market",
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
     frame = pl.DataFrame(rows)
     calibrate_on_earlier_evidence(generator, frame)

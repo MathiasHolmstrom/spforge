@@ -55,6 +55,8 @@ generator = TeamRatingGenerator(
         RatingKnownFeatures.OPPONENT_DEF_RATING_PROJECTED,
         RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED,
     ],
+    rating_change_multiplier_offense=50,
+    rating_change_multiplier_defense=50,
 )
 
 # Fit and transform (automatically converts game-level to game+team format)

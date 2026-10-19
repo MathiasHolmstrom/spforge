@@ -234,7 +234,6 @@ class PerformanceRatingCalibration:
     league_ratings: tuple[tuple[Any, float], ...]
     default_defense_start_rating: float
     defense_league_ratings: tuple[tuple[Any, float], ...]
-    rating_mean_adjustment_target: float
     scale_participation_weights: bool
     participation_weight_max: float | None
     projected_participation_weight_max: float | None
@@ -285,7 +284,6 @@ class PerformanceRatingCalibration:
         for name in (
             "default_start_rating",
             "default_defense_start_rating",
-            "rating_mean_adjustment_target",
         ):
             if not math.isfinite(getattr(self, name)):
                 raise ValueError(f"Calibration {name!r} must be finite")

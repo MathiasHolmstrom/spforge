@@ -82,7 +82,12 @@ def test_league_start_rating_optimizer__adjusts_team_leagues(use_polars):
     df = _team_df()
     if use_polars:
         df = pl.from_pandas(df)
-    generator = TeamRatingGenerator(performance_column="perf", column_names=cn)
+    generator = TeamRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
+    )
     optimizer = LeagueStartRatingOptimizer(
         rating_generator=generator,
         n_iterations=1,
@@ -120,9 +125,7 @@ def test_league_start_rating_optimizer__prepared_pprg_minimizes_cross_league_los
         start_use_league_quantile=False,
         use_off_def_split=False,
         rating_change_multiplier_offense=0.0,
-        rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
     )
     optimizer = LeagueStartRatingOptimizer(
         rating_generator=generator,
@@ -175,9 +178,7 @@ def _league_generator(start_league_ratings):
         start_use_league_quantile=False,
         use_off_def_split=False,
         rating_change_multiplier_offense=0.0,
-        rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
     )
 
 

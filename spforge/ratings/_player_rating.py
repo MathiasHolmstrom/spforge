@@ -33,7 +33,13 @@ from spforge.performance_transformers._performance_manager import (
     PerformanceManager,
     PerformanceWeightsManager,
 )
-from spforge.ratings._base import RatingGenerator, RatingKnownFeatures, RatingUnknownFeatures
+from spforge.ratings._base import (
+    RatingGenerator,
+    RatingKnownFeatures,
+    RatingUnknownFeatures,
+    required_update_multiplier,
+    resolve_defense_update_multiplier,
+)
 from spforge.ratings._compiled_performance_predictor import (
     EXPECTATION_POSTERIOR_STATS,
     CompiledPerformancePredictor,
@@ -339,8 +345,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             "difference", "mean", "ignore_opponent", "linear_difference"
         ] = "difference",
         use_off_def_split: bool = True,
-        rating_change_multiplier_offense: float = 50,
-        rating_change_multiplier_defense: float = 50,
+        rating_change_multiplier_offense: float | None = None,
+        rating_change_multiplier_defense: float | None = None,
         confidence_days_ago_multiplier: float = 0.06,
         confidence_max_days: int = 90,
         confidence_value_denom: float = 140,
@@ -369,10 +375,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         output_suffix: str | None = None,
         scale_participation_weights: bool = False,
         auto_scale_participation_weights: bool = True,
-        rating_mean_adjustment_enabled: bool | None = None,
-        rating_mean_adjustment_target: float | None = None,
-        rating_mean_adjustment_check_frequency: int = 50,
-        rating_mean_adjustment_active_days: int = 250,
         defense_performance_column: str | None = None,
         defense_position_group_column: str | None = None,
         defense_participation_weight_multipliers: dict[str, float] | None = None,
@@ -393,8 +395,12 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             performance_column=performance_column,
             column_names=column_names,
             output_suffix=output_suffix,
-            rating_change_multiplier_offense=rating_change_multiplier_offense,
-            rating_change_multiplier_defense=rating_change_multiplier_defense,
+            rating_change_multiplier_offense=required_update_multiplier(
+                rating_change_multiplier_offense, "rating_change_multiplier_offense"
+            ),
+            rating_change_multiplier_defense=resolve_defense_update_multiplier(
+                rating_change_multiplier_defense, use_off_def_split=use_off_def_split
+            ),
             confidence_days_ago_multiplier=confidence_days_ago_multiplier,
             confidence_max_days=confidence_max_days,
             confidence_value_denom=confidence_value_denom,
@@ -485,25 +491,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
         self._player_off_ratings: dict[str, PlayerRating] = {}
         self._player_def_ratings: dict[str, PlayerRating] = {}
-
-        if rating_mean_adjustment_enabled is not None:
-            self._rating_mean_adjustment_enabled = bool(rating_mean_adjustment_enabled)
-        else:
-            # Disable by default for ignore_opponent predictor
-            self._rating_mean_adjustment_enabled = performance_predictor != "ignore_opponent"
-        self._rating_mean_adjustment_check_frequency = int(rating_mean_adjustment_check_frequency)
-        self._rating_mean_adjustment_active_days = int(rating_mean_adjustment_active_days)
-        self._matches_since_last_adjustment_check: int = 0
-
-        if rating_mean_adjustment_target is not None:
-            self._rating_mean_adjustment_target = float(rating_mean_adjustment_target)
-        elif self.start_hardcoded_start_rating is not None:
-            self._rating_mean_adjustment_target = float(self.start_hardcoded_start_rating)
-        elif self.start_league_ratings:
-            league_vals = list(self.start_league_ratings.values())
-            self._rating_mean_adjustment_target = sum(league_vals) / len(league_vals)
-        else:
-            self._rating_mean_adjustment_target = 1000.0
 
         self.defense_performance_column = defense_performance_column
         self.defense_position_group_column = defense_position_group_column
@@ -602,6 +589,36 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         )
         if self._defense_performance_manager:
             self.defense_performance_column = self._defense_performance_manager.performance_column
+        if not self.use_off_def_split:
+            declared_defense = {
+                "defense_performance_column": self.defense_performance_column is not None,
+                "defense_position_group_column": self.defense_position_group_column is not None,
+                "defense_participation_weight_multipliers": bool(
+                    self.defense_participation_weight_multipliers
+                ),
+                "defense_update_participation_weight_multipliers": bool(
+                    self.defense_update_participation_weight_multipliers
+                ),
+                "defense_projection_participation_weight_multipliers": bool(
+                    self.defense_projection_participation_weight_multipliers
+                ),
+                "defense_event_credit_column": self.defense_event_credit_column is not None,
+                "defense_event_credit_multiplier": self.defense_event_credit_multiplier != 0.0,
+                "auto_scale_defense_performance": self.auto_scale_defense_performance,
+                "defense_performance_weights": bool(self.defense_performance_weights),
+                "defense_lower_is_better": self.defense_lower_is_better,
+                "start_defense_league_ratings": start_defense_league_ratings is not None,
+                "start_defense_league_quantile": start_defense_league_quantile is not None,
+                "start_defense_harcoded_start_rating": start_defense_harcoded_start_rating
+                is not None,
+                "start_defense_newcomer_experience_games": start_defense_newcomer_experience_games
+                != 0,
+            }
+            if declared := sorted(name for name, given in declared_defense.items() if given):
+                raise ValueError(
+                    "A rating without the offense/defense split (use_off_def_split=False) has one "
+                    f"state per entity and no defense; remove {declared}"
+                )
 
         self.start_rating_generator = StartRatingGenerator(
             league_ratings=self.start_league_ratings,
@@ -757,7 +774,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         """Clear all accumulated rating state for re-processing."""
         self._player_off_ratings = {}
         self._player_def_ratings = {}
-        self._matches_since_last_adjustment_check = 0
         self.start_rating_generator.reset()
         self._performance_predictor.reset()
 
@@ -1646,8 +1662,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             PerformancePredictor | Literal["difference", "mean", "ignore_opponent"] | None
         ) = None,
         use_off_def_split: bool = True,
-        rating_change_multiplier_offense: float = 0.05,
-        rating_change_multiplier_defense: float = 0.05,
+        rating_change_multiplier_offense: float | None = None,
+        rating_change_multiplier_defense: float | None = None,
         confidence_days_ago_multiplier: float = 0.06,
         confidence_max_days: int = 90,
         confidence_value_denom: float = 140,
@@ -1678,10 +1694,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         output_suffix: str | None = None,
         scale_participation_weights: bool = False,
         auto_scale_participation_weights: bool = True,
-        rating_mean_adjustment_enabled: bool = False,
-        rating_mean_adjustment_target: float | None = None,
-        rating_mean_adjustment_check_frequency: int = 50,
-        rating_mean_adjustment_active_days: int = 250,
         defense_performance_column: str | None = None,
         extra_granularity: list[str] | None = None,
         performance_coefficients: Mapping[str, float] | None = None,
@@ -1710,7 +1722,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         selection_evidence: PerformanceRatingSelectionEvidence | None = None,
         **kwargs: Any,
     ):
-        self._performance_rating_mean_target_explicit = rating_mean_adjustment_target is not None
         self._calibration_state: PerformanceRatingCalibration | None = None
         self._selection_evidence: PerformanceRatingSelectionEvidence | None = None
         unsupported_transform_args = {
@@ -1736,8 +1747,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             auto_scale_performance=False,
             performance_predictor="difference",
             use_off_def_split=use_off_def_split,
-            rating_change_multiplier_offense=rating_change_multiplier_offense,
-            rating_change_multiplier_defense=rating_change_multiplier_defense,
+            rating_change_multiplier_offense=required_update_multiplier(
+                rating_change_multiplier_offense, "rating_change_multiplier_offense"
+            ),
+            rating_change_multiplier_defense=resolve_defense_update_multiplier(
+                rating_change_multiplier_defense, use_off_def_split=use_off_def_split
+            ),
             confidence_days_ago_multiplier=confidence_days_ago_multiplier,
             confidence_max_days=confidence_max_days,
             confidence_value_denom=confidence_value_denom,
@@ -1768,10 +1783,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             output_suffix=output_suffix,
             scale_participation_weights=scale_participation_weights,
             auto_scale_participation_weights=auto_scale_participation_weights,
-            rating_mean_adjustment_enabled=rating_mean_adjustment_enabled,
-            rating_mean_adjustment_target=rating_mean_adjustment_target,
-            rating_mean_adjustment_check_frequency=rating_mean_adjustment_check_frequency,
-            rating_mean_adjustment_active_days=rating_mean_adjustment_active_days,
             defense_performance_column=defense_performance_column,
             auto_scale_defense_performance=False,
             defense_performance_weights=None,
@@ -1817,6 +1828,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._performance_mean_ratings: list[float] = []
         self._compiled_performance_predictor: CompiledPerformancePredictor | None = None
         self._array_player_state = ArrayPlayerRatingState()
+        if not self.use_off_def_split:
+            self._array_player_state.share_defense_with_offense()
         self.rating_reversion_period_column = rating_reversion_period_column
         self.rating_reversion_count_column = rating_reversion_count_column
         self.rating_reversion_retention = float(rating_reversion_retention)
@@ -1896,6 +1909,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if "_player_current_leagues" not in state:
             # Released before league propagation: its state never used it.
             self._player_current_leagues = {}
+        if not self.use_off_def_split and self._array_player_state.has_defense_state:
+            # Saved before a rating without the split had one state: its
+            # defense arrays were never read by the offense rating, so the
+            # rating is its offense state.
+            self._array_player_state.share_defense_with_offense()
 
     @property
     def calibration_state(self) -> PerformanceRatingCalibration | None:
@@ -2134,7 +2152,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             defense_league_ratings=tuple(
                 self.defense_start_rating_generator.league_ratings.items()
             ),
-            rating_mean_adjustment_target=self._rating_mean_adjustment_target,
             scale_participation_weights=self.scale_participation_weights,
             participation_weight_max=self._participation_weight_max,
             projected_participation_weight_max=self._projected_participation_weight_max,
@@ -2199,7 +2216,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             state.default_defense_start_rating
         )
         self.defense_start_rating_generator.league_ratings = dict(state.defense_league_ratings)
-        self._rating_mean_adjustment_target = state.rating_mean_adjustment_target
         self.scale_participation_weights = state.scale_participation_weights
         self._participation_weight_max = state.participation_weight_max
         self._projected_participation_weight_max = state.projected_participation_weight_max
@@ -2237,7 +2253,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 "default_defense_start_rating",
                 self.defense_start_rating_generator.default_start_rating,
             ),
-            ("rating_mean_adjustment_target", self._rating_mean_adjustment_target),
             ("scale_participation_weights", self.scale_participation_weights),
             ("participation_weight_max", self._participation_weight_max),
             ("projected_participation_weight_max", self._projected_participation_weight_max),
@@ -2513,15 +2528,31 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def _new_encoded_rating_state(self, n_players: int) -> EncodedRatingState:
         state_size = max(16, n_players)
         offense_start_rating = float(self.start_rating_generator.default_start_rating)
+        off_ratings = np.full(state_size, offense_start_rating, dtype=np.float64)
+        off_confidence = np.zeros(state_size, dtype=np.float64)
+        off_games = np.zeros(state_size, dtype=np.float64)
+        off_last_day = np.full(state_size, -1, dtype=np.int64)
+        if not self.use_off_def_split:
+            # One state per player: the defense arrays are the offense arrays.
+            return EncodedRatingState(
+                off_ratings=off_ratings,
+                def_ratings=off_ratings,
+                off_confidence=off_confidence,
+                def_confidence=off_confidence,
+                off_games=off_games,
+                def_games=off_games,
+                off_last_day=off_last_day,
+                def_last_day=off_last_day,
+            )
         defense_start_rating = float(self.defense_start_rating_generator.default_start_rating)
         return EncodedRatingState(
-            off_ratings=np.full(state_size, offense_start_rating, dtype=np.float64),
+            off_ratings=off_ratings,
             def_ratings=np.full(state_size, defense_start_rating, dtype=np.float64),
-            off_confidence=np.zeros(state_size, dtype=np.float64),
+            off_confidence=off_confidence,
             def_confidence=np.zeros(state_size, dtype=np.float64),
-            off_games=np.zeros(state_size, dtype=np.float64),
+            off_games=off_games,
             def_games=np.zeros(state_size, dtype=np.float64),
-            off_last_day=np.full(state_size, -1, dtype=np.int64),
+            off_last_day=off_last_day,
             def_last_day=np.full(state_size, -1, dtype=np.int64),
         )
 
@@ -2800,7 +2831,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 self.column_names.projected_participation_weight
             ),
             rating_change_multiplier_offense=self.rating_change_multiplier_offense,
-            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
+            rating_change_multiplier_defense=self._defense_update_multiplier,
             min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
             confidence_value_denom=self.confidence_value_denom,
             confidence_weight=self.confidence_weight,
@@ -2968,7 +2999,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 self.column_names.projected_participation_weight
             ),
             rating_change_multiplier_offense=self.rating_change_multiplier_offense,
-            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
+            rating_change_multiplier_defense=self._defense_update_multiplier,
             min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
             confidence_value_denom=self.confidence_value_denom,
             confidence_weight=self.confidence_weight,
@@ -2990,7 +3021,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
     def _reset_rating_state(self) -> None:
         super()._reset_rating_state()
-        self._array_player_state.reset()
+        self._array_player_state.reset(defense_state=self.use_off_def_split)
         self._array_period_reversion_state = None
         self._rating_reversion_period_codes = {}
         self._player_current_leagues = {}
@@ -3098,8 +3129,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
         has_row_level_projected_weights = bool(cn.projected_participation_weight)
         unsupported: list[str] = []
-        if self._rating_mean_adjustment_enabled:
-            unsupported.append("rating_mean_adjustment_enabled")
         if self.start_rating_generator.team_weight != 0:
             unsupported.append("start_team_weight")
         if has_playing_time_maps and not has_row_level_projected_weights:
@@ -3365,7 +3394,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             use_off_def_split=self.use_off_def_split,
             use_projected_participation_weight=bool(cn.projected_participation_weight),
             rating_change_multiplier_offense=self.rating_change_multiplier_offense,
-            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
+            rating_change_multiplier_defense=self._defense_update_multiplier,
             min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
             confidence_value_denom=self.confidence_value_denom,
             confidence_weight=self.confidence_weight,
@@ -3800,7 +3829,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         player_indices, n_players = densify_nonnegative_indices(player_indices)
         n_teams = int(np.max(team_codes)) + 1 if team_codes.size else 0
         state = self._array_player_state
-        state.reset()
+        state.reset(defense_state=self.use_off_def_split)
         state._grow(max(16, n_players))
         state.ids = [""] * n_players
         for player_index, player_id in zip(
@@ -3977,7 +4006,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             use_off_def_split=self.use_off_def_split,
             use_projected_participation_weight=bool(cn.projected_participation_weight),
             rating_change_multiplier_offense=self.rating_change_multiplier_offense,
-            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
+            rating_change_multiplier_defense=self._defense_update_multiplier,
             min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
             confidence_value_denom=self.confidence_value_denom,
             confidence_weight=self.confidence_weight,
@@ -4291,7 +4320,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             use_off_def_split=self.use_off_def_split,
             use_projected_participation_weight=bool(cn.projected_participation_weight),
             rating_change_multiplier_offense=self.rating_change_multiplier_offense,
-            rating_change_multiplier_defense=self.rating_change_multiplier_defense,
+            rating_change_multiplier_defense=self._defense_update_multiplier,
             min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
             confidence_value_denom=self.confidence_value_denom,
             confidence_weight=self.confidence_weight,
@@ -4413,22 +4442,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             float(generator.league_ratings.get(league, generator.default_start_rating))
             for generator in (self.start_rating_generator, self.defense_start_rating_generator)
         )
-
-    def _apply_array_rating_mean_adjustment(self, current_day_number: int) -> None:
-        if not self._rating_mean_adjustment_enabled:
-            return
-        state = self._array_player_state
-        active_mask = (state.off_last_day >= 0) & (
-            current_day_number - state.off_last_day <= self._rating_mean_adjustment_active_days
-        )
-        if not bool(np.any(active_mask)):
-            return
-        current_mean = float(
-            np.mean((state.off_rating[active_mask] + state.def_rating[active_mask]) / 2)
-        )
-        adjustment = float(self._rating_mean_adjustment_target - current_mean)
-        state.off_rating[active_mask] += adjustment
-        state.def_rating[active_mask] += adjustment
 
     def _sync_array_ratings_to_public(self) -> None:
         self._player_off_ratings, self._player_def_ratings = (  # type: ignore[assignment]
@@ -4789,8 +4802,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             performance_column=self.performance_column,
             generator=self.start_rating_generator,
         )
-        if not self._performance_rating_mean_target_explicit:
-            self._rating_mean_adjustment_target = overall_mean
         self._performance_predictor.reference_rating = overall_mean
 
         if self.use_off_def_split and self.defense_performance_column:
@@ -4841,8 +4852,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             return
         self.start_rating_generator.default_start_rating = float(default_start)
         self._performance_predictor.reference_rating = float(default_start)
-        if not self._performance_rating_mean_target_explicit:
-            self._rating_mean_adjustment_target = float(default_start)
         defense_default = self.start_defense_hardcoded_start_rating
         if defense_default is None and self.start_defense_league_ratings:
             defense_values = list(self.start_defense_league_ratings.values())
@@ -5280,9 +5289,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             post_match_performance_valid=np.isfinite(post_performance),
             post_match_participation_weight=post_weight,
             post_match_rating_change_multiplier=float(self.rating_change_multiplier_offense),
-            post_match_rating_change_multiplier_defense=float(
-                self.rating_change_multiplier_defense
-            ),
+            post_match_rating_change_multiplier_defense=float(self._defense_update_multiplier),
             **kwargs,
         )
 

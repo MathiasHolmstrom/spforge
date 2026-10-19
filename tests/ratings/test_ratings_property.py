@@ -71,6 +71,8 @@ class TestTeamRatingsProperty:
             performance_column="won",
             column_names=team_column_names,
             confidence_weight=0.0,
+            rating_change_multiplier_offense=50,
+            rating_change_multiplier_defense=50,
         )
         gen.fit_transform(team_df)
 
@@ -98,6 +100,8 @@ class TestTeamRatingsProperty:
         gen = TeamRatingGenerator(
             performance_column="won",
             column_names=team_column_names,
+            rating_change_multiplier_offense=50,
+            rating_change_multiplier_defense=50,
         )
 
         assert gen.team_ratings == {}
@@ -108,6 +112,8 @@ class TestPlayerRatingsProperty:
         gen = PlayerPerformanceRatingGenerator(
             performance_column="perf",
             column_names=player_column_names,
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.05,
         )
         calibrate_on_earlier_evidence(gen, player_df)
         gen.fit_transform(player_df)
@@ -140,6 +146,8 @@ class TestPlayerRatingsProperty:
         gen = PlayerPerformanceRatingGenerator(
             performance_column="perf",
             column_names=player_column_names,
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.05,
         )
 
         assert gen.player_ratings == {}
@@ -175,6 +183,7 @@ def test_player_confidence__uses_informative_participation_weight(library):
         "performance_column": "perf",
         "column_names": column_names,
         "use_off_def_split": False,
+        "rating_change_multiplier_offense": 0.05,
         "confidence_days_ago_multiplier": 0.01,
         "confidence_max_days": 90,
     }
@@ -215,6 +224,8 @@ def test_player_confidence__tracks_offense_and_defense_exposure_separately(libra
         performance_column="perf",
         column_names=column_names,
         use_off_def_split=True,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
 
     calibrate_on_earlier_evidence(generator, df)

@@ -41,6 +41,8 @@ def basic_rating_generator(column_names):
             RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED,
             RatingKnownFeatures.OPPONENT_DEF_RATING_PROJECTED,
         ],
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
 
@@ -57,6 +59,8 @@ def test_init_when_output_suffix_is_provided_then_it_is_applied_to_column_names(
         performance_column="won",
         column_names=column_names,
         output_suffix=suffix,
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     if suffix:
@@ -104,6 +108,7 @@ def test_fit_transform_when_team_performance_varies_then_rating_changes_accordin
         confidence_weight=0.0,
         rating_change_multiplier_offense=50.0,
         output_suffix="",
+        rating_change_multiplier_defense=50,
     )
 
     df = pl.DataFrame(
@@ -253,6 +258,8 @@ def test_fit_transform_when_called_then_output_contains_requested_features(colum
             RatingKnownFeatures.TEAM_DEF_RATING_PROJECTED,
         ],
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     df = pl.DataFrame(
@@ -373,6 +380,7 @@ def test_fit_transform_when_difference_predictor_used_then_rating_changes_reflec
         confidence_weight=0.0,
         rating_change_multiplier_offense=50.0,
         output_suffix="",
+        rating_change_multiplier_defense=50,
     )
 
     for i in range(5):
@@ -408,6 +416,7 @@ def test_fit_transform_when_difference_predictor_used_then_rating_changes_reflec
         confidence_weight=0.0,
         rating_change_multiplier_offense=50.0,
         output_suffix="",
+        rating_change_multiplier_defense=50,
     )
 
     for i in range(5):
@@ -456,6 +465,7 @@ def test_fit_transform_when_mean_predictor_used_then_prediction_reflects_mean_vs
         confidence_weight=0.0,
         rating_change_multiplier_offense=50.0,
         output_suffix="",
+        rating_change_multiplier_defense=50,
     )
 
     # Incremental fits must be chronological: team_a's wins (Jan 1-3) precede
@@ -514,6 +524,7 @@ def test_fit_transform_when_reference_rating_predictor_used_then_opponent_rating
         confidence_weight=0.0,
         rating_change_multiplier_offense=50.0,
         output_suffix="",
+        rating_change_multiplier_defense=50,
     )
     predictor = generator._performance_predictor
 
@@ -538,6 +549,7 @@ def test_fit_transform_when_prediction_would_exceed_bounds_then_it_is_clamped_to
         confidence_weight=0.0,
         rating_change_multiplier_offense=50.0,
         output_suffix="",
+        rating_change_multiplier_defense=50,
     )
 
     mocked = MagicMock()
@@ -600,6 +612,8 @@ def test_fit_transform_when_rating_difference_requested_then_it_is_calculated_co
             RatingKnownFeatures.OPPONENT_RATING_PROJECTED,
         ],
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     # Mock the performance predictor used inside _calculate_ratings
@@ -648,6 +662,8 @@ def test_fit_transform_when_rating_mean_requested_then_it_is_calculated_correctl
             RatingKnownFeatures.OPPONENT_RATING_PROJECTED,
         ],
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     df = pl.DataFrame(
@@ -692,6 +708,8 @@ def test_fit_transform_when_individual_rating_features_requested_then_they_appea
         column_names=column_names,
         features_out=[feature],
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     df = pl.DataFrame(
@@ -738,6 +756,8 @@ def test_fit_transform_when_performance_mean_out_of_range_then_error_is_raised(c
         performance_column="won",
         column_names=column_names,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     df = pl.DataFrame(
@@ -763,6 +783,8 @@ def test_fit_transform_when_performance_out_of_range_then_error_is_raised(column
         performance_column="won",
         column_names=column_names,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     df = pl.DataFrame(
@@ -791,6 +813,8 @@ def test_fit_transform_when_performance_is_null_then_no_rating_change(column_nam
         confidence_weight=0.0,
         output_suffix="",
         features_out=[RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED],
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     # Match 1: team_a perf=0.6, team_b perf=0.4
@@ -845,6 +869,8 @@ def test_fit_transform_when_performance_is_null_then_no_rating_change(column_nam
         confidence_weight=0.0,
         output_suffix="",
         features_out=[RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED],
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
     result_low = gen_low.fit_transform(df_with_low_perf)
 
@@ -878,6 +904,8 @@ def test_incremental_fit_transform_when_auto_scale_performance_then_uses_correct
         confidence_weight=0.0,
         output_suffix="",
         auto_scale_performance=True,
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     # fit_transform with valid performance values
@@ -941,6 +969,7 @@ def test_fit_transform_when_confidence_weight_varies_then_new_teams_have_differe
         rating_change_multiplier_offense=50.0,
         start_team_rating=1000.0,
         output_suffix="",
+        rating_change_multiplier_defense=50,
     )
 
     for match_num in range(1, 11):
@@ -1045,6 +1074,8 @@ def test_fit_transform_when_days_between_matches_increase_then_confidence_decrea
         column_names=column_names,
         confidence_days_ago_multiplier=0.06,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     df1 = pl.DataFrame(
@@ -1163,6 +1194,8 @@ def test_fit_transform_when_same_update_match_id_then_updates_are_batched(column
         column_names=column_names,
         confidence_weight=0.0,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     cn = ColumnNames(
@@ -1208,6 +1241,8 @@ def test_fit_transform_when_different_update_match_ids_then_updates_applied_sepa
         start_team_rating=1000.0,
         confidence_weight=0.0,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     cn = ColumnNames(
@@ -1254,6 +1289,8 @@ def test_fit_transform_when_opponent_rating_requested_then_it_uses_opponent_def_
             RatingKnownFeatures.OPPONENT_DEF_RATING_PROJECTED,
         ],
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     df = pl.DataFrame(
@@ -1291,6 +1328,8 @@ def test_fit_transform_when_team_rating_projected_requested_then_it_equals_team_
             RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED,
         ],
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     df = pl.DataFrame(
@@ -1381,6 +1420,8 @@ def test_incremental_fit_with_unknown_performance_then_no_rating_change(column_n
         start_team_rating=1000.0,
         confidence_weight=0.0,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     fit_df = pl.DataFrame(
@@ -1503,6 +1544,8 @@ def test_future_transform_when_called_with_different_df_types_then_works_correct
         performance_column="won",
         column_names=column_names,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     fit_df = pl.DataFrame(
@@ -1539,6 +1582,8 @@ def test_future_transform_when_called_without_performance_column_then_works_corr
         column_names=column_names,
         output_suffix="",
         features_out=[RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED],
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     fit_df = pl.DataFrame(
@@ -1581,6 +1626,8 @@ def test_incremental_fit_transform_vs_future_transform_when_same_match_then_fit_
         start_team_rating=1000.0,
         confidence_weight=0.0,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     generator2 = TeamRatingGenerator(
@@ -1589,6 +1636,8 @@ def test_incremental_fit_transform_vs_future_transform_when_same_match_then_fit_
         start_team_rating=1000.0,
         confidence_weight=0.0,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     historical_df = pl.DataFrame(
@@ -1642,6 +1691,8 @@ def test_incremental_fit_vs_future_transform_when_performance_unknown_then_no_ra
         confidence_weight=0.0,
         output_suffix="",
         features_out=[RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED],
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     fit_df = pl.DataFrame(
@@ -1702,6 +1753,8 @@ def test_incremental_fit_transform_vs_future_transform_when_games_played_then_fi
         start_team_rating=1000.0,
         confidence_weight=0.0,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     generator2 = TeamRatingGenerator(
@@ -1710,6 +1763,8 @@ def test_incremental_fit_transform_vs_future_transform_when_games_played_then_fi
         start_team_rating=1000.0,
         confidence_weight=0.0,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     historical_df = pl.DataFrame(
@@ -1763,6 +1818,8 @@ def test_incremental_fit_transform_vs_future_transform_when_confidence_changes_t
         start_team_rating=1000.0,
         confidence_weight=0.0,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     generator2 = TeamRatingGenerator(
@@ -1771,6 +1828,8 @@ def test_incremental_fit_transform_vs_future_transform_when_confidence_changes_t
         start_team_rating=1000.0,
         confidence_weight=0.0,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     historical_df = pl.DataFrame(
@@ -1826,6 +1885,8 @@ def test_incremental_fit_transform_vs_future_transform_when_predictions_calculat
         confidence_weight=0.0,
         output_suffix="",
         features_out=[RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED],
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     generator2 = TeamRatingGenerator(
@@ -1835,6 +1896,8 @@ def test_incremental_fit_transform_vs_future_transform_when_predictions_calculat
         confidence_weight=0.0,
         output_suffix="",
         features_out=[RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED],
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     historical_df = pl.DataFrame(
@@ -1926,6 +1989,8 @@ def test_fit_transform_when_date_formats_vary_then_processes_successfully(
         confidence_weight=0.0,
         output_suffix="",
         auto_scale_performance=True,
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     dates = [1, 2]
@@ -1967,6 +2032,8 @@ def test_incremental_fit_transform_when_date_formats_vary_then_processes_success
         start_team_rating=1000.0,
         confidence_weight=0.0,
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     fit_df = pl.DataFrame(
@@ -2023,6 +2090,8 @@ def test_future_transform_when_date_formats_vary_then_processes_successfully(
         output_suffix="",
         auto_scale_performance=True,
         features_out=[RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED],
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     fit_df = pl.DataFrame(
@@ -2083,6 +2152,8 @@ def test_fit_transform_when_dates_span_multiple_months_then_day_number_increment
         confidence_weight=0.0,
         output_suffix="",
         auto_scale_performance=True,
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     df = pl.DataFrame(
@@ -2118,6 +2189,8 @@ def test_fit_transform_when_single_date_then_day_number_is_one(column_names):
         confidence_weight=0.0,
         output_suffix="",
         auto_scale_performance=True,
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     df = pl.DataFrame(
@@ -2231,7 +2304,9 @@ def test_team_rating_features_out_combinations(
         features_out=features_out,
         non_predictor_features_out=non_predictor_features_out,
         output_suffix=output_suffix,
-        confidence_weight=0.0,  # Disable confidence for simpler testing
+        confidence_weight=0.0,
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,  # Disable confidence for simpler testing
     )
     result = gen.fit_transform(sample_team_df)
 
@@ -2268,6 +2343,8 @@ def test_team_rating_suffix_applied_to_all_features(column_names, sample_team_df
         non_predictor_features_out=non_predictor,
         output_suffix=output_suffix,
         confidence_weight=0.0,
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
     result = gen.fit_transform(sample_team_df)
 
@@ -2306,6 +2383,8 @@ def test_team_rating_only_requested_features_present(column_names, sample_team_d
         non_predictor_features_out=None,
         output_suffix=None,
         confidence_weight=0.0,
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
     result = gen.fit_transform(sample_team_df)
 
@@ -2348,6 +2427,8 @@ def test_team_rating_combined_features_out_and_non_predictor(column_names, sampl
         ],
         output_suffix=None,
         confidence_weight=0.0,
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
     result = gen.fit_transform(sample_team_df)
 
@@ -2374,6 +2455,8 @@ def test_team_rating_backward_compat_team_rating_projected(column_names, sample_
         features_out=[RatingKnownFeatures.TEAM_RATING_PROJECTED],
         output_suffix=None,
         confidence_weight=0.0,
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
     result = gen.fit_transform(sample_team_df)
 
@@ -2547,6 +2630,8 @@ def test_TeamRatingGenerator__fit_transform_with_GameColumnNames(df_type):
             RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED,
             RatingKnownFeatures.OPPONENT_DEF_RATING_PROJECTED,
         ],
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     result_df = generator.fit_transform(game_df)
@@ -2609,6 +2694,8 @@ def test_TeamRatingGenerator__future_transform_with_GameColumnNames(df_type):
         auto_scale_performance=True,
         output_suffix="",
         features_out=[RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED],
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     # Fit on training data
@@ -2669,6 +2756,8 @@ def test_TeamRatingGenerator__with_GameColumnNames_multiple_performance_columns(
         ],
         output_suffix="",
         features_out=[RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED],
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     result_df = generator.fit_transform(game_df)
@@ -2745,6 +2834,8 @@ def test_TeamRatingGenerator__with_GameColumnNames_verifies_weighted_performance
             ColumnWeight(name="assists", weight=0.1, lower_is_better=False),
         ],
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     generator_points_heavy.fit_transform(game_df)
@@ -2769,6 +2860,8 @@ def test_TeamRatingGenerator__with_GameColumnNames_verifies_weighted_performance
             ColumnWeight(name="assists", weight=0.9, lower_is_better=False),
         ],
         output_suffix="",
+        rating_change_multiplier_offense=50,
+        rating_change_multiplier_defense=50,
     )
 
     generator_assists_heavy.fit_transform(game_df)
@@ -2824,6 +2917,7 @@ def test_plus_minus_team_diff_positive_next_match(column_names):
         auto_scale_performance=True,
         use_off_def_split=False,
         features_out=[RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED],
+        rating_change_multiplier_offense=50,
     )
     res = generator.fit_transform(df)
 
@@ -2867,6 +2961,7 @@ def test_plus_minus_future_transform_team_diff(column_names):
         auto_scale_performance=True,
         use_off_def_split=False,
         features_out=[RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED],
+        rating_change_multiplier_offense=50,
     )
     generator.fit_transform(fit_df)
     res = generator.future_transform(future_df)
@@ -2896,6 +2991,8 @@ class TestLazyFrameSupport:
             performance_column="won",
             column_names=column_names,
             auto_scale_performance=True,
+            rating_change_multiplier_offense=50,
+            rating_change_multiplier_defense=50,
         )
         result = gen.fit_transform(df.lazy())
         assert isinstance(result, pl.LazyFrame)
@@ -2915,6 +3012,8 @@ class TestLazyFrameSupport:
             performance_column="won",
             column_names=column_names,
             auto_scale_performance=True,
+            rating_change_multiplier_offense=50,
+            rating_change_multiplier_defense=50,
         )
         eager_result = gen_eager.fit_transform(df)
 
@@ -2922,6 +3021,8 @@ class TestLazyFrameSupport:
             performance_column="won",
             column_names=column_names,
             auto_scale_performance=True,
+            rating_change_multiplier_offense=50,
+            rating_change_multiplier_defense=50,
         )
         lazy_result = gen_lazy.fit_transform(df.lazy())
         assert isinstance(lazy_result, pl.LazyFrame)
@@ -2953,6 +3054,8 @@ class TestLazyFrameSupport:
             performance_column="won",
             column_names=column_names,
             auto_scale_performance=True,
+            rating_change_multiplier_offense=50,
+            rating_change_multiplier_defense=50,
         )
         gen.fit_transform(df)
 
@@ -2976,6 +3079,8 @@ class TestLazyFrameSupport:
             performance_column="won",
             column_names=column_names,
             auto_scale_performance=True,
+            rating_change_multiplier_offense=50,
+            rating_change_multiplier_defense=50,
         )
         gen.fit_transform(df)
 

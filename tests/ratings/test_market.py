@@ -62,6 +62,8 @@ def test_default_search_space_includes_staged_market_update_rate() -> None:
             match_id="match_id",
             start_date="date",
         ),
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
 
     rate = get_default_search_space(generator)["anchor_rating_change_multiplier"]
