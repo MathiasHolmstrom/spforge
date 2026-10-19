@@ -49,6 +49,7 @@ from spforge.ratings._compiled_performance_predictor import (
     build_match_side_spans,
     build_prediction_sample_arrays,
     densify_nonnegative_indices,
+    new_population_anchor,
     posterior_expected_offense,
     run_historical_rating_kernel,
     run_staged_historical_rating_kernel,
@@ -375,6 +376,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         output_suffix: str | None = None,
         scale_participation_weights: bool = False,
         auto_scale_participation_weights: bool = True,
+        rating_mean_adjustment_enabled: bool = False,
+        rating_mean_adjustment_target: float | None = None,
+        rating_mean_adjustment_check_frequency: int = 50,
+        rating_mean_adjustment_active_days: int = 250,
         defense_performance_column: str | None = None,
         defense_position_group_column: str | None = None,
         defense_participation_weight_multipliers: dict[str, float] | None = None,
@@ -491,6 +496,14 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
         self._player_off_ratings: dict[str, PlayerRating] = {}
         self._player_def_ratings: dict[str, PlayerRating] = {}
+
+        self._rating_mean_adjustment_enabled = bool(rating_mean_adjustment_enabled)
+        self._rating_mean_adjustment_target = (
+            None if rating_mean_adjustment_target is None else float(rating_mean_adjustment_target)
+        )
+        self._rating_mean_adjustment_check_frequency = int(rating_mean_adjustment_check_frequency)
+        self._rating_mean_adjustment_active_days = int(rating_mean_adjustment_active_days)
+        self._population_anchor: np.ndarray | None = None
 
         self.defense_performance_column = defense_performance_column
         self.defense_position_group_column = defense_position_group_column
@@ -774,6 +787,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         """Clear all accumulated rating state for re-processing."""
         self._player_off_ratings = {}
         self._player_def_ratings = {}
+        self._population_anchor = None
         self.start_rating_generator.reset()
         self._performance_predictor.reset()
 
@@ -1694,6 +1708,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         output_suffix: str | None = None,
         scale_participation_weights: bool = False,
         auto_scale_participation_weights: bool = True,
+        rating_mean_adjustment_enabled: bool = False,
+        rating_mean_adjustment_target: float | None = None,
+        rating_mean_adjustment_check_frequency: int = 50,
+        rating_mean_adjustment_active_days: int = 250,
         defense_performance_column: str | None = None,
         extra_granularity: list[str] | None = None,
         performance_coefficients: Mapping[str, float] | None = None,
@@ -1783,6 +1801,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             output_suffix=output_suffix,
             scale_participation_weights=scale_participation_weights,
             auto_scale_participation_weights=auto_scale_participation_weights,
+            rating_mean_adjustment_enabled=rating_mean_adjustment_enabled,
+            rating_mean_adjustment_target=rating_mean_adjustment_target,
+            rating_mean_adjustment_check_frequency=rating_mean_adjustment_check_frequency,
+            rating_mean_adjustment_active_days=rating_mean_adjustment_active_days,
             defense_performance_column=defense_performance_column,
             auto_scale_defense_performance=False,
             defense_performance_weights=None,
@@ -2852,15 +2874,15 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
+        owns_state = kwargs["off_ratings"] is self._array_player_state.off_rating
         result = run_historical_rating_kernel(
-            **kwargs, confidence_shock=self._confidence_shock(kwargs["extra_values"])
+            **kwargs,
+            confidence_shock=self._confidence_shock(kwargs["extra_values"]),
+            population_anchor=self._kernel_population_anchor(continuing=owns_state),
         )
         # The posterior follows the generator's own rating state, never the
         # scratch states of predictor fits and tuning folds.
-        if (
-            self._publishes_expected_performance
-            and kwargs["off_ratings"] is self._array_player_state.off_rating
-        ):
+        if self._publishes_expected_performance and owns_state:
             result.expected_offense = self._posterior_expected_offense(result, kwargs)
         return result
 
@@ -2869,7 +2891,25 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         requested = {*(self._features_out or []), *(self.non_predictor_features_out or [])}
         return self.PLAYER_EXPECTED_PERF_COL in requested
 
+    def _kernel_population_anchor(self, *, continuing: bool) -> np.ndarray | None:
+        """The anchor window the kernel mutates: the generator's own across fits, fresh for scratch states."""
+        if not getattr(self, "_rating_mean_adjustment_enabled", False):
+            return None
+        if continuing:
+            if getattr(self, "_population_anchor", None) is None:
+                self._population_anchor = self._new_population_anchor()
+            return self._population_anchor
+        return self._new_population_anchor()
+
+    def _new_population_anchor(self) -> np.ndarray:
+        return new_population_anchor(
+            self._rating_mean_adjustment_target,
+            self._rating_mean_adjustment_check_frequency,
+            self._rating_mean_adjustment_active_days,
+        )
+
     def _reset_expectation_posterior(self) -> None:
+        self._population_anchor = None
         self._expectation_posterior_variance = np.empty(0, dtype=np.float64)
         self._expectation_posterior_entry = np.empty(0, dtype=np.float64)
         self._expectation_posterior_stats = np.zeros(EXPECTATION_POSTERIOR_STATS, dtype=np.float64)
@@ -3017,6 +3057,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **self._league_propagation_inputs(
                 prepared_input.side_leagues, (), state.off_ratings.shape[0]
             )[0],
+            population_anchor=self._kernel_population_anchor(continuing=False),
         )
 
     def _reset_rating_state(self) -> None:
@@ -5088,6 +5129,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         self._initializing_staged_predictor = True
         if kwargs.get("offense_update_prior_strength"):
             raise ValueError("Staged ratings apply the confidence-scheduled update only")
+        if kwargs.get("rating_mean_adjustment_enabled"):
+            raise ValueError("Staged ratings do not support the population-mean anchor")
         super().__init__(**kwargs)
         staged_features = [
             self.anchor_performance_column,

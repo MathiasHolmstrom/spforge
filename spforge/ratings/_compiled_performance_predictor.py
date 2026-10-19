@@ -945,6 +945,7 @@ def run_weighted_mse_loss_kernel(
     rating_update_relation_decay_days: float = 0.0,
     side_league_indices: np.ndarray | None = None,
     player_current_league: np.ndarray | None = None,
+    population_anchor: np.ndarray | None = None,
 ) -> float:
     side_leagues, current_leagues = _league_propagation_arrays(
         side_league_indices, player_current_league, off_ratings.shape[0]
@@ -1042,6 +1043,7 @@ def run_weighted_mse_loss_kernel(
         rating_update_relation_decay_days,
         side_leagues,
         current_leagues,
+        _population_anchor_array(population_anchor),
     )
 
 
@@ -1133,6 +1135,7 @@ def run_historical_rating_kernel(
     start_pool: StartPoolArrays | None = None,
     side_league_indices: np.ndarray | None = None,
     player_current_league: np.ndarray | None = None,
+    population_anchor: np.ndarray | None = None,
 ) -> HistoricalRatingKernelResult:
     side_leagues, current_leagues = _league_propagation_arrays(
         side_league_indices, player_current_league, off_ratings.shape[0]
@@ -1261,6 +1264,7 @@ def run_historical_rating_kernel(
         pool.defense_experience_offsets,
         side_leagues,
         current_leagues,
+        _population_anchor_array(population_anchor),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -1526,6 +1530,7 @@ def _run_weighted_mse_direct_kernel(
     compute_gradient: bool,
     side_league_indices: np.ndarray,
     player_current_league: np.ndarray,
+    population_anchor: np.ndarray,
 ) -> tuple[float, np.ndarray, float]:
     n_occurrences = player_indices.shape[0]
     n_matches = match_day_numbers.shape[0]
@@ -1637,6 +1642,13 @@ def _run_weighted_mse_direct_kernel(
                 start_prior_label_games,
                 use_off_def_split,
             )
+            if match_day_numbers[match_index] != cached_start_day:
+                _apply_population_anchor(
+                    population_anchor,
+                    match_day_numbers[match_index],
+                    off_ratings,
+                    off_last_day,
+                )
             pending_position = 0
             last_update_index = update_index
 
@@ -1812,6 +1824,15 @@ def _run_weighted_mse_direct_kernel(
             def_ratings,
             use_off_def_split,
             use_projected_participation_weight,
+        )
+        _accumulate_population_anchor(
+            side1,
+            side_starts,
+            side_lengths,
+            player_indices,
+            participation_weight,
+            off_ratings,
+            population_anchor,
         )
         side1_off_perf = _side_weighted_performance(
             side1,
@@ -2052,6 +2073,12 @@ def _run_weighted_mse_direct_kernel(
             start_prior_stats,
             start_prior_label_games,
             use_off_def_split,
+        )
+        _apply_population_anchor(
+            population_anchor,
+            cached_start_day,
+            off_ratings,
+            off_last_day,
         )
 
     if weight_sum <= 0.0:
@@ -2355,6 +2382,7 @@ def _run_weighted_mse_loss_kernel(
     rating_update_relation_decay_days: float,
     side_league_indices: np.ndarray,
     player_current_league: np.ndarray,
+    population_anchor: np.ndarray,
 ) -> float:
     loss, _, _ = _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -2450,6 +2478,7 @@ def _run_weighted_mse_loss_kernel(
         False,
         side_league_indices,
         player_current_league,
+        population_anchor,
     )
     return loss
 
@@ -4382,6 +4411,7 @@ def _run_historical_rating_kernel(
     persisted_pool_defense_experience_offsets: np.ndarray,
     side_league_indices: np.ndarray,
     player_current_league: np.ndarray,
+    population_anchor: np.ndarray,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -4508,6 +4538,13 @@ def _run_historical_rating_kernel(
                 start_prior_label_games,
                 use_off_def_split,
             )
+            if match_day_numbers[match_index] != cached_start_day:
+                _apply_population_anchor(
+                    population_anchor,
+                    match_day_numbers[match_index],
+                    off_ratings,
+                    off_last_day,
+                )
             pending_position = 0
             last_update_index = update_index
 
@@ -4684,6 +4721,15 @@ def _run_historical_rating_kernel(
             def_ratings,
             use_off_def_split,
             use_projected_participation_weight,
+        )
+        _accumulate_population_anchor(
+            side1,
+            side_starts,
+            side_lengths,
+            player_indices,
+            participation_weight,
+            off_ratings,
+            population_anchor,
         )
         side1_off_perf = _side_weighted_performance(
             side1,
@@ -4944,6 +4990,12 @@ def _run_historical_rating_kernel(
             start_prior_stats,
             start_prior_label_games,
             use_off_def_split,
+        )
+        _apply_population_anchor(
+            population_anchor,
+            cached_start_day,
+            off_ratings,
+            off_last_day,
         )
 
     persisted_pool_day[0] = start_pool_day
@@ -5665,6 +5717,104 @@ def _learn_and_apply_experience_offsets(
             experience_offsets[slot, experience] += changes[update_index] - (
                 established_sum[slot] / established_count[slot]
             )
+
+
+_ANCHOR_TARGET = 0
+_ANCHOR_CHECK_FREQUENCY = 1
+_ANCHOR_ACTIVE_DAYS = 2
+_ANCHOR_WEIGHTED_RATING_SUM = 3
+_ANCHOR_WEIGHT_SUM = 4
+_ANCHOR_MATCHES = 5
+POPULATION_ANCHOR_SLOTS = 6
+
+
+def new_population_anchor(
+    target: float | None, check_frequency: int, active_days: int
+) -> np.ndarray:
+    """Configuration and running window of the population-mean anchor, mutated by the kernels.
+
+    The window holds the participation-weighted sum of the pre-match offense
+    ratings the predictions used since the last anchoring, so a fit that
+    continues in a later call resumes the same window. Without an explicit
+    target the first window's mean becomes it: the population is held at the
+    level it entered with, the level the predictor's intercept was calibrated
+    against before any rating history.
+    """
+    if check_frequency < 1:
+        raise ValueError("rating_mean_adjustment_check_frequency must be at least 1")
+    if active_days < 0:
+        raise ValueError("rating_mean_adjustment_active_days must be non-negative")
+    anchor = np.zeros(POPULATION_ANCHOR_SLOTS, dtype=np.float64)
+    anchor[_ANCHOR_TARGET] = math.nan if target is None else float(target)
+    anchor[_ANCHOR_CHECK_FREQUENCY] = float(check_frequency)
+    anchor[_ANCHOR_ACTIVE_DAYS] = float(active_days)
+    return anchor
+
+
+def _population_anchor_array(population_anchor: np.ndarray | None) -> np.ndarray:
+    if population_anchor is None:
+        return np.empty(0, dtype=np.float64)
+    if population_anchor.shape != (POPULATION_ANCHOR_SLOTS,):
+        raise ValueError("population_anchor must come from new_population_anchor")
+    return population_anchor
+
+
+@njit(cache=True)
+def _accumulate_population_anchor(
+    side1: int,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    player_indices: np.ndarray,
+    participation_weight: np.ndarray,
+    off_ratings: np.ndarray,
+    population_anchor: np.ndarray,
+) -> None:
+    if population_anchor.shape[0] == 0:
+        return
+    for side in range(side1, side1 + 2):
+        start = side_starts[side]
+        for occurrence in range(start, start + side_lengths[side]):
+            weight = participation_weight[occurrence]
+            rating = off_ratings[player_indices[occurrence]]
+            if weight > 0.0 and not math.isnan(rating):
+                population_anchor[_ANCHOR_WEIGHTED_RATING_SUM] += weight * rating
+                population_anchor[_ANCHOR_WEIGHT_SUM] += weight
+    population_anchor[_ANCHOR_MATCHES] += 1.0
+
+
+@njit(cache=True)
+def _apply_population_anchor(
+    population_anchor: np.ndarray,
+    day_number: int,
+    off_ratings: np.ndarray,
+    off_last_day: np.ndarray,
+) -> None:
+    """Shift every active entity's offense rating so the window's participation-weighted mean meets the target.
+
+    Runs between days, after the day's updates landed. Relative ratings, and
+    so every start quantile and update, are unchanged; only the population
+    level a cohort drifts to (unearned newcomer starts, asymmetric updates) is
+    removed. Defense ratings are a separate quantity under an offense/defense
+    split and unused by predictions without one, so they are left alone.
+    """
+    if population_anchor.shape[0] == 0:
+        return
+    if population_anchor[_ANCHOR_MATCHES] < population_anchor[_ANCHOR_CHECK_FREQUENCY]:
+        return
+    weight_sum = population_anchor[_ANCHOR_WEIGHT_SUM]
+    if weight_sum > 0.0:
+        window_mean = population_anchor[_ANCHOR_WEIGHTED_RATING_SUM] / weight_sum
+        if math.isnan(population_anchor[_ANCHOR_TARGET]):
+            population_anchor[_ANCHOR_TARGET] = window_mean
+        shift = population_anchor[_ANCHOR_TARGET] - window_mean
+        active_days = population_anchor[_ANCHOR_ACTIVE_DAYS]
+        for player in range(off_last_day.shape[0]):
+            last_day = off_last_day[player]
+            if last_day >= 0 and day_number - last_day <= active_days:
+                off_ratings[player] += shift
+    population_anchor[_ANCHOR_WEIGHTED_RATING_SUM] = 0.0
+    population_anchor[_ANCHOR_WEIGHT_SUM] = 0.0
+    population_anchor[_ANCHOR_MATCHES] = 0.0
 
 
 @njit(cache=True)
