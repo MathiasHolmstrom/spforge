@@ -202,6 +202,11 @@ def _skewness(values: np.ndarray) -> float:
     return float(np.mean(centered**3))
 
 
+# Context terms the rating's kernels compute from the rating state itself
+# (never a source column): fitted only by the replayed coefficient fit.
+COMPUTED_PERFORMANCE_FEATURES = frozenset({"log_teammates_rating"})
+
+
 class PerformancePredictor:
     requires_centered_target_mean = True
 
@@ -388,9 +393,12 @@ class PerformancePredictor:
     def fit(self, df: Any, target_column: str) -> PerformancePredictor:
         self.validate_state()
         nw_df = df if hasattr(df, "implementation") else nw.from_native(df)
+        column_fit_features = [
+            feature for feature in self.fit_features if feature not in COMPUTED_PERFORMANCE_FEATURES
+        ]
         missing = [
             feature
-            for feature in [*self.fit_features, target_column]
+            for feature in [*column_fit_features, target_column]
             if feature not in nw_df.columns
         ]
         if missing:
@@ -399,7 +407,7 @@ class PerformancePredictor:
         y = self._numeric_column(nw_df, target_column)
         valid_mask = np.isfinite(y)
         x_columns = []
-        for feature in self.fit_features:
+        for feature in column_fit_features:
             values = self._numeric_column(nw_df, feature)
             valid_mask &= np.isfinite(values)
             x_columns.append(values)
@@ -435,7 +443,7 @@ class PerformancePredictor:
             self.selected_target_model = self.target_model.name
         self.sigmoid = self.selected_target_model == "logistic"
 
-        should_fit_parameters = bool(self.fit_features) or (
+        should_fit_parameters = bool(column_fit_features) or (
             self._target_model_explicit and self.fit_intercept
         )
         if not should_fit_parameters:
@@ -451,7 +459,7 @@ class PerformancePredictor:
             centers = x.mean(axis=0)
             self.feature_centers = {
                 feature: float(center)
-                for feature, center in zip(self.fit_features, centers, strict=True)
+                for feature, center in zip(column_fit_features, centers, strict=True)
             }
             x = x - centers
         else:
@@ -471,7 +479,7 @@ class PerformancePredictor:
         if self.fit_intercept:
             self.intercept = float(params[0])
             offset = 1
-        for index, feature in enumerate(self.fit_features):
+        for index, feature in enumerate(column_fit_features):
             self.coefficients[feature] = float(params[index + offset])
 
         return self

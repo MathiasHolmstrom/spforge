@@ -431,6 +431,7 @@ class PredictedPerformanceOptimizer:
             initial_values,
             method="L-BFGS-B",
             jac="2-point",
+            bounds=self._stable_bounds(feature_names, coefficient_values, free_coefficient_indices),
             callback=record_accepted,
             options={"maxiter": self.max_iterations, "ftol": 1e-7, "gtol": 1e-5},
         )
@@ -500,6 +501,15 @@ class PredictedPerformanceOptimizer:
             )
         weights = batch.weights[rows]
         design = batch.features[rows][:, free_coefficient_indices]
+        # The context as the predictor reads it: centered fitted terms centered.
+        names = tuple(predictor.coefficients)
+        design = design - np.asarray(
+            [
+                predictor.feature_centers.get(names[index], 0.0)
+                for index in free_coefficient_indices
+            ],
+            dtype=np.float64,
+        )
         if self.fit_intercept:
             design = np.column_stack([design, np.ones(design.shape[0])])
         root_weights = np.sqrt(weights)
@@ -511,6 +521,36 @@ class PredictedPerformanceOptimizer:
             raise ValueError(f"coefficient fit start is not finite: {start}")
         means = np.average(design[:, : free_coefficient_indices.size], axis=0, weights=weights)
         return start, np.asarray(means, dtype=np.float64)
+
+    def _stable_bounds(
+        self,
+        feature_names: tuple[str, ...],
+        coefficient_values: np.ndarray,
+        free_coefficient_indices: np.ndarray,
+    ) -> list[tuple[float | None, float | None]] | None:
+        """Where the replayed ratings stay identified, per searched value (None: unbounded everywhere).
+
+        A teammate term with coefficient b scales every prediction by c**(1 + b)
+        when every rating scales by c, with the own log-rating's coefficient 1:
+        at b <= -1 raising every rating lowers every prediction and the ratings
+        run away (NBA usage: negative ratings, then NaN, from b = -1.12). Its
+        coefficient is bounded below by minus the own term's.
+        """
+        names = [feature_names[index] for index in free_coefficient_indices]
+        if "log_teammates_rating" not in names:
+            return None
+        own = dict(zip(feature_names, coefficient_values, strict=True)).get("log_player_rating")
+        if own is None or own <= 0.0:
+            raise ValueError(
+                "log_teammates_rating needs the own log_player_rating term with a positive coefficient"
+            )
+        bounds: list[tuple[float | None, float | None]] = [
+            (-float(own), None) if name == "log_teammates_rating" else (None, None)
+            for name in names
+        ]
+        if self.fit_intercept:
+            bounds.append((None, None))
+        return bounds
 
     def _evaluate_prepared_weighted_mse_loss(
         self,

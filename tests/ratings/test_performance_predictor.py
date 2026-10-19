@@ -501,7 +501,11 @@ def test_performance_predictor_fit__learns_linear_context_coefficient():
 
     predictor.fit(df, "perf")
 
-    assert predictor.intercept == pytest.approx(1.0)
+    # The fitted term is centered at its calibration mean; the intercept is
+    # the prediction at that mean.
+    assert predictor.feature_centers["home"] == pytest.approx(0.5)
+    assert predictor.intercept == pytest.approx(1.5)
+    assert predictor.uncentered_intercept == pytest.approx(1.0)
     assert predictor.coefficients["home"] == pytest.approx(1.0)
     assert predictor.coefficients["rating_difference"] == pytest.approx(0.0)
     assert predictor.target_mean == pytest.approx(1.5)

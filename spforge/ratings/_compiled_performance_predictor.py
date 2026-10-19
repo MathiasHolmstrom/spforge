@@ -946,6 +946,8 @@ def run_weighted_mse_loss_kernel(
     side_league_indices: np.ndarray | None = None,
     player_current_league: np.ndarray | None = None,
     population_anchor: np.ndarray | None = None,
+    teammate_feature_column: int = -1,
+    teammate_population: np.ndarray | None = None,
 ) -> float:
     side_leagues, current_leagues = _league_propagation_arrays(
         side_league_indices, player_current_league, off_ratings.shape[0]
@@ -1044,6 +1046,8 @@ def run_weighted_mse_loss_kernel(
         side_leagues,
         current_leagues,
         _population_anchor_array(population_anchor),
+        int(teammate_feature_column),
+        _teammate_population_array(teammate_population, teammate_feature_column),
     )
 
 
@@ -1136,6 +1140,8 @@ def run_historical_rating_kernel(
     side_league_indices: np.ndarray | None = None,
     player_current_league: np.ndarray | None = None,
     population_anchor: np.ndarray | None = None,
+    teammate_feature_column: int = -1,
+    teammate_population: np.ndarray | None = None,
 ) -> HistoricalRatingKernelResult:
     side_leagues, current_leagues = _league_propagation_arrays(
         side_league_indices, player_current_league, off_ratings.shape[0]
@@ -1265,6 +1271,8 @@ def run_historical_rating_kernel(
         side_leagues,
         current_leagues,
         _population_anchor_array(population_anchor),
+        int(teammate_feature_column),
+        _teammate_population_array(teammate_population, teammate_feature_column),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -1531,6 +1539,8 @@ def _run_weighted_mse_direct_kernel(
     side_league_indices: np.ndarray,
     player_current_league: np.ndarray,
     population_anchor: np.ndarray,
+    teammate_feature_column: int,
+    teammate_population: np.ndarray,
 ) -> tuple[float, np.ndarray, float]:
     n_occurrences = player_indices.shape[0]
     n_matches = match_day_numbers.shape[0]
@@ -1803,6 +1813,22 @@ def _run_weighted_mse_direct_kernel(
             use_off_def_split,
         )
 
+        for teammate_side in (side1, side2):
+            if teammate_feature_column < 0:
+                break
+            _fill_teammate_feature(
+                teammate_side,
+                day_number,
+                side_starts,
+                side_lengths,
+                player_indices,
+                participation_weight,
+                projected_participation_weight,
+                off_ratings,
+                extra_values,
+                teammate_feature_column,
+                teammate_population,
+            )
         side1_off_rating, side1_def_rating = _side_team_rating(
             side1,
             side_starts,
@@ -2383,6 +2409,8 @@ def _run_weighted_mse_loss_kernel(
     side_league_indices: np.ndarray,
     player_current_league: np.ndarray,
     population_anchor: np.ndarray,
+    teammate_feature_column: int,
+    teammate_population: np.ndarray,
 ) -> float:
     loss, _, _ = _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -2479,6 +2507,8 @@ def _run_weighted_mse_loss_kernel(
         side_league_indices,
         player_current_league,
         population_anchor,
+        teammate_feature_column,
+        teammate_population,
     )
     return loss
 
@@ -4412,6 +4442,8 @@ def _run_historical_rating_kernel(
     side_league_indices: np.ndarray,
     player_current_league: np.ndarray,
     population_anchor: np.ndarray,
+    teammate_feature_column: int,
+    teammate_population: np.ndarray,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -4700,6 +4732,22 @@ def _run_historical_rating_kernel(
             use_off_def_split,
         )
 
+        for teammate_side in (side1, side2):
+            if teammate_feature_column < 0:
+                break
+            _fill_teammate_feature(
+                teammate_side,
+                day_number,
+                side_starts,
+                side_lengths,
+                player_indices,
+                participation_weight,
+                projected_participation_weight,
+                off_ratings,
+                extra_values,
+                teammate_feature_column,
+                teammate_population,
+            )
         side1_off_rating, side1_def_rating = _side_team_rating(
             side1,
             side_starts,
@@ -5717,6 +5765,93 @@ def _learn_and_apply_experience_offsets(
             experience_offsets[slot, experience] += changes[update_index] - (
                 established_sum[slot] / established_count[slot]
             )
+
+
+_TEAMMATE_LEVEL_SUM = 0
+_TEAMMATE_LEVEL_WEIGHT = 1
+_TEAMMATE_DAY_SUM = 2
+_TEAMMATE_DAY_WEIGHT = 3
+_TEAMMATE_DAY = 4
+_TEAMMATE_START_LEVEL = 5
+TEAMMATE_POPULATION_SLOTS = 6
+
+
+def new_teammate_population(start_level: float) -> np.ndarray:
+    """The population level ``log_teammates_rating`` is measured against, mutated by the kernels.
+
+    The participation-weighted mean pre-match rating over all earlier days
+    (a day's own ratings join it only when the next day starts, so history
+    and a later serving request read the same level); before any history
+    it is the population's start level.
+    """
+    if not math.isfinite(start_level) or start_level <= 0.0:
+        raise ValueError("log_teammates_rating needs a positive start level")
+    population = np.zeros(TEAMMATE_POPULATION_SLOTS, dtype=np.float64)
+    population[_TEAMMATE_DAY] = -1.0
+    population[_TEAMMATE_START_LEVEL] = float(start_level)
+    return population
+
+
+def _teammate_population_array(population: np.ndarray | None, feature_column: int) -> np.ndarray:
+    if feature_column < 0:
+        return np.empty(0, dtype=np.float64)
+    if population is None or population.shape != (TEAMMATE_POPULATION_SLOTS,):
+        raise ValueError("log_teammates_rating needs a population from new_teammate_population")
+    return population
+
+
+@njit(cache=True)
+def _fill_teammate_feature(
+    side: int,
+    day_number: int,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    player_indices: np.ndarray,
+    participation_weight: np.ndarray,
+    projected_participation_weight: np.ndarray,
+    off_ratings: np.ndarray,
+    extra_values: np.ndarray,
+    feature_column: int,
+    population: np.ndarray,
+) -> None:
+    """Each player's ``log_teammates_rating``: log(teammates' projected-weighted mean pre-match rating / population level).
+
+    Only pre-match state and projected participation: known before the
+    match, the same in history and serving. The player himself is left out.
+    """
+    if population[_TEAMMATE_DAY] != day_number:
+        population[_TEAMMATE_LEVEL_SUM] += population[_TEAMMATE_DAY_SUM]
+        population[_TEAMMATE_LEVEL_WEIGHT] += population[_TEAMMATE_DAY_WEIGHT]
+        population[_TEAMMATE_DAY_SUM] = 0.0
+        population[_TEAMMATE_DAY_WEIGHT] = 0.0
+        population[_TEAMMATE_DAY] = day_number
+    level = population[_TEAMMATE_START_LEVEL]
+    if population[_TEAMMATE_LEVEL_WEIGHT] > 0.0:
+        level = population[_TEAMMATE_LEVEL_SUM] / population[_TEAMMATE_LEVEL_WEIGHT]
+    start = side_starts[side]
+    end = start + side_lengths[side]
+    weighted_sum = 0.0
+    weight_sum = 0.0
+    for occurrence in range(start, end):
+        weight = projected_participation_weight[occurrence]
+        if weight > 0.0:
+            weighted_sum += weight * off_ratings[player_indices[occurrence]]
+            weight_sum += weight
+    for occurrence in range(start, end):
+        rating = off_ratings[player_indices[occurrence]]
+        weight = projected_participation_weight[occurrence]
+        own = weight if weight > 0.0 else 0.0
+        others = weight_sum - own
+        if others <= 0.0:
+            raise ValueError("log_teammates_rating needs a teammate with projected participation")
+        teammates = (weighted_sum - own * rating) / others
+        extra_values[occurrence, feature_column] = _safe_log_rating_numba(teammates) - math.log(
+            level
+        )
+        realized = participation_weight[occurrence]
+        if realized > 0.0:
+            population[_TEAMMATE_DAY_SUM] += realized * rating
+            population[_TEAMMATE_DAY_WEIGHT] += realized
 
 
 _ANCHOR_TARGET = 0

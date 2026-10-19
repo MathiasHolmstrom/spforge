@@ -50,6 +50,7 @@ from spforge.ratings._compiled_performance_predictor import (
     build_prediction_sample_arrays,
     densify_nonnegative_indices,
     new_population_anchor,
+    new_teammate_population,
     posterior_expected_offense,
     run_historical_rating_kernel,
     run_staged_historical_rating_kernel,
@@ -72,6 +73,7 @@ from spforge.ratings.performance_calibration import (
     column_bindings,
 )
 from spforge.ratings.player_performance_predictor import (
+    COMPUTED_PERFORMANCE_FEATURES,
     PerformancePredictor,
     PredictedPerformanceSample,
     PredictedPerformanceSampleBatch,
@@ -253,8 +255,11 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     @property
     def context_feature_columns(self) -> tuple[str, ...]:
         """Row columns the rating reads besides its own state: its predictor's context terms
-        (e.g. a league environment offset) and its confidence-shock columns, known before the match."""
-        return tuple(self._performance_features)
+        (e.g. a league environment offset) and its confidence-shock columns, known before the match.
+        Terms the kernels compute from the rating state (log_teammates_rating) are not columns."""
+        return tuple(
+            f for f in self._performance_features if f not in COMPUTED_PERFORMANCE_FEATURES
+        )
 
     @property
     def start_harcoded_start_rating(self) -> float | None:
@@ -2043,7 +2048,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             cn.team_id,
             cn.player_id,
             cn.start_date,
-            *self._performance_features,
+            *self.context_feature_columns,
         ]
         required.extend(
             column
@@ -2127,7 +2132,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         source = nw.from_native(df)
         if isinstance(source, nw.LazyFrame):
             source = source.collect()
-        frame = source.to_polars()
+        frame = self._with_computed_feature_columns(source.to_polars())
         self.validate_projected_exposure(frame)
         # Validate declared inputs before projecting the canonical source.
         self._validate_performance_features(frame)
@@ -2138,8 +2143,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             cn.player_id,
             cn.start_date,
             self.performance_column,
-            *self._performance_features,
-            *self._performance_predictor.fit_features,
+            *self.context_feature_columns,
+            *(
+                f
+                for f in self._performance_predictor.fit_features
+                if f not in COMPUTED_PERFORMANCE_FEATURES
+            ),
         ]
         if self.defense_performance_column:
             columns.append(self.defense_performance_column)
@@ -2775,6 +2784,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         df = nw.from_native(pl_df)
         self.column_names = column_names if column_names else self.column_names
         self._require_calibration_state()
+        pl_df = self._with_computed_feature_columns(pl_df)
         self.validate_projected_exposure(pl_df)
         self._validate_performance_features(pl_df)
         self._refresh_compiled_performance_predictor()
@@ -2891,6 +2901,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **kwargs,
             confidence_shock=self._confidence_shock(kwargs["extra_values"]),
             population_anchor=self._kernel_population_anchor(continuing=owns_state),
+            teammate_feature_column=self._computed_feature_column(),
+            teammate_population=self._kernel_teammate_population(continuing=owns_state),
         )
         # The posterior follows the generator's own rating state, never the
         # scratch states of predictor fits and tuning folds.
@@ -2920,7 +2932,37 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             self._rating_mean_adjustment_active_days,
         )
 
+    def _computed_feature_column(self) -> int:
+        """Where the kernels write log_teammates_rating in the context values (-1: not used)."""
+        features = self._performance_features
+        return features.index("log_teammates_rating") if "log_teammates_rating" in features else -1
+
+    def _with_computed_feature_columns(self, frame: pl.DataFrame) -> pl.DataFrame:
+        """The context columns the kernels compute, as placeholders the kernel overwrites before reading."""
+        computed = [f for f in self._performance_features if f in COMPUTED_PERFORMANCE_FEATURES]
+        if not computed:
+            return frame
+        if not self.column_names.projected_participation_weight:
+            raise ValueError(
+                "log_teammates_rating needs projected participation weights: realized playing time "
+                "is not known before the match"
+            )
+        return frame.with_columns(pl.lit(math.nan, dtype=pl.Float64).alias(f) for f in computed)
+
+    def _kernel_teammate_population(self, *, continuing: bool) -> np.ndarray | None:
+        """The population level the kernel measures teammates against: the generator's own across fits, fresh otherwise."""
+        if self._computed_feature_column() < 0:
+            return None
+        if continuing:
+            if getattr(self, "_teammate_population", None) is None:
+                self._teammate_population = new_teammate_population(
+                    self._performance_predictor.reference_rating
+                )
+            return self._teammate_population
+        return new_teammate_population(self._performance_predictor.reference_rating)
+
     def _reset_expectation_posterior(self) -> None:
+        self._teammate_population = None
         self._population_anchor = None
         self._expectation_posterior_variance = np.empty(0, dtype=np.float64)
         self._expectation_posterior_entry = np.empty(0, dtype=np.float64)
@@ -3088,6 +3130,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 prepared_input.side_leagues, (), state.off_ratings.shape[0]
             )[0],
             population_anchor=self._kernel_population_anchor(continuing=False),
+            teammate_feature_column=self._computed_feature_column(),
+            teammate_population=self._kernel_teammate_population(continuing=False),
         )
 
     def _reset_rating_state(self) -> None:
@@ -3187,6 +3231,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             self.defense_start_rating_generator.use_league_quantile = enabled
 
     def _historical_transform(self, df: pl.DataFrame) -> pl.DataFrame:
+        df = self._with_computed_feature_columns(df)
         self._validate_compiled_historical_transform(df)
         df = self._scale_participation_weight_columns(
             self._with_start_population(df), realized=True
@@ -4596,8 +4641,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         unobserved = self._future_unobserved_feature_columns()
         supplied = [column for column in unobserved if column in pl_df.columns]
         request = pl_df
-        pl_df = pl_df.with_columns(
-            pl.lit(None, dtype=pl.Float64).alias(column) for column in unobserved
+        pl_df = self._with_computed_feature_columns(
+            pl_df.with_columns(
+                pl.lit(None, dtype=pl.Float64).alias(column) for column in unobserved
+            )
         )
         self._validate_performance_features(pl_df)
         self.known_player_ids()
@@ -4648,10 +4695,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         return ()
 
     def _validate_performance_features(self, df: pl.DataFrame) -> None:
-        missing = [feature for feature in self._performance_features if feature not in df.columns]
+        # Computed terms are written by the kernels, never read from a column.
+        columns = [f for f in self._performance_features if f not in COMPUTED_PERFORMANCE_FEATURES]
+        missing = [feature for feature in columns if feature not in df.columns]
         if missing:
             raise ValueError(f"Missing performance coefficient feature columns: {missing}")
-        for feature in self._performance_features:
+        for feature in columns:
             try:
                 df.select(pl.col(feature).cast(pl.Float64, strict=True))
             except Exception as exc:
@@ -4702,6 +4751,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         source = source or {}
         values = np.empty(len(self._performance_features), dtype=np.float64)
         for index, feature in enumerate(self._performance_features):
+            if feature in COMPUTED_PERFORMANCE_FEATURES:
+                # Written by the kernel from the rating state before it is read.
+                values[index] = math.nan
+                continue
             if feature not in source:
                 raise ValueError(f"Missing performance feature {feature!r}")
             value = source[feature]
@@ -5165,6 +5218,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             raise ValueError("Staged ratings apply the confidence-scheduled update only")
         if kwargs.get("rating_mean_adjustment_enabled"):
             raise ValueError("Staged ratings do not support the population-mean anchor")
+        if "log_teammates_rating" in (kwargs.get("performance_coefficients") or {}):
+            raise ValueError("Staged ratings do not compute log_teammates_rating")
         super().__init__(**kwargs)
         staged_features = [
             self.anchor_performance_column,
