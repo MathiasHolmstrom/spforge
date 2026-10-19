@@ -52,6 +52,7 @@ from spforge.ratings._compiled_performance_predictor import (
     new_population_anchor,
     new_teammate_population,
     posterior_expected_offense,
+    resumed_population_anchor,
     run_historical_rating_kernel,
     run_staged_historical_rating_kernel,
     run_weighted_mse_loss_kernel,
@@ -2972,6 +2973,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if continuing:
             if getattr(self, "_population_anchor", None) is None:
                 self._population_anchor = self._new_population_anchor()
+            self._population_anchor = resumed_population_anchor(self._population_anchor)
             return self._population_anchor
         return self._new_population_anchor()
 
@@ -2980,6 +2982,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             self._rating_mean_adjustment_target,
             self._rating_mean_adjustment_check_frequency,
             self._rating_mean_adjustment_active_days,
+            self.use_off_def_split,
         )
 
     def _computed_feature_column(self) -> int:
@@ -3299,10 +3302,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
         has_row_level_projected_weights = bool(cn.projected_participation_weight)
         unsupported: list[str] = []
-        if self._rating_mean_adjustment_enabled and self.use_off_def_split:
-            # The anchor shifts the offense state; a separate defense state
-            # would drift against it in every rating difference.
-            unsupported.append("rating_mean_adjustment_enabled with an offense/defense split")
         if self.start_rating_generator.team_weight != 0:
             unsupported.append("start_team_weight")
         if has_playing_time_maps and not has_row_level_projected_weights:

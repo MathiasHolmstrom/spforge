@@ -1658,6 +1658,8 @@ def _run_weighted_mse_direct_kernel(
                     match_day_numbers[match_index],
                     off_ratings,
                     off_last_day,
+                    def_ratings,
+                    def_last_day,
                 )
             pending_position = 0
             last_update_index = update_index
@@ -1858,6 +1860,7 @@ def _run_weighted_mse_direct_kernel(
             player_indices,
             participation_weight,
             off_ratings,
+            def_ratings,
             population_anchor,
         )
         side1_off_perf = _side_weighted_performance(
@@ -2105,6 +2108,8 @@ def _run_weighted_mse_direct_kernel(
             cached_start_day,
             off_ratings,
             off_last_day,
+            def_ratings,
+            def_last_day,
         )
 
     if weight_sum <= 0.0:
@@ -4576,6 +4581,8 @@ def _run_historical_rating_kernel(
                     match_day_numbers[match_index],
                     off_ratings,
                     off_last_day,
+                    def_ratings,
+                    def_last_day,
                 )
             pending_position = 0
             last_update_index = update_index
@@ -4777,6 +4784,7 @@ def _run_historical_rating_kernel(
             player_indices,
             participation_weight,
             off_ratings,
+            def_ratings,
             population_anchor,
         )
         side1_off_perf = _side_weighted_performance(
@@ -5044,6 +5052,8 @@ def _run_historical_rating_kernel(
             cached_start_day,
             off_ratings,
             off_last_day,
+            def_ratings,
+            def_last_day,
         )
 
     persisted_pool_day[0] = start_pool_day
@@ -5860,11 +5870,19 @@ _ANCHOR_ACTIVE_DAYS = 2
 _ANCHOR_WEIGHTED_RATING_SUM = 3
 _ANCHOR_WEIGHT_SUM = 4
 _ANCHOR_MATCHES = 5
-POPULATION_ANCHOR_SLOTS = 6
+_ANCHOR_DEFENSE = 6
+_ANCHOR_DEF_TARGET = 7
+_ANCHOR_DEF_WEIGHTED_RATING_SUM = 8
+_ANCHOR_DEF_WEIGHT_SUM = 9
+POPULATION_ANCHOR_SLOTS = 10
+_OFFENSE_ONLY_ANCHOR_SLOTS = 6
 
 
 def new_population_anchor(
-    target: float | None, check_frequency: int, active_days: int
+    target: float | None,
+    check_frequency: int,
+    active_days: int,
+    use_off_def_split: bool = False,
 ) -> np.ndarray:
     """Configuration and running window of the population-mean anchor, mutated by the kernels.
 
@@ -5873,7 +5891,9 @@ def new_population_anchor(
     continues in a later call resumes the same window. Without an explicit
     target the first window's mean becomes it: the population is held at the
     level it entered with, the level the predictor's intercept was calibrated
-    against before any rating history.
+    against before any rating history. Under an offense/defense split the
+    defense ratings get their own window and target the same way, so every
+    offense-versus-defense difference keeps its level.
     """
     if check_frequency < 1:
         raise ValueError("rating_mean_adjustment_check_frequency must be at least 1")
@@ -5883,7 +5903,19 @@ def new_population_anchor(
     anchor[_ANCHOR_TARGET] = math.nan if target is None else float(target)
     anchor[_ANCHOR_CHECK_FREQUENCY] = float(check_frequency)
     anchor[_ANCHOR_ACTIVE_DAYS] = float(active_days)
+    anchor[_ANCHOR_DEFENSE] = 1.0 if use_off_def_split else 0.0
+    anchor[_ANCHOR_DEF_TARGET] = anchor[_ANCHOR_TARGET]
     return anchor
+
+
+def resumed_population_anchor(population_anchor: np.ndarray) -> np.ndarray:
+    """A saved anchor in the current layout; anchors saved before the defense window hold offense only."""
+    if population_anchor.shape == (_OFFENSE_ONLY_ANCHOR_SLOTS,):
+        resumed = np.zeros(POPULATION_ANCHOR_SLOTS, dtype=np.float64)
+        resumed[:_OFFENSE_ONLY_ANCHOR_SLOTS] = population_anchor
+        resumed[_ANCHOR_DEF_TARGET] = math.nan
+        return resumed
+    return population_anchor
 
 
 def _population_anchor_array(population_anchor: np.ndarray | None) -> np.ndarray:
@@ -5902,19 +5934,60 @@ def _accumulate_population_anchor(
     player_indices: np.ndarray,
     participation_weight: np.ndarray,
     off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
     population_anchor: np.ndarray,
 ) -> None:
     if population_anchor.shape[0] == 0:
         return
+    defense = population_anchor[_ANCHOR_DEFENSE] > 0.0
     for side in range(side1, side1 + 2):
         start = side_starts[side]
         for occurrence in range(start, start + side_lengths[side]):
             weight = participation_weight[occurrence]
-            rating = off_ratings[player_indices[occurrence]]
-            if weight > 0.0 and not math.isnan(rating):
+            if weight <= 0.0:
+                continue
+            player = player_indices[occurrence]
+            rating = off_ratings[player]
+            if not math.isnan(rating):
                 population_anchor[_ANCHOR_WEIGHTED_RATING_SUM] += weight * rating
                 population_anchor[_ANCHOR_WEIGHT_SUM] += weight
+            if defense:
+                rating = def_ratings[player]
+                if not math.isnan(rating):
+                    population_anchor[_ANCHOR_DEF_WEIGHTED_RATING_SUM] += weight * rating
+                    population_anchor[_ANCHOR_DEF_WEIGHT_SUM] += weight
     population_anchor[_ANCHOR_MATCHES] += 1.0
+
+
+@njit(cache=True)
+def _anchor_window_shift(
+    population_anchor: np.ndarray, target_slot: int, sum_slot: int, weight_slot: int
+) -> float:
+    """The shift that moves one window's mean to its target; resets the window."""
+    weight_sum = population_anchor[weight_slot]
+    shift = 0.0
+    if weight_sum > 0.0:
+        window_mean = population_anchor[sum_slot] / weight_sum
+        if math.isnan(population_anchor[target_slot]):
+            population_anchor[target_slot] = window_mean
+        shift = population_anchor[target_slot] - window_mean
+    population_anchor[sum_slot] = 0.0
+    population_anchor[weight_slot] = 0.0
+    return shift
+
+
+@njit(cache=True)
+def _shift_active_ratings(
+    ratings: np.ndarray,
+    last_days: np.ndarray,
+    day_number: int,
+    active_days: float,
+    shift: float,
+) -> None:
+    for player in range(last_days.shape[0]):
+        last_day = last_days[player]
+        if last_day >= 0 and day_number - last_day <= active_days:
+            ratings[player] += shift
 
 
 @njit(cache=True)
@@ -5923,32 +5996,34 @@ def _apply_population_anchor(
     day_number: int,
     off_ratings: np.ndarray,
     off_last_day: np.ndarray,
+    def_ratings: np.ndarray,
+    def_last_day: np.ndarray,
 ) -> None:
-    """Shift every active entity's offense rating so the window's participation-weighted mean meets the target.
+    """Shift every active entity's ratings so the window's participation-weighted mean meets the target.
 
     Runs between days, after the day's updates landed. Relative ratings, and
     so every start quantile and update, are unchanged; only the population
     level a cohort drifts to (unearned newcomer starts, asymmetric updates) is
-    removed. Defense ratings are a separate quantity under an offense/defense
-    split and unused by predictions without one, so they are left alone.
+    removed. Under an offense/defense split the defense ratings are anchored
+    to their own target from their own window.
     """
     if population_anchor.shape[0] == 0:
         return
     if population_anchor[_ANCHOR_MATCHES] < population_anchor[_ANCHOR_CHECK_FREQUENCY]:
         return
-    weight_sum = population_anchor[_ANCHOR_WEIGHT_SUM]
-    if weight_sum > 0.0:
-        window_mean = population_anchor[_ANCHOR_WEIGHTED_RATING_SUM] / weight_sum
-        if math.isnan(population_anchor[_ANCHOR_TARGET]):
-            population_anchor[_ANCHOR_TARGET] = window_mean
-        shift = population_anchor[_ANCHOR_TARGET] - window_mean
-        active_days = population_anchor[_ANCHOR_ACTIVE_DAYS]
-        for player in range(off_last_day.shape[0]):
-            last_day = off_last_day[player]
-            if last_day >= 0 and day_number - last_day <= active_days:
-                off_ratings[player] += shift
-    population_anchor[_ANCHOR_WEIGHTED_RATING_SUM] = 0.0
-    population_anchor[_ANCHOR_WEIGHT_SUM] = 0.0
+    active_days = population_anchor[_ANCHOR_ACTIVE_DAYS]
+    shift = _anchor_window_shift(
+        population_anchor, _ANCHOR_TARGET, _ANCHOR_WEIGHTED_RATING_SUM, _ANCHOR_WEIGHT_SUM
+    )
+    _shift_active_ratings(off_ratings, off_last_day, day_number, active_days, shift)
+    if population_anchor[_ANCHOR_DEFENSE] > 0.0:
+        shift = _anchor_window_shift(
+            population_anchor,
+            _ANCHOR_DEF_TARGET,
+            _ANCHOR_DEF_WEIGHTED_RATING_SUM,
+            _ANCHOR_DEF_WEIGHT_SUM,
+        )
+        _shift_active_ratings(def_ratings, def_last_day, day_number, active_days, shift)
     population_anchor[_ANCHOR_MATCHES] = 0.0
 
 
