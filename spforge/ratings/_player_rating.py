@@ -2895,6 +2895,56 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             result.expected_offense = self._posterior_expected_offense(result, kwargs, fresh=True)
         return result
 
+    def _published_expectation_weighted_mse(
+        self,
+        prepared_input: EncodedPredictionSampleInput,
+        coefficient_values: np.ndarray,
+        intercept: float,
+    ) -> float:
+        """Weighted MSE of the expectation the rating publishes, under these coefficients.
+
+        A rating that publishes player_expected_performance is served and gated
+        on it (the posterior of its state), so its coefficients are fitted on it
+        as its update speeds are tuned on it: fitted on the raw prediction, the
+        intercept of the NBA steals rating left the published expectation 8-9%
+        low. Same rows and weights as the raw replay loss.
+        """
+        predictor = self._performance_predictor
+        saved = (dict(predictor.coefficients), float(predictor.intercept))
+        try:
+            predictor.coefficients = {
+                feature: float(value)
+                for feature, value in zip(saved[0], coefficient_values, strict=True)
+            }
+            # ``intercept`` is on the raw context values (the kernel's); the
+            # predictor holds it centered and folds its centers back in.
+            predictor.intercept = float(intercept) + sum(
+                value * predictor.feature_centers.get(feature, 0.0)
+                for feature, value in predictor.coefficients.items()
+            )
+            result = self._run_prepared_historical_rating_kernel(
+                prepared_input, published_expectation=True
+            )
+        finally:
+            predictor.coefficients, predictor.intercept = saved
+            self._refresh_compiled_performance_predictor()
+        expected = result.expected_offense
+        if expected is None:
+            raise ValueError("A rating publishing its expectation produced none to fit")
+        weights = np.asarray(prepared_input.participation_weight, dtype=np.float64)
+        rows = (
+            np.asarray(prepared_input.performance_valid, dtype=np.bool_)
+            & np.isfinite(weights)
+            & (weights > 0.0)
+        )
+        if not np.any(rows):
+            return math.nan
+        errors = (
+            np.asarray(expected, dtype=np.float64)[rows]
+            - np.asarray(prepared_input.performance, dtype=np.float64)[rows]
+        )
+        return float(np.sum(weights[rows] * errors * errors) / np.sum(weights[rows]))
+
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
         owns_state = kwargs["off_ratings"] is self._array_player_state.off_rating
         result = run_historical_rating_kernel(
@@ -3069,6 +3119,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         coefficient_values: np.ndarray,
         intercept: float,
     ) -> float:
+        if self._publishes_expected_performance:
+            return self._published_expectation_weighted_mse(
+                prepared_input, coefficient_values, intercept
+            )
         self._ensure_compiled_performance_predictor()
         state = self._new_encoded_rating_state(prepared_input.n_players)
         reversion_state = self._new_period_reversion_state(prepared_input.n_players)
