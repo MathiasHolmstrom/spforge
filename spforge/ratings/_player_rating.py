@@ -425,7 +425,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             confidence_max_sum=confidence_max_sum,
             confidence_weight=confidence_weight,
             min_rating_change_multiplier_ratio=min_rating_change_multiplier_ratio,
-            confidence_shocks=confidence_shocks,
             features_out=features_out,  # unsuffixed (enums)
             performance_manager=performance_manager,
             auto_scale_performance=auto_scale_performance,

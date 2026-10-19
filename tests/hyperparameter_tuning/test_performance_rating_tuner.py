@@ -338,7 +338,7 @@ def test_performance_rating_tuner__validates_both_offense_and_defense_targets(mo
             min_prediction=0.0,
             max_prediction=1.0,
         ),
-        off_def_split=True,
+        use_off_def_split=True,
         rating_change_multiplier_offense=0.05,
         rating_change_multiplier_defense=0.05,
     )
@@ -403,7 +403,7 @@ def test_performance_rating_tuner__applies_sample_target_weights(monkeypatch):
             min_prediction=0.0,
             max_prediction=1.0,
         ),
-        off_def_split=True,
+        use_off_def_split=True,
         rating_change_multiplier_offense=0.05,
         rating_change_multiplier_defense=0.05,
     )
@@ -463,7 +463,7 @@ def test_performance_rating_tuner__optimizes_with_both_validation_targets():
             min_prediction=0.0,
             max_prediction=1.0,
         ),
-        off_def_split=True,
+        use_off_def_split=True,
         rating_change_multiplier_offense=0.05,
         rating_change_multiplier_defense=0.05,
     )
