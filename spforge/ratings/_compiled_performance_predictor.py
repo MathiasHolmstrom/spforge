@@ -34,6 +34,7 @@ _TARGET_MODEL_IDS = {
 _RATING_UPDATE_RELATION_MODE_PROVENANCE = 0
 _MIN_PRIOR_START_PAIRS = 3
 _RATING_UPDATE_RELATION_MODE_SCHEDULE_OVERLAP = 1
+_RATING_UPDATE_RELATION_MODE_LEAGUE = 2
 
 _STAGED_ANCHOR_PROBABILITY_DIFFERENCE = 0
 _STAGED_ANCHOR_LINEAR_TEAM_PAIR = 1
@@ -453,6 +454,12 @@ class HistoricalRatingKernelResult:
     predicted_defense: np.ndarray
     team_ratings: np.ndarray
     opponent_ratings: np.ndarray
+    # Offense confidence before each update: the decayed, capped participation
+    # the rating's update speed reads (known before the match).
+    pre_off_confidence: np.ndarray
+    # The published pre-match expectation (posterior of the rating state), set
+    # by the generator when player_expected_performance is requested.
+    expected_offense: np.ndarray | None = None
 
 
 def run_staged_historical_rating_kernel(
@@ -674,6 +681,7 @@ def run_staged_historical_rating_kernel(
         np.asarray(post_match_performance_valid, dtype=np.bool_),
         np.asarray(post_match_participation_weight, dtype=np.float64),
         np.asarray(kwargs["extra_values"], dtype=np.float64),
+        _confidence_shock_array(kwargs.get("confidence_shock"), kwargs["extra_values"]),
         np.asarray(kwargs["off_ratings"], dtype=np.float64),
         np.asarray(kwargs["def_ratings"], dtype=np.float64),
         np.asarray(kwargs["off_confidence"], dtype=np.float64),
@@ -725,7 +733,21 @@ def run_staged_historical_rating_kernel(
         predicted_defense=result[5],
         team_ratings=result[6],
         opponent_ratings=result[7],
+        pre_off_confidence=result[8],
     )
+
+
+def _confidence_shock_array(
+    confidence_shock: np.ndarray | None, extra_values: np.ndarray
+) -> np.ndarray:
+    """Per-row confidence reduction; no declared shocks is zero on every row."""
+    n_rows = int(np.asarray(extra_values).shape[0])
+    if confidence_shock is None:
+        return np.zeros(n_rows, dtype=np.float64)
+    shock = np.asarray(confidence_shock, dtype=np.float64)
+    if shock.shape != (n_rows,) or not np.all(np.isfinite(shock)) or np.any(shock < 0.0):
+        raise ValueError("confidence_shock must be one finite, non-negative value per row")
+    return shock
 
 
 @dataclass(slots=True)
@@ -746,6 +768,8 @@ class HistoricalOutputArrays:
     predicted_defense: np.ndarray
     rating_difference: np.ndarray
     latest_team_codes: np.ndarray
+    off_confidence: np.ndarray
+    expected_offense: np.ndarray | None = None
 
 
 def build_match_side_spans(
@@ -793,6 +817,7 @@ def scatter_historical_outputs(
         predicted_defense,
         rating_difference,
         latest_team_codes,
+        off_confidence,
     ) = _scatter_historical_outputs(
         row_indices,
         side_team_codes,
@@ -804,6 +829,7 @@ def scatter_historical_outputs(
         kernel_result.predicted_defense,
         kernel_result.team_ratings,
         kernel_result.opponent_ratings,
+        kernel_result.pre_off_confidence,
         int(output_len),
         int(n_players),
     )
@@ -814,7 +840,21 @@ def scatter_historical_outputs(
         predicted_defense=predicted_defense,
         rating_difference=rating_difference,
         latest_team_codes=latest_team_codes,
+        off_confidence=off_confidence,
+        expected_offense=_scatter_rows(
+            row_indices, kernel_result.expected_offense, int(output_len)
+        ),
     )
+
+
+def _scatter_rows(
+    row_indices: np.ndarray, values: np.ndarray | None, output_len: int
+) -> np.ndarray | None:
+    if values is None:
+        return None
+    out = np.empty(output_len, dtype=np.float64)
+    out[np.asarray(row_indices, dtype=np.int64)] = values
+    return out
 
 
 def is_sorted_by_day_match_team(
@@ -883,6 +923,7 @@ def run_weighted_mse_loss_kernel(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray | None = None,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -940,7 +981,13 @@ def run_weighted_mse_loss_kernel(
     rating_update_schedule_common_weight: float = 1.0,
     rating_update_schedule_score_scale: float = 1.0,
     rating_update_relation_decay_days: float = 0.0,
+    side_league_indices: np.ndarray | None = None,
+    player_current_league: np.ndarray | None = None,
+    population_anchor: np.ndarray | None = None,
 ) -> float:
+    side_leagues, current_leagues = _league_propagation_arrays(
+        side_league_indices, player_current_league, off_ratings.shape[0]
+    )
     return _run_weighted_mse_loss_kernel(
         compiled_predictor.feature_ids,
         coefficient_values,
@@ -972,6 +1019,7 @@ def run_weighted_mse_loss_kernel(
         defense_performance,
         defense_performance_valid,
         extra_values,
+        _confidence_shock_array(confidence_shock, extra_values),
         off_ratings,
         def_ratings,
         off_confidence,
@@ -1029,6 +1077,9 @@ def run_weighted_mse_loss_kernel(
         rating_update_schedule_common_weight,
         rating_update_schedule_score_scale,
         rating_update_relation_decay_days,
+        side_leagues,
+        current_leagues,
+        _population_anchor_array(population_anchor),
     )
 
 
@@ -1057,6 +1108,7 @@ def run_historical_rating_kernel(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray | None = None,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -1115,7 +1167,13 @@ def run_historical_rating_kernel(
     rating_update_schedule_score_scale: float = 1.0,
     rating_update_relation_decay_days: float = 0.0,
     start_pool: StartPoolArrays | None = None,
+    side_league_indices: np.ndarray | None = None,
+    player_current_league: np.ndarray | None = None,
+    population_anchor: np.ndarray | None = None,
 ) -> HistoricalRatingKernelResult:
+    side_leagues, current_leagues = _league_propagation_arrays(
+        side_league_indices, player_current_league, off_ratings.shape[0]
+    )
     pool = (
         start_pool
         if start_pool is not None
@@ -1138,6 +1196,7 @@ def run_historical_rating_kernel(
         pred_def,
         team_ratings,
         opponent_ratings,
+        pre_off_confidence,
     ) = _run_historical_rating_kernel(
         compiled_predictor.feature_ids,
         compiled_predictor.coefficients,
@@ -1169,6 +1228,7 @@ def run_historical_rating_kernel(
         defense_performance,
         defense_performance_valid,
         extra_values,
+        _confidence_shock_array(confidence_shock, extra_values),
         off_ratings,
         def_ratings,
         off_confidence,
@@ -1234,6 +1294,9 @@ def run_historical_rating_kernel(
         pool.prior_stats,
         pool.experience_offsets,
         pool.defense_experience_offsets,
+        side_leagues,
+        current_leagues,
+        _population_anchor_array(population_anchor),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -1244,6 +1307,7 @@ def run_historical_rating_kernel(
         predicted_defense=pred_def,
         team_ratings=team_ratings,
         opponent_ratings=opponent_ratings,
+        pre_off_confidence=pre_off_confidence,
     )
 
 
@@ -1262,6 +1326,7 @@ def predict_match_player_changes(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray | None = None,
     off_team_rating: np.ndarray,
     off_opponent_rating: np.ndarray,
     def_team_rating: np.ndarray,
@@ -1296,6 +1361,7 @@ def predict_match_player_changes(
         defense_performance,
         defense_performance_valid,
         extra_values,
+        _confidence_shock_array(confidence_shock, extra_values),
         off_team_rating,
         off_opponent_rating,
         def_team_rating,
@@ -1327,68 +1393,6 @@ def predict_match_player_changes(
             defense_weight,
             0.0,
         ),
-    )
-
-
-def apply_player_rating_updates(
-    *,
-    off_ratings: np.ndarray,
-    def_ratings: np.ndarray,
-    off_confidence: np.ndarray,
-    def_confidence: np.ndarray,
-    off_games: np.ndarray,
-    def_games: np.ndarray,
-    off_last_day: np.ndarray,
-    def_last_day: np.ndarray,
-    player_indices: np.ndarray,
-    pre_off_ratings: np.ndarray,
-    off_changes: np.ndarray,
-    def_changes: np.ndarray,
-    off_confidence_weights: np.ndarray,
-    def_confidence_weights: np.ndarray,
-    day_numbers: np.ndarray,
-    confidence_max_days: float,
-    confidence_days_ago_multiplier: float,
-    confidence_max_sum: float,
-) -> None:
-    rating_update_graph = np.empty((0, 0), dtype=np.float64)
-    _apply_player_rating_updates(
-        off_ratings,
-        def_ratings,
-        off_confidence,
-        def_confidence,
-        off_games,
-        def_games,
-        off_last_day,
-        def_last_day,
-        player_indices,
-        pre_off_ratings,
-        off_changes,
-        def_changes,
-        off_confidence_weights,
-        def_confidence_weights,
-        day_numbers,
-        float(confidence_max_days),
-        float(confidence_days_ago_multiplier),
-        float(confidence_max_sum),
-        rating_update_graph,
-        0.0,
-        0.5,
-        1,
-        0.05,
-        _RATING_UPDATE_RELATION_MODE_PROVENANCE,
-        0.0,
-        1.0,
-        1.0,
-        1.0,
-        0.0,
-        np.full(off_ratings.shape[0], -1, dtype=np.int64),
-        np.zeros((1, 0), dtype=np.float64),
-        np.zeros((1, 0), dtype=np.float64),
-        np.full(off_ratings.shape[0], np.nan, dtype=np.float64),
-        np.ones(0, dtype=np.float64),
-        np.zeros((1, 5), dtype=np.float64),
-        0,
     )
 
 
@@ -1495,6 +1499,7 @@ def _run_weighted_mse_direct_kernel(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -1553,6 +1558,9 @@ def _run_weighted_mse_direct_kernel(
     rating_update_schedule_score_scale: float,
     rating_update_relation_decay_days: float,
     compute_gradient: bool,
+    side_league_indices: np.ndarray,
+    player_current_league: np.ndarray,
+    population_anchor: np.ndarray,
 ) -> tuple[float, np.ndarray, float]:
     n_occurrences = player_indices.shape[0]
     n_matches = match_day_numbers.shape[0]
@@ -1563,6 +1571,7 @@ def _run_weighted_mse_direct_kernel(
     pending_off_confidence_weights = np.empty(n_occurrences, dtype=np.float64)
     pending_def_confidence_weights = np.empty(n_occurrences, dtype=np.float64)
     pending_day_numbers = np.empty(n_occurrences, dtype=np.int64)
+    pending_side_indices = np.empty(n_occurrences, dtype=np.int64)
     rating_update_graph = _new_rating_update_graph(
         off_ratings.shape[0],
         rating_update_propagation_strength,
@@ -1611,6 +1620,19 @@ def _run_weighted_mse_direct_kernel(
                     frozen_defense_experience_offsets,
                 )
                 start_pool_day = cached_start_day
+            _apply_league_rating_update_propagation(
+                off_ratings,
+                def_ratings,
+                pending_player_indices[:pending_position],
+                pending_side_indices[:pending_position],
+                pending_off_changes[:pending_position],
+                pending_def_changes[:pending_position],
+                side_league_indices,
+                player_current_league,
+                rating_update_propagation_strength,
+                rating_update_relation_mode_id,
+                use_off_def_split,
+            )
             _apply_player_rating_updates(
                 off_ratings,
                 def_ratings,
@@ -1648,7 +1670,15 @@ def _run_weighted_mse_direct_kernel(
                 start_prior_gain_ratios,
                 start_prior_stats,
                 start_prior_label_games,
+                use_off_def_split,
             )
+            if match_day_numbers[match_index] != cached_start_day:
+                _apply_population_anchor(
+                    population_anchor,
+                    match_day_numbers[match_index],
+                    off_ratings,
+                    off_last_day,
+                )
             pending_position = 0
             last_update_index = update_index
 
@@ -1709,6 +1739,7 @@ def _run_weighted_mse_direct_kernel(
             start_defense_max_days_ago_league_entities,
             cached_offense_start_ratings,
             cached_defense_start_ratings,
+            use_off_def_split,
         )
         _initialize_side_start_ratings(
             side2,
@@ -1743,6 +1774,7 @@ def _run_weighted_mse_direct_kernel(
             start_defense_max_days_ago_league_entities,
             cached_offense_start_ratings,
             cached_defense_start_ratings,
+            use_off_def_split,
         )
         _apply_period_reversion_for_side(
             side1,
@@ -1768,6 +1800,7 @@ def _run_weighted_mse_direct_kernel(
             rating_reversion_retention,
             rating_reversion_min_periods,
             rating_reversion_min_count,
+            use_off_def_split,
         )
         _apply_period_reversion_for_side(
             side2,
@@ -1793,6 +1826,7 @@ def _run_weighted_mse_direct_kernel(
             rating_reversion_retention,
             rating_reversion_min_periods,
             rating_reversion_min_count,
+            use_off_def_split,
         )
 
         side1_off_rating, side1_def_rating = _side_team_rating(
@@ -1816,6 +1850,15 @@ def _run_weighted_mse_direct_kernel(
             def_ratings,
             use_off_def_split,
             use_projected_participation_weight,
+        )
+        _accumulate_population_anchor(
+            side1,
+            side_starts,
+            side_lengths,
+            player_indices,
+            participation_weight,
+            off_ratings,
+            population_anchor,
         )
         side1_off_perf = _side_weighted_performance(
             side1,
@@ -1879,6 +1922,7 @@ def _run_weighted_mse_direct_kernel(
             side1_def_perf = side1_off_perf
             side2_def_perf = side2_off_perf
 
+        side1_pending_start = pending_position
         (
             pending_position,
             weighted_error_sum,
@@ -1907,6 +1951,7 @@ def _run_weighted_mse_direct_kernel(
             defense_performance,
             defense_performance_valid,
             extra_values,
+            confidence_shock,
             off_ratings,
             def_ratings,
             off_confidence,
@@ -1937,6 +1982,7 @@ def _run_weighted_mse_direct_kernel(
             intercept_gradient_sum,
             compute_gradient,
         )
+        side2_pending_start = pending_position
         (
             pending_position,
             weighted_error_sum,
@@ -1965,6 +2011,7 @@ def _run_weighted_mse_direct_kernel(
             defense_performance,
             defense_performance_valid,
             extra_values,
+            confidence_shock,
             off_ratings,
             def_ratings,
             off_confidence,
@@ -1995,10 +2042,25 @@ def _run_weighted_mse_direct_kernel(
             intercept_gradient_sum,
             compute_gradient,
         )
+        pending_side_indices[side1_pending_start:side2_pending_start] = side1
+        pending_side_indices[side2_pending_start:pending_position] = side2
         if last_update_index == -1:
             last_update_index = update_index
 
     if pending_position > 0:
+        _apply_league_rating_update_propagation(
+            off_ratings,
+            def_ratings,
+            pending_player_indices[:pending_position],
+            pending_side_indices[:pending_position],
+            pending_off_changes[:pending_position],
+            pending_def_changes[:pending_position],
+            side_league_indices,
+            player_current_league,
+            rating_update_propagation_strength,
+            rating_update_relation_mode_id,
+            use_off_def_split,
+        )
         _apply_player_rating_updates(
             off_ratings,
             def_ratings,
@@ -2036,6 +2098,13 @@ def _run_weighted_mse_direct_kernel(
             start_prior_gain_ratios,
             start_prior_stats,
             start_prior_label_games,
+            use_off_def_split,
+        )
+        _apply_population_anchor(
+            population_anchor,
+            cached_start_day,
+            off_ratings,
+            off_last_day,
         )
 
     if weight_sum <= 0.0:
@@ -2070,6 +2139,7 @@ def _accumulate_side_weighted_mse(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -2106,6 +2176,13 @@ def _accumulate_side_weighted_mse(
     for item in range(length):
         occurrence_index = start + item
         player_index = player_indices[occurrence_index]
+        _apply_confidence_shock_numba(
+            off_confidence,
+            def_confidence,
+            player_index,
+            confidence_shock[occurrence_index],
+            use_off_def_split,
+        )
         off_pre = off_ratings[player_index]
         def_pre = def_ratings[player_index]
         pred_off = _predict_compiled_performance(
@@ -2277,6 +2354,7 @@ def _run_weighted_mse_loss_kernel(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -2334,6 +2412,9 @@ def _run_weighted_mse_loss_kernel(
     rating_update_schedule_common_weight: float,
     rating_update_schedule_score_scale: float,
     rating_update_relation_decay_days: float,
+    side_league_indices: np.ndarray,
+    player_current_league: np.ndarray,
+    population_anchor: np.ndarray,
 ) -> float:
     loss, _, _ = _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -2366,6 +2447,7 @@ def _run_weighted_mse_loss_kernel(
         defense_performance,
         defense_performance_valid,
         extra_values,
+        confidence_shock,
         off_ratings,
         def_ratings,
         off_confidence,
@@ -2424,6 +2506,9 @@ def _run_weighted_mse_loss_kernel(
         rating_update_schedule_score_scale,
         rating_update_relation_decay_days,
         False,
+        side_league_indices,
+        player_current_league,
+        population_anchor,
     )
     return loss
 
@@ -2548,10 +2633,12 @@ def _scatter_historical_outputs(
     predicted_defense: np.ndarray,
     team_ratings: np.ndarray,
     opponent_ratings: np.ndarray,
+    pre_off_confidence: np.ndarray,
     output_len: int,
     n_players: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     off_out = np.empty(output_len, dtype=np.float64)
+    off_confidence_out = np.empty(output_len, dtype=np.float64)
     def_out = np.empty(output_len, dtype=np.float64)
     pred_off_out = np.empty(output_len, dtype=np.float64)
     pred_def_out = np.empty(output_len, dtype=np.float64)
@@ -2564,6 +2651,7 @@ def _scatter_historical_outputs(
         player_index = player_indices[output_index]
         latest_team_codes[player_index] = side_team_codes[side_index]
         off_out[row_index] = pre_off_ratings[output_index]
+        off_confidence_out[row_index] = pre_off_confidence[output_index]
         def_out[row_index] = pre_def_ratings[output_index]
         pred_off_out[row_index] = predicted_offense[output_index]
         pred_def_out[row_index] = predicted_defense[output_index]
@@ -2576,6 +2664,7 @@ def _scatter_historical_outputs(
         pred_def_out,
         diff_out,
         latest_team_codes,
+        off_confidence_out,
     )
 
 
@@ -2713,6 +2802,7 @@ def _initialize_side_start_ratings(
     start_defense_max_days_ago_league_entities: int,
     cached_offense_start_ratings: np.ndarray,
     cached_defense_start_ratings: np.ndarray,
+    has_defense_state: bool,
 ) -> None:
     """Start the side's new entities. Starts read the pool arrays, the
     population state as of the start of the day, so every newcomer of a day
@@ -2723,7 +2813,8 @@ def _initialize_side_start_ratings(
         occurrence_index = start + item
         player_index = player_indices[occurrence_index]
         initialize_offense = off_last_day[player_index] < 0
-        initialize_defense = def_last_day[player_index] < 0
+        # Without a defense state the defense arrays are the offense arrays.
+        initialize_defense = has_defense_state and def_last_day[player_index] < 0
         if not initialize_offense and not initialize_defense:
             continue
         league_index = player_league_indices[player_index]
@@ -2812,6 +2903,7 @@ def _apply_period_reversion_for_side(
     retention: float,
     min_periods: int,
     min_count: float,
+    has_defense_state: bool,
 ) -> None:
     start = side_starts[side_index]
     length = side_lengths[side_index]
@@ -2855,15 +2947,17 @@ def _apply_period_reversion_for_side(
                     off_ratings[player_index] = (
                         retention * off_ratings[player_index] + (1.0 - retention) * off_anchor
                     )
-                    def_ratings[player_index] = (
-                        retention * def_ratings[player_index] + (1.0 - retention) * def_anchor
-                    )
+                    if has_defense_state:
+                        def_ratings[player_index] = (
+                            retention * def_ratings[player_index] + (1.0 - retention) * def_anchor
+                        )
             # Entering a new period moves the rating by the tuned shift of the
             # occurrence's declared transition bucket (code -1: no bucket).
             transition_code = rating_transition_code[occurrence_index]
             if transition_code >= 0:
                 off_ratings[player_index] += rating_transition_off_shifts[transition_code]
-                def_ratings[player_index] += rating_transition_def_shifts[transition_code]
+                if has_defense_state:
+                    def_ratings[player_index] += rating_transition_def_shifts[transition_code]
 
             current_period[player_index] = period
             current_period_count[player_index] = 0.0
@@ -2991,6 +3085,7 @@ def _queue_side_updates(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -3023,12 +3118,20 @@ def _queue_side_updates(
     out_pred_def: np.ndarray,
     out_team_ratings: np.ndarray,
     out_opponent_ratings: np.ndarray,
+    out_pre_off_confidence: np.ndarray,
 ) -> tuple[int, int]:
     start = side_starts[side_index]
     length = side_lengths[side_index]
     for item in range(length):
         occurrence_index = start + item
         player_index = player_indices[occurrence_index]
+        _apply_confidence_shock_numba(
+            off_confidence,
+            def_confidence,
+            player_index,
+            confidence_shock[occurrence_index],
+            use_off_def_split,
+        )
         off_pre = off_ratings[player_index]
         def_pre = def_ratings[player_index]
         pred_off = _predict_compiled_performance(
@@ -3122,6 +3225,7 @@ def _queue_side_updates(
         out_player_indices[output_position] = player_index
         out_team_side_indices[output_position] = side_index
         out_pre_off[output_position] = off_pre
+        out_pre_off_confidence[output_position] = off_confidence[player_index]
         out_pre_def[output_position] = def_pre
         out_pred_off[output_position] = pred_off
         out_pred_def[output_position] = pred_def
@@ -3258,6 +3362,7 @@ def _apply_staged_side_anchor(
     def_ratings: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
+    has_defense_state: bool,
 ) -> None:
     start = side_starts[side]
     end = start + side_lengths[side]
@@ -3267,9 +3372,10 @@ def _apply_staged_side_anchor(
             player_index = player_indices[position]
             player_change = change * weight
             off_ratings[player_index] += player_change
-            def_ratings[player_index] += player_change
             off_last_day[player_index] = day_number
-            def_last_day[player_index] = day_number
+            if has_defense_state:
+                def_ratings[player_index] += player_change
+                def_last_day[player_index] = day_number
 
 
 @njit(cache=True)
@@ -3286,6 +3392,7 @@ def _apply_staged_side_anchor_component(
     def_ratings: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
+    has_defense_state: bool,
 ) -> None:
     start = side_starts[side]
     end = start + side_lengths[side]
@@ -3297,7 +3404,7 @@ def _apply_staged_side_anchor_component(
             if update_offense:
                 off_ratings[player_index] += player_change
                 off_last_day[player_index] = day_number
-            else:
+            elif has_defense_state:
                 def_ratings[player_index] += player_change
                 def_last_day[player_index] = day_number
 
@@ -3434,6 +3541,7 @@ def _run_staged_historical_rating_kernel(
     post_match_performance_valid: np.ndarray,
     post_match_participation_weight: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -3488,6 +3596,7 @@ def _run_staged_historical_rating_kernel(
     out_pred_def = np.empty(n_occurrences, dtype=np.float64)
     out_team_ratings = np.empty(n_occurrences, dtype=np.float64)
     out_opponent_ratings = np.empty(n_occurrences, dtype=np.float64)
+    out_pre_off_confidence = np.empty(n_occurrences, dtype=np.float64)
 
     pending_indices = np.empty(n_occurrences, dtype=np.int64)
     pending_pre_off = np.empty(n_occurrences, dtype=np.float64)
@@ -3593,6 +3702,7 @@ def _run_staged_historical_rating_kernel(
                 start_prior_gain_ratios,
                 start_prior_stats,
                 start_prior_label_games,
+                use_off_def_split,
             )
             pending_position = 0
         last_update_index = update_index
@@ -3654,6 +3764,7 @@ def _run_staged_historical_rating_kernel(
                 start_defense_max_days_ago_league_entities,
                 cached_offense_start_ratings,
                 cached_defense_start_ratings,
+                use_off_def_split,
             )
 
         side1_rating, side1_def_rating = _side_team_rating(
@@ -3726,6 +3837,13 @@ def _run_staged_historical_rating_kernel(
             end = start + side_lengths[side]
             for position in range(start, end):
                 player_index = player_indices[position]
+                _apply_confidence_shock_numba(
+                    off_confidence,
+                    def_confidence,
+                    player_index,
+                    confidence_shock[position],
+                    use_off_def_split,
+                )
                 player_prediction = prediction
                 if anchor_projection_mode == _STAGED_ANCHOR_LINEAR_ENTITY:
                     player_prediction = _predict_compiled_performance(
@@ -3746,6 +3864,7 @@ def _run_staged_historical_rating_kernel(
                 out_player_indices[output_position] = player_index
                 out_team_side_indices[output_position] = side
                 out_pre_off[output_position] = off_ratings[player_index]
+                out_pre_off_confidence[output_position] = off_confidence[player_index]
                 out_pre_def[output_position] = def_ratings[player_index]
                 out_pred_off[output_position] = player_prediction
                 out_pred_def[output_position] = player_prediction
@@ -3778,9 +3897,10 @@ def _run_staged_historical_rating_kernel(
                             )
                             player_index = player_indices[position]
                             off_ratings[player_index] += player_change
-                            def_ratings[player_index] += player_change
                             off_last_day[player_index] = day_number
-                            def_last_day[player_index] = day_number
+                            if use_off_def_split:
+                                def_ratings[player_index] += player_change
+                                def_last_day[player_index] = day_number
         else:
             if anchor_projection_mode == _STAGED_ANCHOR_GOAL_MARKET_OFFENSE_DEFENSE_PAIR:
                 market_anchor_active = False
@@ -3925,6 +4045,7 @@ def _run_staged_historical_rating_kernel(
                         def_ratings,
                         off_last_day,
                         def_last_day,
+                        use_off_def_split,
                     )
                     _apply_staged_side_anchor(
                         side2,
@@ -3938,6 +4059,7 @@ def _run_staged_historical_rating_kernel(
                         def_ratings,
                         off_last_day,
                         def_last_day,
+                        use_off_def_split,
                     )
                 elif anchor_projection_mode == _STAGED_ANCHOR_LINEAR_TEAM_PAIR:
                     adjusted_target1 = _staged_tolerance_target(
@@ -3972,6 +4094,7 @@ def _run_staged_historical_rating_kernel(
                         def_ratings,
                         off_last_day,
                         def_last_day,
+                        use_off_def_split,
                     )
                     _apply_staged_side_anchor(
                         side2,
@@ -3985,6 +4108,7 @@ def _run_staged_historical_rating_kernel(
                         def_ratings,
                         off_last_day,
                         def_last_day,
+                        use_off_def_split,
                     )
                 elif anchor_projection_mode in (
                     _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR,
@@ -4026,6 +4150,7 @@ def _run_staged_historical_rating_kernel(
                             def_ratings,
                             off_last_day,
                             def_last_day,
+                            use_off_def_split,
                         )
                         _apply_staged_side_anchor_component(
                             side2,
@@ -4040,6 +4165,7 @@ def _run_staged_historical_rating_kernel(
                             def_ratings,
                             off_last_day,
                             def_last_day,
+                            use_off_def_split,
                         )
                         _apply_staged_side_anchor_component(
                             side2,
@@ -4054,6 +4180,7 @@ def _run_staged_historical_rating_kernel(
                             def_ratings,
                             off_last_day,
                             def_last_day,
+                            use_off_def_split,
                         )
                         _apply_staged_side_anchor_component(
                             side1,
@@ -4068,6 +4195,7 @@ def _run_staged_historical_rating_kernel(
                             def_ratings,
                             off_last_day,
                             def_last_day,
+                            use_off_def_split,
                         )
 
         side1_rating, side1_def_rating = _side_team_rating(
@@ -4296,6 +4424,7 @@ def _run_staged_historical_rating_kernel(
             start_prior_gain_ratios,
             start_prior_stats,
             start_prior_label_games,
+            use_off_def_split,
         )
     persisted_pool_day[0] = start_pool_day
 
@@ -4308,6 +4437,7 @@ def _run_staged_historical_rating_kernel(
         out_pred_def,
         out_team_ratings,
         out_opponent_ratings,
+        out_pre_off_confidence,
     )
 
 
@@ -4343,6 +4473,7 @@ def _run_historical_rating_kernel(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_confidence: np.ndarray,
@@ -4408,6 +4539,9 @@ def _run_historical_rating_kernel(
     persisted_pool_prior_stats: np.ndarray,
     persisted_pool_experience_offsets: np.ndarray,
     persisted_pool_defense_experience_offsets: np.ndarray,
+    side_league_indices: np.ndarray,
+    player_current_league: np.ndarray,
+    population_anchor: np.ndarray,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -4428,6 +4562,7 @@ def _run_historical_rating_kernel(
     out_pred_def = np.empty(n_occurrences, dtype=np.float64)
     out_team_ratings = np.empty(n_occurrences, dtype=np.float64)
     out_opponent_ratings = np.empty(n_occurrences, dtype=np.float64)
+    out_pre_off_confidence = np.empty(n_occurrences, dtype=np.float64)
 
     pending_player_indices = np.empty(n_occurrences, dtype=np.int64)
     pending_pre_off = np.empty(n_occurrences, dtype=np.float64)
@@ -4436,6 +4571,7 @@ def _run_historical_rating_kernel(
     pending_off_confidence_weights = np.empty(n_occurrences, dtype=np.float64)
     pending_def_confidence_weights = np.empty(n_occurrences, dtype=np.float64)
     pending_day_numbers = np.empty(n_occurrences, dtype=np.int64)
+    pending_side_indices = np.empty(n_occurrences, dtype=np.int64)
     rating_update_graph = _new_rating_update_graph(
         off_ratings.shape[0],
         rating_update_propagation_strength,
@@ -4480,6 +4616,19 @@ def _run_historical_rating_kernel(
                     frozen_defense_experience_offsets,
                 )
                 start_pool_day = cached_start_day
+            _apply_league_rating_update_propagation(
+                off_ratings,
+                def_ratings,
+                pending_player_indices[:pending_position],
+                pending_side_indices[:pending_position],
+                pending_off_changes[:pending_position],
+                pending_def_changes[:pending_position],
+                side_league_indices,
+                player_current_league,
+                rating_update_propagation_strength,
+                rating_update_relation_mode_id,
+                use_off_def_split,
+            )
             _apply_player_rating_updates(
                 off_ratings,
                 def_ratings,
@@ -4517,7 +4666,15 @@ def _run_historical_rating_kernel(
                 start_prior_gain_ratios,
                 start_prior_stats,
                 start_prior_label_games,
+                use_off_def_split,
             )
+            if match_day_numbers[match_index] != cached_start_day:
+                _apply_population_anchor(
+                    population_anchor,
+                    match_day_numbers[match_index],
+                    off_ratings,
+                    off_last_day,
+                )
             pending_position = 0
             last_update_index = update_index
 
@@ -4578,6 +4735,7 @@ def _run_historical_rating_kernel(
             start_defense_max_days_ago_league_entities,
             cached_offense_start_ratings,
             cached_defense_start_ratings,
+            use_off_def_split,
         )
         _initialize_side_start_ratings(
             side2,
@@ -4612,6 +4770,7 @@ def _run_historical_rating_kernel(
             start_defense_max_days_ago_league_entities,
             cached_offense_start_ratings,
             cached_defense_start_ratings,
+            use_off_def_split,
         )
 
         _apply_period_reversion_for_side(
@@ -4638,6 +4797,7 @@ def _run_historical_rating_kernel(
             rating_reversion_retention,
             rating_reversion_min_periods,
             rating_reversion_min_count,
+            use_off_def_split,
         )
         _apply_period_reversion_for_side(
             side2,
@@ -4663,6 +4823,7 @@ def _run_historical_rating_kernel(
             rating_reversion_retention,
             rating_reversion_min_periods,
             rating_reversion_min_count,
+            use_off_def_split,
         )
 
         side1_off_rating, side1_def_rating = _side_team_rating(
@@ -4686,6 +4847,15 @@ def _run_historical_rating_kernel(
             def_ratings,
             use_off_def_split,
             use_projected_participation_weight,
+        )
+        _accumulate_population_anchor(
+            side1,
+            side_starts,
+            side_lengths,
+            player_indices,
+            participation_weight,
+            off_ratings,
+            population_anchor,
         )
         side1_off_perf = _side_weighted_performance(
             side1,
@@ -4749,6 +4919,7 @@ def _run_historical_rating_kernel(
             side1_def_perf = side1_off_perf
             side2_def_perf = side2_off_perf
 
+        side1_pending_start = pending_position
         output_position, pending_position = _queue_side_updates(
             side1,
             output_position,
@@ -4773,6 +4944,7 @@ def _run_historical_rating_kernel(
             defense_performance,
             defense_performance_valid,
             extra_values,
+            confidence_shock,
             off_ratings,
             def_ratings,
             off_confidence,
@@ -4805,7 +4977,9 @@ def _run_historical_rating_kernel(
             out_pred_def,
             out_team_ratings,
             out_opponent_ratings,
+            out_pre_off_confidence,
         )
+        side2_pending_start = pending_position
         output_position, pending_position = _queue_side_updates(
             side2,
             output_position,
@@ -4830,6 +5004,7 @@ def _run_historical_rating_kernel(
             defense_performance,
             defense_performance_valid,
             extra_values,
+            confidence_shock,
             off_ratings,
             def_ratings,
             off_confidence,
@@ -4862,7 +5037,10 @@ def _run_historical_rating_kernel(
             out_pred_def,
             out_team_ratings,
             out_opponent_ratings,
+            out_pre_off_confidence,
         )
+        pending_side_indices[side1_pending_start:side2_pending_start] = side1
+        pending_side_indices[side2_pending_start:pending_position] = side2
         if last_update_index == -1:
             last_update_index = update_index
 
@@ -4887,6 +5065,19 @@ def _run_historical_rating_kernel(
                 frozen_defense_experience_offsets,
             )
             start_pool_day = cached_start_day
+        _apply_league_rating_update_propagation(
+            off_ratings,
+            def_ratings,
+            pending_player_indices[:pending_position],
+            pending_side_indices[:pending_position],
+            pending_off_changes[:pending_position],
+            pending_def_changes[:pending_position],
+            side_league_indices,
+            player_current_league,
+            rating_update_propagation_strength,
+            rating_update_relation_mode_id,
+            use_off_def_split,
+        )
         _apply_player_rating_updates(
             off_ratings,
             def_ratings,
@@ -4924,6 +5115,13 @@ def _run_historical_rating_kernel(
             start_prior_gain_ratios,
             start_prior_stats,
             start_prior_label_games,
+            use_off_def_split,
+        )
+        _apply_population_anchor(
+            population_anchor,
+            cached_start_day,
+            off_ratings,
+            off_last_day,
         )
 
     persisted_pool_day[0] = start_pool_day
@@ -4937,6 +5135,7 @@ def _run_historical_rating_kernel(
         out_pred_def,
         out_team_ratings,
         out_opponent_ratings,
+        out_pre_off_confidence,
     )
 
 
@@ -4946,13 +5145,116 @@ def _new_rating_update_graph(
     rating_update_propagation_strength: float,
     rating_update_relation_mode_id: int = _RATING_UPDATE_RELATION_MODE_PROVENANCE,
 ) -> np.ndarray:
-    if rating_update_propagation_strength <= 0.0:
+    if (
+        rating_update_propagation_strength <= 0.0
+        or rating_update_relation_mode_id == _RATING_UPDATE_RELATION_MODE_LEAGUE
+    ):
         return np.empty((0, 0), dtype=np.float64)
     relation_matrix = np.zeros((n_players, n_players), dtype=np.float64)
     if rating_update_relation_mode_id == _RATING_UPDATE_RELATION_MODE_PROVENANCE:
         for player_index in range(n_players):
             relation_matrix[player_index, player_index] = 1.0
     return relation_matrix
+
+
+def _league_propagation_arrays(
+    side_league_indices: np.ndarray | None,
+    player_current_league: np.ndarray | None,
+    n_players: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Kernel inputs of league propagation; none (no-op) when not supplied."""
+    if side_league_indices is None:
+        if player_current_league is not None:
+            raise ValueError("player_current_league requires side_league_indices")
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+    if player_current_league is None or player_current_league.shape[0] != n_players:
+        raise ValueError("League propagation needs one current league code per player state slot")
+    return (
+        np.asarray(side_league_indices, dtype=np.int64),
+        np.asarray(player_current_league, dtype=np.int64),
+    )
+
+
+@njit(cache=True)
+def _apply_league_rating_update_propagation(
+    off_ratings: np.ndarray,
+    def_ratings: np.ndarray,
+    player_indices: np.ndarray,
+    side_indices: np.ndarray,
+    off_changes: np.ndarray,
+    def_changes: np.ndarray,
+    side_league_indices: np.ndarray,
+    player_current_league: np.ndarray,
+    strength: float,
+    relation_mode_id: int,
+    has_defense_state: bool,
+) -> None:
+    """League relation mode: a match between sides of different leagues is
+    evidence about both whole leagues. Each such side's mean rating change,
+    times ``strength``, moves every other entity whose current league is the
+    side's league; entities in the update keep only their own change.
+
+    ``player_current_league`` is each entity's league at its latest update
+    (-1 before one) and is advanced here for the update's entities.
+    """
+    if (
+        relation_mode_id != _RATING_UPDATE_RELATION_MODE_LEAGUE
+        or strength <= 0.0
+        or side_league_indices.shape[0] == 0
+    ):
+        return
+    n_rows = player_indices.shape[0]
+    for row in range(n_rows):
+        league = side_league_indices[side_indices[row]]
+        if league >= 0:
+            player_current_league[player_indices[row]] = league
+
+    n_leagues = 0
+    leagues = np.empty(n_rows, dtype=np.int64)
+    off_shift = np.zeros(n_rows, dtype=np.float64)
+    def_shift = np.zeros(n_rows, dtype=np.float64)
+    row = 0
+    while row < n_rows:
+        side = side_indices[row]
+        end = row
+        off_sum = 0.0
+        def_sum = 0.0
+        while end < n_rows and side_indices[end] == side:
+            off_sum += off_changes[end]
+            def_sum += def_changes[end]
+            end += 1
+        league = side_league_indices[side]
+        opponent_league = side_league_indices[side ^ 1]
+        if league >= 0 and opponent_league >= 0 and league != opponent_league:
+            slot = -1
+            for index in range(n_leagues):
+                if leagues[index] == league:
+                    slot = index
+                    break
+            if slot < 0:
+                slot = n_leagues
+                leagues[slot] = league
+                n_leagues += 1
+            count = float(end - row)
+            off_shift[slot] += strength * off_sum / count
+            def_shift[slot] += strength * def_sum / count
+        row = end
+    if n_leagues == 0:
+        return
+
+    in_update = np.zeros(player_current_league.shape[0], dtype=np.bool_)
+    for row in range(n_rows):
+        in_update[player_indices[row]] = True
+    for player in range(player_current_league.shape[0]):
+        league = player_current_league[player]
+        if league < 0 or in_update[player]:
+            continue
+        for index in range(n_leagues):
+            if leagues[index] == league:
+                off_ratings[player] += off_shift[index]
+                if has_defense_state:
+                    def_ratings[player] += def_shift[index]
+                break
 
 
 @njit(cache=True)
@@ -5071,6 +5373,7 @@ def _apply_sparse_diffused_rating_update_messages(
     decay: float,
     iterations: int,
     rating_update_relation_mode_id: int,
+    has_defense_state: bool,
 ) -> None:
     n_players = off_ratings.shape[0]
     if rating_update_graph.shape[0] == 0 or strength <= 0.0 or iterations <= 0:
@@ -5118,7 +5421,8 @@ def _apply_sparse_diffused_rating_update_messages(
                 if source_def_change != 0.0:
                     msg_def += relation_weight * source_def_change
         off_ratings[target_index] += iteration_weight * msg_off
-        def_ratings[target_index] += iteration_weight * msg_def
+        if has_defense_state:
+            def_ratings[target_index] += iteration_weight * msg_def
         if iterations > 1:
             current_off[target_index] = msg_off
             current_def[target_index] = msg_def
@@ -5149,7 +5453,8 @@ def _apply_sparse_diffused_rating_update_messages(
                     if source_def_change != 0.0:
                         msg_def += relation_weight * source_def_change
             off_ratings[target_index] += iteration_weight * msg_off
-            def_ratings[target_index] += iteration_weight * msg_def
+            if has_defense_state:
+                def_ratings[target_index] += iteration_weight * msg_def
             next_off[target_index] = msg_off
             next_def[target_index] = msg_def
 
@@ -5540,6 +5845,104 @@ def _learn_and_apply_experience_offsets(
             )
 
 
+_ANCHOR_TARGET = 0
+_ANCHOR_CHECK_FREQUENCY = 1
+_ANCHOR_ACTIVE_DAYS = 2
+_ANCHOR_WEIGHTED_RATING_SUM = 3
+_ANCHOR_WEIGHT_SUM = 4
+_ANCHOR_MATCHES = 5
+POPULATION_ANCHOR_SLOTS = 6
+
+
+def new_population_anchor(
+    target: float | None, check_frequency: int, active_days: int
+) -> np.ndarray:
+    """Configuration and running window of the population-mean anchor, mutated by the kernels.
+
+    The window holds the participation-weighted sum of the pre-match offense
+    ratings the predictions used since the last anchoring, so a fit that
+    continues in a later call resumes the same window. Without an explicit
+    target the first window's mean becomes it: the population is held at the
+    level it entered with, the level the predictor's intercept was calibrated
+    against before any rating history.
+    """
+    if check_frequency < 1:
+        raise ValueError("rating_mean_adjustment_check_frequency must be at least 1")
+    if active_days < 0:
+        raise ValueError("rating_mean_adjustment_active_days must be non-negative")
+    anchor = np.zeros(POPULATION_ANCHOR_SLOTS, dtype=np.float64)
+    anchor[_ANCHOR_TARGET] = math.nan if target is None else float(target)
+    anchor[_ANCHOR_CHECK_FREQUENCY] = float(check_frequency)
+    anchor[_ANCHOR_ACTIVE_DAYS] = float(active_days)
+    return anchor
+
+
+def _population_anchor_array(population_anchor: np.ndarray | None) -> np.ndarray:
+    if population_anchor is None:
+        return np.empty(0, dtype=np.float64)
+    if population_anchor.shape != (POPULATION_ANCHOR_SLOTS,):
+        raise ValueError("population_anchor must come from new_population_anchor")
+    return population_anchor
+
+
+@njit(cache=True)
+def _accumulate_population_anchor(
+    side1: int,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    player_indices: np.ndarray,
+    participation_weight: np.ndarray,
+    off_ratings: np.ndarray,
+    population_anchor: np.ndarray,
+) -> None:
+    if population_anchor.shape[0] == 0:
+        return
+    for side in range(side1, side1 + 2):
+        start = side_starts[side]
+        for occurrence in range(start, start + side_lengths[side]):
+            weight = participation_weight[occurrence]
+            rating = off_ratings[player_indices[occurrence]]
+            if weight > 0.0 and not math.isnan(rating):
+                population_anchor[_ANCHOR_WEIGHTED_RATING_SUM] += weight * rating
+                population_anchor[_ANCHOR_WEIGHT_SUM] += weight
+    population_anchor[_ANCHOR_MATCHES] += 1.0
+
+
+@njit(cache=True)
+def _apply_population_anchor(
+    population_anchor: np.ndarray,
+    day_number: int,
+    off_ratings: np.ndarray,
+    off_last_day: np.ndarray,
+) -> None:
+    """Shift every active entity's offense rating so the window's participation-weighted mean meets the target.
+
+    Runs between days, after the day's updates landed. Relative ratings, and
+    so every start quantile and update, are unchanged; only the population
+    level a cohort drifts to (unearned newcomer starts, asymmetric updates) is
+    removed. Defense ratings are a separate quantity under an offense/defense
+    split and unused by predictions without one, so they are left alone.
+    """
+    if population_anchor.shape[0] == 0:
+        return
+    if population_anchor[_ANCHOR_MATCHES] < population_anchor[_ANCHOR_CHECK_FREQUENCY]:
+        return
+    weight_sum = population_anchor[_ANCHOR_WEIGHT_SUM]
+    if weight_sum > 0.0:
+        window_mean = population_anchor[_ANCHOR_WEIGHTED_RATING_SUM] / weight_sum
+        if math.isnan(population_anchor[_ANCHOR_TARGET]):
+            population_anchor[_ANCHOR_TARGET] = window_mean
+        shift = population_anchor[_ANCHOR_TARGET] - window_mean
+        active_days = population_anchor[_ANCHOR_ACTIVE_DAYS]
+        for player in range(off_last_day.shape[0]):
+            last_day = off_last_day[player]
+            if last_day >= 0 and day_number - last_day <= active_days:
+                off_ratings[player] += shift
+    population_anchor[_ANCHOR_WEIGHTED_RATING_SUM] = 0.0
+    population_anchor[_ANCHOR_WEIGHT_SUM] = 0.0
+    population_anchor[_ANCHOR_MATCHES] = 0.0
+
+
 @njit(cache=True)
 def _apply_player_rating_updates(
     off_ratings: np.ndarray,
@@ -5578,6 +5981,7 @@ def _apply_player_rating_updates(
     start_prior_gain_ratios: np.ndarray,
     start_prior_stats: np.ndarray,
     start_prior_label_games: int,
+    has_defense_state: bool,
 ) -> None:
     _scale_prior_newcomer_changes(
         player_indices,
@@ -5616,6 +6020,7 @@ def _apply_player_rating_updates(
             rating_update_propagation_decay,
             rating_update_propagation_iterations,
             rating_update_relation_mode_id,
+            has_defense_state,
         )
 
     _learn_and_apply_experience_offsets(
@@ -5627,15 +6032,16 @@ def _apply_player_rating_updates(
         off_confidence_weights,
         start_experience_offsets,
     )
-    _learn_and_apply_experience_offsets(
-        player_indices,
-        player_league_indices,
-        def_ratings,
-        def_games,
-        def_changes,
-        def_confidence_weights,
-        start_defense_experience_offsets,
-    )
+    if has_defense_state:
+        _learn_and_apply_experience_offsets(
+            player_indices,
+            player_league_indices,
+            def_ratings,
+            def_games,
+            def_changes,
+            def_confidence_weights,
+            start_defense_experience_offsets,
+        )
 
     for update_index in range(player_indices.shape[0]):
         state_index = player_indices[update_index]
@@ -5657,6 +6063,8 @@ def _apply_player_rating_updates(
         off_ratings[state_index] += off_changes[update_index]
         off_games[state_index] += 1.0
 
+        if not has_defense_state:
+            continue
         def_confidence_weight = def_confidence_weights[update_index]
         if def_confidence_weight > 0.0:
             if def_last_day[state_index] < 0:
@@ -5689,6 +6097,21 @@ def _apply_player_rating_updates(
         rating_update_relation_update_rate,
         rating_update_relation_mode_id,
     )
+
+
+@njit(cache=True)
+def _apply_confidence_shock_numba(
+    off_confidence: np.ndarray,
+    def_confidence: np.ndarray,
+    player_index: int,
+    shock: float,
+    has_defense_state: bool,
+) -> None:
+    """An event that makes a player's level less certain lowers her confidence before the update."""
+    if shock > 0.0:
+        off_confidence[player_index] = max(0.0, off_confidence[player_index] - shock)
+        if has_defense_state:
+            def_confidence[player_index] = max(0.0, def_confidence[player_index] - shock)
 
 
 @njit(cache=True)
@@ -5764,6 +6187,7 @@ def _predict_match_player_changes(
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
     extra_values: np.ndarray,
+    confidence_shock: np.ndarray,
     off_team_rating: np.ndarray,
     off_opponent_rating: np.ndarray,
     def_team_rating: np.ndarray,
@@ -5784,6 +6208,9 @@ def _predict_match_player_changes(
     defense_changes = np.empty(n_players, dtype=np.float64)
 
     for index in range(n_players):
+        _apply_confidence_shock_numba(
+            off_confidence, def_confidence, index, confidence_shock[index], use_off_def_split
+        )
         pred_off = _predict_compiled_performance(
             feature_ids,
             coefficients,
@@ -5969,6 +6396,273 @@ def _predict_compiled_performance(
     if not math.isnan(max_prediction):
         value = min(max_prediction, value)
     return value
+
+
+# Running sums of the expectation posterior (EXPECTATION_POSTERIOR_STATS):
+# observed updates and their noise numerator w (y - p)^2 - w d^2 P (outcome
+# noise beyond the known estimation variance); then, weighted by scaled
+# participation like the rating's own updates, the weight, the pre-match
+# rating, its square and the pre-match estimation variance.
+_POSTERIOR_N = 0
+_POSTERIOR_NOISE = 1
+_POSTERIOR_WEIGHT_SUM = 2
+_POSTERIOR_RATING_SUM = 3
+_POSTERIOR_RATING_SQUARE_SUM = 4
+_POSTERIOR_VARIANCE_SUM = 5
+EXPECTATION_POSTERIOR_STATS = 6
+
+
+def posterior_expected_offense(
+    *,
+    compiled_predictor: CompiledPerformancePredictor,
+    kernel_result: HistoricalRatingKernelResult,
+    occurrence_days: np.ndarray,
+    performance: np.ndarray,
+    performance_valid: np.ndarray,
+    participation_weight: np.ndarray,
+    offense_update_prior_strength: np.ndarray,
+    extra_values: np.ndarray,
+    variance: np.ndarray,
+    entry_ratings: np.ndarray,
+    stats: np.ndarray,
+    update: bool,
+    rating_change_multiplier_offense: float,
+    min_rating_change_multiplier_ratio: float,
+    confidence_value_denom: float,
+    confidence_weight: float,
+) -> np.ndarray:
+    """The rating's pre-match expectation from the posterior of its state.
+
+    A rating's state is a noisy estimate of the entity's level: every update
+    adds outcome noise times its step. Published raw, the expectation spreads
+    entities too far apart (the slope of outcome on it is below 1). Each
+    occurrence's rating is shrunk by k = tau2 / (tau2 + P) toward its prior
+    mean: its entry rating (its pre-match rating at its first occurrence)
+    while its prior still carries weight, the population's mean rating as the
+    prior's weight P / tau2 fades. P is that entity's estimation variance,
+    propagated exactly through its own updates,
+    P <- (1 - step d)^2 P + step^2 s2 / w (d = d prediction / d rating, w its
+    scaled participation; a new entity starts at P = tau2). Drift of the level
+    between games is not part of P: it makes the last state stale but gives no
+    reason to move toward the population (2026-10-19, NBA assists: adding it
+    over-shrank, slope 1.048, weighted MSE +0.55%). The mean and tau2 are the
+    mean and variance of levels across entities (rating variance minus mean
+    estimation variance, weighted by participation like the updates) and s2
+    the outcome noise at full participation, all running sums over earlier
+    days only. The expectation is the predictor evaluated at the shrunk rating
+    with the row's own context, so context and environment terms are never
+    shrunk. Updates of the rating itself are unchanged. ``variance``,
+    ``entry_ratings`` and ``stats`` are updated in place when ``update``
+    (history) and only read otherwise (future).
+    """
+    return _posterior_expected_offense(
+        compiled_predictor.feature_ids,
+        compiled_predictor.coefficients,
+        compiled_predictor.intercept,
+        compiled_predictor.reference_rating,
+        compiled_predictor.target_model_id,
+        compiled_predictor.min_prediction,
+        compiled_predictor.max_prediction,
+        compiled_predictor.zero_inflated_probability,
+        np.asarray(kernel_result.player_indices, dtype=np.int64),
+        np.asarray(kernel_result.pre_off_ratings, dtype=np.float64),
+        np.asarray(kernel_result.predicted_offense, dtype=np.float64),
+        np.asarray(kernel_result.pre_off_confidence, dtype=np.float64),
+        np.asarray(occurrence_days, dtype=np.int64),
+        np.asarray(performance, dtype=np.float64),
+        np.asarray(performance_valid, dtype=np.bool_),
+        np.asarray(participation_weight, dtype=np.float64),
+        np.asarray(offense_update_prior_strength, dtype=np.float64),
+        np.asarray(extra_values, dtype=np.float64),
+        variance,
+        entry_ratings,
+        stats,
+        update,
+        float(rating_change_multiplier_offense),
+        float(min_rating_change_multiplier_ratio),
+        float(confidence_value_denom),
+        float(confidence_weight),
+    )
+
+
+@njit(cache=True)
+def _posterior_prediction(
+    feature_ids: np.ndarray,
+    coefficients: np.ndarray,
+    rating: float,
+    extra_values: np.ndarray,
+    intercept: float,
+    reference_rating: float,
+    target_model_id: int,
+    min_prediction: float,
+    max_prediction: float,
+    zero_inflated_probability: float,
+) -> float:
+    # A pre-match predictor reads no team or opponent term; the rating stands
+    # in for them so no unused term is evaluated at an invalid value.
+    return _predict_compiled_performance(
+        feature_ids,
+        coefficients,
+        rating,
+        rating,
+        rating,
+        extra_values,
+        intercept,
+        reference_rating,
+        target_model_id,
+        min_prediction,
+        max_prediction,
+        zero_inflated_probability,
+    )
+
+
+@njit(cache=True)
+def _posterior_expected_offense(
+    feature_ids: np.ndarray,
+    coefficients: np.ndarray,
+    intercept: float,
+    reference_rating: float,
+    target_model_id: int,
+    min_prediction: float,
+    max_prediction: float,
+    zero_inflated_probability: float,
+    player_indices: np.ndarray,
+    pre_ratings: np.ndarray,
+    predicted: np.ndarray,
+    pre_confidence: np.ndarray,
+    occurrence_days: np.ndarray,
+    performance: np.ndarray,
+    performance_valid: np.ndarray,
+    participation_weight: np.ndarray,
+    offense_update_prior_strength: np.ndarray,
+    extra_values: np.ndarray,
+    variance: np.ndarray,
+    entry_ratings: np.ndarray,
+    stats: np.ndarray,
+    update: bool,
+    rating_change_multiplier_offense: float,
+    min_rating_change_multiplier_ratio: float,
+    confidence_value_denom: float,
+    confidence_weight: float,
+) -> np.ndarray:
+    n_rows = player_indices.shape[0]
+    expected = np.empty(n_rows, dtype=np.float64)
+    pre_variance = np.empty(n_rows, dtype=np.float64)
+    start = 0
+    while start < n_rows:
+        end = start + 1
+        while end < n_rows and occurrence_days[end] == occurrence_days[start]:
+            end += 1
+        count = stats[_POSTERIOR_N]
+        total_weight = stats[_POSTERIOR_WEIGHT_SUM]
+        tau2 = math.nan
+        noise = math.nan
+        mean_rating = math.nan
+        if count > 0.0 and total_weight > 0.0:
+            noise = max(stats[_POSTERIOR_NOISE] / count, 0.0)
+            mean_rating = stats[_POSTERIOR_RATING_SUM] / total_weight
+            tau2 = max(
+                stats[_POSTERIOR_RATING_SQUARE_SUM] / total_weight
+                - mean_rating * mean_rating
+                - stats[_POSTERIOR_VARIANCE_SUM] / total_weight,
+                0.0,
+            )
+        for row in range(start, end):
+            rating = pre_ratings[row]
+            player = player_indices[row]
+            entry = entry_ratings[player]
+            if math.isnan(entry):
+                # A first occurrence: its pre-match rating is its entry rating.
+                entry = rating
+                if update:
+                    entry_ratings[player] = rating
+            entity_variance = variance[player]
+            if math.isnan(entity_variance):
+                entity_variance = tau2
+            pre_variance[row] = entity_variance
+            if math.isnan(tau2) or math.isnan(entity_variance):
+                expected[row] = predicted[row]
+                continue
+            shrink = tau2 / (tau2 + entity_variance) if tau2 + entity_variance > 0.0 else 0.0
+            prior_mean = mean_rating
+            if tau2 > 0.0:
+                prior_mean += min(entity_variance / tau2, 1.0) * (entry - mean_rating)
+            expected[row] = _posterior_prediction(
+                feature_ids,
+                coefficients,
+                prior_mean + shrink * (rating - prior_mean),
+                extra_values[row],
+                intercept,
+                reference_rating,
+                target_model_id,
+                min_prediction,
+                max_prediction,
+                zero_inflated_probability,
+            )
+        if update:
+            for row in range(start, end):
+                weight = participation_weight[row]
+                if not performance_valid[row] or not math.isfinite(weight) or weight <= 0.0:
+                    continue
+                player = player_indices[row]
+                rating = pre_ratings[row]
+                step_size = max(abs(rating) * 1e-4, 1e-8)
+                slope = (
+                    _posterior_prediction(
+                        feature_ids,
+                        coefficients,
+                        rating + step_size,
+                        extra_values[row],
+                        intercept,
+                        reference_rating,
+                        target_model_id,
+                        min_prediction,
+                        max_prediction,
+                        zero_inflated_probability,
+                    )
+                    - _posterior_prediction(
+                        feature_ids,
+                        coefficients,
+                        rating - step_size,
+                        extra_values[row],
+                        intercept,
+                        reference_rating,
+                        target_model_id,
+                        min_prediction,
+                        max_prediction,
+                        zero_inflated_probability,
+                    )
+                ) / (2.0 * step_size)
+                residual = performance[row] - predicted[row]
+                entity_variance = pre_variance[row]
+                known_variance = 0.0 if math.isnan(entity_variance) else entity_variance
+                stats[_POSTERIOR_N] += 1.0
+                stats[_POSTERIOR_NOISE] += weight * (
+                    residual * residual - slope * slope * known_variance
+                )
+                stats[_POSTERIOR_WEIGHT_SUM] += weight
+                stats[_POSTERIOR_RATING_SUM] += weight * rating
+                stats[_POSTERIOR_RATING_SQUARE_SUM] += weight * rating * rating
+                stats[_POSTERIOR_VARIANCE_SUM] += weight * known_variance
+                if math.isnan(entity_variance) or math.isnan(noise):
+                    continue
+                step = _bounded_step_numba(
+                    _offense_update_multiplier_numba(
+                        pre_confidence[row],
+                        offense_update_prior_strength[row],
+                        rating_change_multiplier_offense,
+                        min_rating_change_multiplier_ratio,
+                        confidence_value_denom,
+                        confidence_weight,
+                    ),
+                    weight,
+                )
+                retained = 1.0 - step * slope
+                variance[player] = (
+                    retained * retained * entity_variance + step * step * noise / weight
+                )
+        start = end
+    return expected
 
 
 @njit(cache=True)

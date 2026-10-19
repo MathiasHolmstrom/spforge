@@ -50,7 +50,24 @@ class ArrayPlayerRatingState:
     off_last_day: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
     def_last_day: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
 
-    def reset(self) -> None:
+    @property
+    def has_defense_state(self) -> bool:
+        """A rating without an offense/defense split has one state per player.
+
+        Its defense arrays are then the offense arrays themselves (not copies),
+        so everything that reads a defense value reads the one rating and
+        nothing can update it twice.
+        """
+        return self.def_rating is not self.off_rating
+
+    def share_defense_with_offense(self) -> None:
+        """Make the defense arrays the offense arrays: the rating has no defense state."""
+        self.def_rating = self.off_rating
+        self.def_confidence = self.off_confidence
+        self.def_games = self.off_games
+        self.def_last_day = self.off_last_day
+
+    def reset(self, *, defense_state: bool = True) -> None:
         self.ids = []
         self.id_to_index = {}
         self.most_recent_team_ids = []
@@ -64,6 +81,8 @@ class ArrayPlayerRatingState:
         self.def_games = np.empty(0, dtype=np.float64)
         self.off_last_day = np.empty(0, dtype=np.int64)
         self.def_last_day = np.empty(0, dtype=np.int64)
+        if not defense_state:
+            self.share_defense_with_offense()
 
     def ensure_player(
         self,
@@ -87,15 +106,16 @@ class ArrayPlayerRatingState:
         self.most_recent_team_ids.append(None)
         self.leagues.append(league)
         self.off_rating[index] = float(start_rating)
-        self.def_rating[index] = float(
-            start_rating if defense_start_rating is None else defense_start_rating
-        )
         self.off_confidence[index] = 0.0
-        self.def_confidence[index] = 0.0
         self.off_games[index] = 0.0
-        self.def_games[index] = 0.0
         self.off_last_day[index] = -1
-        self.def_last_day[index] = -1
+        if self.has_defense_state:
+            self.def_rating[index] = float(
+                start_rating if defense_start_rating is None else defense_start_rating
+            )
+            self.def_confidence[index] = 0.0
+            self.def_games[index] = 0.0
+            self.def_last_day[index] = -1
         return index
 
     def player_index(self, player_id: object) -> int | None:
@@ -146,19 +166,23 @@ class ArrayPlayerRatingState:
 
     def _grow(self, new_capacity: int) -> None:
         old_size = len(self.ids)
+        defense_state = self.has_defense_state
         self.capacity = int(new_capacity)
         self.off_rating = self._grow_float_array(self.off_rating, old_size, self.capacity)
-        self.def_rating = self._grow_float_array(self.def_rating, old_size, self.capacity)
         self.off_confidence = self._grow_float_array(self.off_confidence, old_size, self.capacity)
-        self.def_confidence = self._grow_float_array(self.def_confidence, old_size, self.capacity)
         self.off_games = self._grow_float_array(self.off_games, old_size, self.capacity)
-        self.def_games = self._grow_float_array(self.def_games, old_size, self.capacity)
         self.off_last_day = self._grow_int_array(
             self.off_last_day,
             old_size,
             self.capacity,
             fill_value=-1,
         )
+        if not defense_state:
+            self.share_defense_with_offense()
+            return
+        self.def_rating = self._grow_float_array(self.def_rating, old_size, self.capacity)
+        self.def_confidence = self._grow_float_array(self.def_confidence, old_size, self.capacity)
+        self.def_games = self._grow_float_array(self.def_games, old_size, self.capacity)
         self.def_last_day = self._grow_int_array(
             self.def_last_day,
             old_size,

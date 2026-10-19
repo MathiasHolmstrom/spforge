@@ -93,9 +93,7 @@ def test_league_start_rating_optimizer__prepared_pprg_minimizes_cross_league_los
         start_offense_use_league_quantile=False,
         use_off_def_split=False,
         rating_change_multiplier_offense=0.0,
-        rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
     )
     optimizer = LeagueStartRatingOptimizer(
         rating_generator=generator,
@@ -148,9 +146,7 @@ def _league_generator(start_league_ratings):
         start_offense_use_league_quantile=False,
         use_off_def_split=False,
         rating_change_multiplier_offense=0.0,
-        rating_change_multiplier_defense=0.0,
         confidence_weight=0.0,
-        rating_mean_adjustment_enabled=False,
     )
 
 

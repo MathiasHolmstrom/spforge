@@ -33,6 +33,7 @@ def _team_column_names_to_entity_column_names(
         player_id=TEAM_PERFORMANCE_ENTITY_ID_COL,
         league=column_names.league,
         position=column_names.position,
+        start_rating_group=getattr(column_names, "start_rating_group", None),
         participation_weight=column_names.participation_weight,
         projected_participation_weight=column_names.projected_participation_weight,
         defense_participation_weight=column_names.defense_participation_weight,

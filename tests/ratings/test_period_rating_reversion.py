@@ -25,7 +25,6 @@ def _generator(retention: float, *, min_count: float = 2.0, features_out=None):
         ),
         use_off_def_split=False,
         rating_change_multiplier_offense=0.5,
-        rating_change_multiplier_defense=0.5,
         confidence_weight=0.0,
         performance_coefficients={"player_rating": 1.0},
         rating_reversion_period_column="season",
@@ -134,7 +133,6 @@ def test_retention_one_is_exact_incumbent():
         ),
         use_off_def_split=False,
         rating_change_multiplier_offense=0.5,
-        rating_change_multiplier_defense=0.5,
         confidence_weight=0.0,
         performance_coefficients={"player_rating": 1.0},
         features_out=[

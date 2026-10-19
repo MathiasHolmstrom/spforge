@@ -234,7 +234,6 @@ class PerformanceRatingTuner:
         ):
             raise ValueError("optimizer_kwargs.sample_target_weights values must be non-negative")
         self.optimizer_kwargs = opt_kwargs
-        self._coefficient_warm_starts: dict[tuple[int, int], tuple[dict[str, float], float]] = {}
         self.custom_search_space = param_search_space
         self.param_ranges = param_ranges
         self.exclude_params = list(exclude_params or [])
@@ -322,27 +321,15 @@ class PerformanceRatingTuner:
         for name, spec in search_space.items():
             _set_nested_param(copied_gen, name, spec.suggest(trial, name))
 
-        # Each fold's coefficient fit starts where the last fit on that fold
-        # ended: trials move the optimum only slightly, so the warm-started fit
-        # converges in a few replays instead of walking from the template.
-        warm_start_key = (train.height, train.width)
-        warm_start = self._coefficient_warm_starts.get(warm_start_key)
         optimizer = PredictedPerformanceOptimizer(
             rating_generator=copied_gen,
             loss=self.validation_loss,
             fit_features=self.fit_features,
             fit_intercept=self.fit_intercept,
             sample_target=self.optimizer_sample_target,
-            initial_coefficients=warm_start[0] if warm_start is not None else None,
-            initial_intercept=warm_start[1] if warm_start is not None else None,
             **self.optimizer_kwargs,
         )
         opt_result = optimizer.optimize(train)
-        if math.isfinite(float(opt_result.loss_history[-1])):
-            self._coefficient_warm_starts[warm_start_key] = (
-                dict(opt_result.coefficients),
-                float(opt_result.intercept),
-            )
         train_loss = float(opt_result.loss_history[-1]) if opt_result.loss_history else math.inf
 
         trial.set_user_attr("train_loss", train_loss)
@@ -460,7 +447,13 @@ class PerformanceRatingTuner:
                 self._objective_arrays(
                     optimized_generator=optimized_generator,
                     val_rows=val_rows,
-                    prediction_col=optimized_generator.PLAYER_PRED_PERF_COL,
+                    # A rating that publishes a pre-match expectation is
+                    # served and gated on it, so it is also what is tuned.
+                    prediction_col=(
+                        optimized_generator.PLAYER_EXPECTED_PERF_COL
+                        if optimized_generator.PLAYER_EXPECTED_PERF_COL in val_rows.columns
+                        else optimized_generator.PLAYER_PRED_PERF_COL
+                    ),
                     target_col=validation_target_col,
                     prediction_weight_col=prediction_weight_col,
                     target_weight_col=target_weight_col,

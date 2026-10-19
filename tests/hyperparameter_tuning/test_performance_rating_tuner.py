@@ -72,7 +72,7 @@ def player_perf_generator(column_names):
             max_prediction=1.0,
         ),
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
 
 
@@ -138,7 +138,7 @@ def test_performance_rating_tuner__supports_explicit_league_start_ratings():
         start_league_ratings={"strong": 0.7, "weak": 0.3},
         start_offense_use_league_quantile=False,
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
     train, validation = _split(df)
 
@@ -185,7 +185,7 @@ def test_performance_rating_tuner__refits_coefficients_with_group_quantile_start
         start_offense_use_league_quantile=False,
         start_max_days_ago_league_entities=1,
         use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
     )
     train, validation = _split(df)
 
@@ -270,7 +270,6 @@ def test_performance_rating_generator__group_quantile_changes_new_player_start()
             start_max_days_ago_league_entities=1,
             rating_change_multiplier_offense=0.1,
             use_off_def_split=False,
-            rating_mean_adjustment_enabled=False,
             features_out=[],
             non_predictor_features_out=["player_off_rating"],
         )
@@ -340,7 +339,8 @@ def test_performance_rating_tuner__validates_both_offense_and_defense_targets(mo
             max_prediction=1.0,
         ),
         off_def_split=True,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
     captured = {}
 
@@ -404,7 +404,8 @@ def test_performance_rating_tuner__applies_sample_target_weights(monkeypatch):
             max_prediction=1.0,
         ),
         off_def_split=True,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
     captured = {}
 
@@ -463,7 +464,8 @@ def test_performance_rating_tuner__optimizes_with_both_validation_targets():
             max_prediction=1.0,
         ),
         off_def_split=True,
-        rating_mean_adjustment_enabled=False,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
     tuner = PerformanceRatingTuner(
         generator,
@@ -484,7 +486,12 @@ def test_performance_rating_tuner__optimizes_with_both_validation_targets():
 
 def test_performance_rating_tuner__rejects_non_offense_optimizer_sample_target():
     cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
-    gen = PlayerPerformanceRatingGenerator(performance_column="perf", column_names=cn)
+    gen = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
+    )
 
     with pytest.raises(ValueError, match="optimizer_sample_target"):
         PerformanceRatingTuner(
@@ -814,8 +821,9 @@ def test_performance_rating_tuner__tunes_nested_mapping_parameter(column_names):
         performance_predictor="difference",
         defense_position_group_column="defense_group",
         defense_participation_weight_multipliers={"front": 1.0, "back": 1.0},
-        use_off_def_split=False,
-        rating_mean_adjustment_enabled=False,
+        use_off_def_split=True,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
 
     result = PerformanceRatingTuner(

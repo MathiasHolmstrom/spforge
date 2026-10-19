@@ -30,6 +30,27 @@ MATCH_CONTRIBUTION_TO_SUM_VALUE = 1
 EXPECTED_MEAN_CONFIDENCE_SUM = 30
 
 
+def required_update_multiplier(value: float | None, name: str) -> float:
+    """A rating's update speed is tuned for each rating; there is no default."""
+    if value is None:
+        raise ValueError(f"{name} is required: a rating's update speed is tuned, never defaulted")
+    return float(value)
+
+
+def resolve_defense_update_multiplier(
+    value: float | None, *, use_off_def_split: bool
+) -> float | None:
+    """The defense update speed: only a rating with an offense/defense split has one."""
+    if use_off_def_split:
+        return required_update_multiplier(value, "rating_change_multiplier_defense")
+    if value is not None:
+        raise ValueError(
+            "rating_change_multiplier_defense: a rating without the offense/defense split "
+            "(use_off_def_split=False) has one state per entity and no defense; remove it"
+        )
+    return None
+
+
 class RatingGenerator(FeatureGenerator):
     def __init__(
         self,
@@ -43,7 +64,7 @@ class RatingGenerator(FeatureGenerator):
             "difference", "mean", "ignore_opponent", "linear_difference"
         ],
         rating_change_multiplier_offense: float,
-        rating_change_multiplier_defense: float,
+        rating_change_multiplier_defense: float | None,
         confidence_days_ago_multiplier: float,
         confidence_max_days: int,
         confidence_value_denom: float,
@@ -51,8 +72,6 @@ class RatingGenerator(FeatureGenerator):
         confidence_weight: float,
         non_predictor_features_out: list[RatingKnownFeatures | RatingUnknownFeatures] | None,
         min_rating_change_multiplier_ratio: float,
-        league_rating_change_update_threshold: float,
-        league_rating_adjustor_multiplier: float,
         output_suffix: str | None = None,
         **kwargs: Any,
     ):
@@ -75,18 +94,18 @@ class RatingGenerator(FeatureGenerator):
         self.performance_predictor = performance_predictor
         self.performance_weights = performance_weights
 
-        self.league_rating_adjustor_multiplier = league_rating_adjustor_multiplier
-        self.league_rating_change_update_threshold = league_rating_change_update_threshold
-
         self.confidence_max_days = confidence_max_days
-        self._league_rating_changes: dict[str | None, float] = {}
-        self._league_rating_changes_count: dict[str, float] = {}
 
         self.min_rating_change_multiplier_ratio = float(min_rating_change_multiplier_ratio)
 
         # NEW: store both base multipliers
         self.rating_change_multiplier_offense = float(rating_change_multiplier_offense)
-        self.rating_change_multiplier_defense = float(rating_change_multiplier_defense)
+        # None: the rating has no defense (use_off_def_split=False).
+        self.rating_change_multiplier_defense = (
+            None
+            if rating_change_multiplier_defense is None
+            else float(rating_change_multiplier_defense)
+        )
 
         self.confidence_max_sum = float(confidence_max_sum)
         self.non_predictor_features_out = non_predictor_features_out or []
@@ -128,6 +147,20 @@ class RatingGenerator(FeatureGenerator):
         if not self.output_suffix:
             return col
         return f"{col}_{self.output_suffix}"
+
+    @property
+    def _defense_update_multiplier(self) -> float:
+        """The kernels' defense update speed; never read without a defense state."""
+        return (
+            0.0
+            if self.rating_change_multiplier_defense is None
+            else self.rating_change_multiplier_defense
+        )
+
+    @property
+    def expected_performance_column(self) -> str:
+        """The rating's pre-match expectation of its target (``player_expected_performance``)."""
+        return self._suffix(str(RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE))
 
     @staticmethod
     def _to_polars_eager(df: Any) -> tuple[pl.DataFrame, bool]:

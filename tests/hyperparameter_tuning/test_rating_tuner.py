@@ -68,6 +68,8 @@ def player_rating_generator(player_column_names, sample_player_df_pl):
     generator = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=player_column_names,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
     # Tuning varies history dynamics; initialization is learned beforehand on earlier evidence.
     generator.fit_calibration(sample_player_df_pl.filter(pl.col("mid").is_in(["M0", "M1"])))
@@ -187,6 +189,8 @@ def test_default_search_space__uses_performance_scale_ranges(player_column_names
     generator = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=player_column_names,
+        rating_change_multiplier_offense=0.05,
+        rating_change_multiplier_defense=0.05,
     )
 
     defaults = get_default_search_space(generator)
