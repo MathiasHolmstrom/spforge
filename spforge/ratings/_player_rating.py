@@ -142,15 +142,20 @@ _MEAN_RATING_OUTPUTS = frozenset(
 )
 _BUILT_IN_PERFORMANCE_FEATURES = {
     "player_rating",
+    "log_player_rating",
     "team_rating",
+    "log_team_rating",
     "rating",
     "opponent_team_rating",
+    "log_opponent_team_rating",
     "opponent_rating",
+    "log_opponent_rating",
     "rating_difference",
     "rating_diff_team_from_entity",
     "team_rating_diff",
     "team_rating_difference",
     "rating_mean",
+    "log_rating_mean",
     "rating_over_reference",
     "rating_mean_over_reference",
 }
@@ -231,6 +236,10 @@ class EncodedPeriodReversionState:
     history_off_rating: np.ndarray
     history_def_rating: np.ndarray
     history_count: np.ndarray
+
+
+def _safe_log_rating(value: float) -> float:
+    return math.log(max(float(value), 1e-12))
 
 
 @dataclass(slots=True)
@@ -4808,14 +4817,19 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
         features = {
             "player_rating": float(player_rating_value),
+            "log_player_rating": _safe_log_rating(player_rating_value),
             "team_rating": float(team_rating_value),
+            "log_team_rating": _safe_log_rating(team_rating_value),
             "opponent_team_rating": float(opponent_rating_value),
+            "log_opponent_team_rating": _safe_log_rating(opponent_rating_value),
             "opponent_rating": float(opponent_rating_value),
+            "log_opponent_rating": _safe_log_rating(opponent_rating_value),
             "rating_difference": float(player_rating_value - opponent_rating_value),
             "rating_diff_team_from_entity": float(team_rating_value - player_rating_value),
             "team_rating_diff": float(team_rating_diff),
             "team_rating_difference": float(team_rating_diff),
             "rating_mean": float(rating_mean),
+            "log_rating_mean": _safe_log_rating(rating_mean),
             "rating_over_reference": float(player_rating_value - reference_rating),
             "rating_mean_over_reference": float(rating_mean - reference_rating),
         }

@@ -10,14 +10,19 @@ from spforge.ratings.player_performance_predictor import PerformancePredictor
 
 _FEATURE_IDS = {
     "player_rating": 0,
+    "log_player_rating": 1,
     "team_rating": 2,
+    "log_team_rating": 3,
     "opponent_team_rating": 4,
+    "log_opponent_team_rating": 5,
     "opponent_rating": 6,
+    "log_opponent_rating": 7,
     "rating_difference": 8,
     "rating_diff_team_from_entity": 9,
     "team_rating_diff": 10,
     "team_rating_difference": 11,
     "rating_mean": 12,
+    "log_rating_mean": 13,
     "rating_over_reference": 14,
     "rating_mean_over_reference": 15,
 }
@@ -6299,6 +6304,11 @@ def _predict_match_player_changes(
 
 
 @njit(cache=True)
+def _safe_log_rating_numba(value: float) -> float:
+    return math.log(max(float(value), 1e-12))
+
+
+@njit(cache=True)
 def _feature_value(
     feature_id: int,
     player_rating: float,
@@ -6311,10 +6321,16 @@ def _feature_value(
 ) -> float:
     if feature_id == 0:
         return player_rating
+    if feature_id == 1:
+        return _safe_log_rating_numba(player_rating)
     if feature_id == 2:
         return team_rating
+    if feature_id == 3:
+        return _safe_log_rating_numba(team_rating)
     if feature_id == 4 or feature_id == 6:
         return opponent_rating
+    if feature_id == 5 or feature_id == 7:
+        return _safe_log_rating_numba(opponent_rating)
     if feature_id == 8:
         return player_rating - opponent_rating
     if feature_id == 9:
@@ -6323,6 +6339,8 @@ def _feature_value(
         return team_rating_diff
     if feature_id == 12:
         return rating_mean
+    if feature_id == 13:
+        return _safe_log_rating_numba(rating_mean)
     if feature_id == 14:
         return player_rating - reference_rating
     if feature_id == 15:

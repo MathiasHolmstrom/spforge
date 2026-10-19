@@ -201,14 +201,14 @@ def test_performance_predictor__can_return_unbounded_linear_prediction():
 
 def test_performance_predictor__can_predict_log_rate_from_log_rating():
     predictor = PerformancePredictor(
-        coefficients={"player_rating": 1.0, "is_home": 0.05},
+        coefficients={"log_player_rating": 1.0, "is_home": 0.05},
         intercept=0.0,
         target_model="log",
         requires_centered_target_mean=False,
         reference_rating=0.0,
     )
 
-    prediction = predictor.predict({"player_rating": -4.6, "is_home": 1.0})
+    prediction = predictor.predict({"log_player_rating": -4.6, "is_home": 1.0})
 
     assert prediction == pytest.approx(0.010567, rel=1e-4)
 
@@ -231,6 +231,7 @@ def test_compiled_performance_predictor__matches_mapping_predictor(target_model)
     predictor = PerformancePredictor(
         coefficients={
             "player_rating": 0.2,
+            "log_player_rating": 0.1,
             "team_rating_diff": -0.05,
             "is_home": 0.3,
         },
@@ -247,6 +248,7 @@ def test_compiled_performance_predictor__matches_mapping_predictor(target_model)
     opponent_rating = 1.1
     features = {
         "player_rating": player_rating,
+        "log_player_rating": np.log(player_rating),
         "team_rating_diff": team_rating - opponent_rating,
         "is_home": 1.0,
     }
@@ -1250,7 +1252,7 @@ def test_performance_rating_generator__uses_compiled_prediction_without_sample_c
     gen = PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=cn,
-        performance_coefficients={"player_rating": 1.0, "is_home": 0.0},
+        performance_coefficients={"log_player_rating": 1.0, "is_home": 0.0},
         sigmoid=False,
         requires_centered_target_mean=False,
         rating_change_multiplier_offense=0.05,
@@ -1761,7 +1763,7 @@ def test_predicted_performance_optimizer__binomial_loss_learns_relative_context_
             )
     df = pl.DataFrame(rows)
     predictor = PerformancePredictor(
-        coefficients={"player_rating": 1.0, "is_home": 0.0},
+        coefficients={"log_player_rating": 1.0, "is_home": 0.0},
         target_model="log",
         fit_intercept=False,
         requires_centered_target_mean=False,
