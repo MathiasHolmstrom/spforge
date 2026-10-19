@@ -191,3 +191,15 @@ def test_team_rating_without_the_split_reads_the_opponents_own_rating():
     )
     ratings = generator.team_ratings
     assert all(r.defense_rating == r.offense_rating for r in ratings.values())
+
+
+def test_context_feature_columns_name_the_predictor_context_and_confidence_shocks():
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=_NAMES,
+        use_off_def_split=False,
+        rating_change_multiplier_offense=0.1,
+        performance_coefficients={"player_rating": 1.0, "league_environment": 1.0},
+        confidence_shocks={"new_team": 5.0},
+    )
+    assert generator.context_feature_columns == ("league_environment", "new_team")

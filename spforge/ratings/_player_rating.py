@@ -251,6 +251,12 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     defense_rating_transition_shifts: dict[str, float] = {}  # noqa: RUF012 - replaced per instance
 
     @property
+    def context_feature_columns(self) -> tuple[str, ...]:
+        """Row columns the rating reads besides its own state: its predictor's context terms
+        (e.g. a league environment offset) and its confidence-shock columns, known before the match."""
+        return tuple(self._performance_features)
+
+    @property
     def start_harcoded_start_rating(self) -> float | None:
         """Tunable compatibility spelling for the effective new-player start."""
         if hasattr(self, "start_rating_generator"):
