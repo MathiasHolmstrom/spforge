@@ -14,8 +14,22 @@ is exactly one of:
    configuration turns it on and its tuning search includes it, a staged
    candidate shows better held-out predictive accuracy than without it, and it
    is released through the orchestrator's release process.
-2. **A straightforward bug fix:** a demonstrated defect (wrong result, crash,
-   leak, broken contract) corrected with the evidence in the commit message.
+2. **A correctness fix:** the old behaviour was a defect for every
+   configuration (wrong result, crash, leak, broken contract, or a formula
+   that contradicts its own documented meaning), so every rating wants the
+   fix. If any configuration could reasonably prefer the old behaviour, it is
+   a modelling choice and therefore a tunable addition (1). A correctness fix
+   may change existing outputs; the commit message names it as one and
+   carries the evidence (the defect shown on a failing case or real data). It
+   reaches served models only through a retrain and the orchestrator's
+   release process, never by assuming the refit is neutral.
+
+   Example: centering fitted context terms (fc67f26). With an intercept it is
+   a pure reparameterisation (identical predictions); without one, an
+   uncentered term also moved the level that belongs to the rating, which no
+   rating wants. Counter-example: the expectation posterior (below) set a
+   shrinkage strength, a modelling choice that hurt some ratings, so it could
+   only ever have been a default-off parameter.
 
 Anything else that changes what an existing configuration outputs is illegal:
 no new default-on behaviour, no hard-wired formula or constant applied to
@@ -83,5 +97,6 @@ directories and override this file where they are more specific.
 spforge is the owner's private library, used only by sports-predictions-orchestrator.
 It is not a public API: agents may refactor, delete dead code and break its APIs
 freely, migrating orchestrator callers in the same change, as long as every existing
-configuration's output stays identical ("What an agent may change" above). Keep this
+configuration's output stays identical unless the change is a correctness fix
+("What an agent may change" above). Keep this
 test suite passing.
