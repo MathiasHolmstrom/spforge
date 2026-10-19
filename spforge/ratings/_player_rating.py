@@ -1218,16 +1218,27 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             team_rating=team,
         )
 
-    def _require_pre_match_performance_predictor(self) -> None:
-        """player_expected_performance is known only if the predictor reads no realized playing time."""
+    @property
+    def participation_dependent_predictor_features(self) -> tuple[str, ...]:
+        """Predictor terms that read teammates' or opponents' realized playing time.
+
+        Empty: the predicted performance uses only the player's own pre-match
+        rating and row context, so ``player_expected_performance`` exists.
+        """
         predictor = self._performance_predictor
         fitted = set(predictor.fit_features)
-        dependent = sorted(
-            feature
-            for feature, coefficient in predictor.coefficients.items()
-            if feature in PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES
-            and (coefficient != 0.0 or feature in fitted)
+        return tuple(
+            sorted(
+                feature
+                for feature, coefficient in predictor.coefficients.items()
+                if feature in PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES
+                and (coefficient != 0.0 or feature in fitted)
+            )
         )
+
+    def _require_pre_match_performance_predictor(self) -> None:
+        """player_expected_performance is known only if the predictor reads no realized playing time."""
+        dependent = list(self.participation_dependent_predictor_features)
         if dependent:
             raise ValueError(
                 f"{RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE} requires a performance predictor that reads "
@@ -1238,8 +1249,11 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     def _add_rating_features(self, df: pl.DataFrame) -> pl.DataFrame:
         cols_to_add = set((self._features_out or []) + (self.non_predictor_features_out or []))
         if self.PLAYER_EXPECTED_PERF_COL in cols_to_add:
+            # The predictor in use, not only the declared one: a tuned artifact
+            # or calibration can give a team/opponent term a coefficient.
+            self._require_pre_match_performance_predictor()
             # Same value as the predicted performance: with a pre-match
-            # predictor (validated at construction) it uses no realized
+            # predictor (validated just above) it uses no realized
             # participation, in history and in future_transform alike.
             df = df.with_columns(
                 pl.col(self.PLAYER_PRED_PERF_COL).alias(self.PLAYER_EXPECTED_PERF_COL)
