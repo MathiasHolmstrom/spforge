@@ -376,7 +376,21 @@ class PredictedPerformanceOptimizer:
                 )
             return float(loss)
 
+        # The history starts at the coefficients this fit was given; the
+        # least-squares start replaces them only when its replay is no worse
+        # (the ratings respond to the coefficients it holds fixed).
         loss_history.append(objective(initial_values))
+        start, directions = self._replayed_search_start(
+            working_generator=working_generator,
+            prepared_sample_input=prepared_sample_input,
+            predictor=predictor,
+            free_coefficient_indices=free_coefficient_indices,
+            initial_values=initial_values,
+        )
+        start_loss = objective(start)
+        if start_loss <= loss_history[0]:
+            initial_values = start
+            loss_history.append(start_loss)
 
         def record_accepted(values: np.ndarray) -> None:
             loss_history.append(objective(values))
@@ -387,7 +401,12 @@ class PredictedPerformanceOptimizer:
             method="Powell",
             callback=record_accepted,
             # Coefficients matter to ~1e-3; the replayed loss is flat there.
-            options={"maxiter": self.max_iterations, "xtol": 1e-3, "ftol": 1e-7},
+            options={
+                "maxiter": self.max_iterations,
+                "xtol": 1e-3,
+                "ftol": 1e-7,
+                "direc": directions,
+            },
         )
         best_coefficients, best_intercept = unpack(result.x)
         if not loss_history or not math.isclose(
@@ -415,6 +434,73 @@ class PredictedPerformanceOptimizer:
             n_iterations=int(result.nit),
             rating_generator=result_generator,
         )
+
+    def _replayed_search_start(
+        self,
+        *,
+        working_generator: PreparedPredictionSampleBatchCollector,
+        prepared_sample_input: Any,
+        predictor: PerformancePredictor,
+        free_coefficient_indices: np.ndarray,
+        initial_values: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        """Where Powell starts and its first step per free parameter.
+
+        The predictions are clipped to their bounds, so the replayed loss is
+        flat wherever a parameter pushes them past one, and a derivative-free
+        search that steps there stays: with Powell's unit steps on a rate
+        target (~0.04 per possession) the NBA defensive-foul fit moved the
+        intercept, is_home and season-start terms to -3.6 and predicted 0 for
+        every row; with smaller steps its combined directions still took
+        is_home to -0.59 (every home row 0). The search starts instead at the
+        weighted least-squares correction of the replayed link-score residuals
+        (one Gauss-Newton step, the ratings held at this replay), and each
+        first step moves the score by the residual error left there: that
+        error over the feature's spread for a coefficient. No steps (Powell's
+        own) when that error is zero.
+        """
+        batch = working_generator._collect_prediction_sample_batch_with_fixed_performance_predictor(
+            prepared_sample_input
+        )
+        target_model = predictor.target_model
+        rows = target_model.fit_mask(batch.targets) & (batch.weights > 0.0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            residuals = np.zeros(batch.targets.shape[0], dtype=np.float64)
+            residuals[rows] = target_model.transform(batch.targets[rows]) - target_model.transform(
+                batch.predictions[rows]
+            )
+        rows &= np.isfinite(residuals)
+        if not np.any(rows):
+            raise ValueError(
+                "coefficient fit has no weighted rows with a finite residual to start from"
+            )
+        weights = batch.weights[rows]
+        design = batch.features[rows][:, free_coefficient_indices]
+        if self.fit_intercept:
+            design = np.column_stack([design, np.ones(design.shape[0])])
+        root_weights = np.sqrt(weights)
+        correction = np.linalg.lstsq(
+            design * root_weights[:, None], residuals[rows] * root_weights, rcond=None
+        )[0]
+        remaining = residuals[rows] - design @ correction
+        scale = math.sqrt(float(np.average(remaining**2, weights=weights)))
+        if not math.isfinite(scale):
+            raise ValueError(f"coefficient fit residuals are not finite: {scale}")
+        start = initial_values + correction
+        if scale == 0.0:
+            return start, None
+
+        def spread(values: np.ndarray) -> float:
+            mean = float(np.average(values, weights=weights))
+            return math.sqrt(float(np.average((values - mean) ** 2, weights=weights)))
+
+        steps = [
+            scale / spread(design[:, column]) if spread(design[:, column]) > 0.0 else scale
+            for column in range(free_coefficient_indices.size)
+        ]
+        if self.fit_intercept:
+            steps.append(scale)
+        return start, np.diag(np.asarray(steps, dtype=np.float64))
 
     def _evaluate_prepared_weighted_mse_loss(
         self,
