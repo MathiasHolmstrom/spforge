@@ -59,6 +59,7 @@ from spforge.ratings.performance_calibration import (
     PerformancePredictorFittedState,
     PerformanceRatingCalibration,
     PerformanceRatingSelectionEvidence,
+    bound_columns,
     calibration_source_identity,
     calibration_source_recipe,
     column_bindings,
@@ -2154,7 +2155,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if not isinstance(state, PerformanceRatingCalibration):
             raise TypeError("Expected complete typed PerformanceRatingCalibration learned artifact")
         state.validate()
-        if self.column_names is None or column_bindings(self.column_names) != state.column_names:
+        if self.column_names is None or column_bindings(self.column_names) != bound_columns(
+            state.column_names
+        ):
             raise ValueError(
                 "Calibration resolved source ColumnNames differ from this rating owner"
             )
@@ -2218,7 +2221,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state.validate()
         if self._selection_evidence is not None:
             self._selection_evidence.validate()
-        if column_bindings(self.column_names) != state.column_names:
+        if column_bindings(self.column_names) != bound_columns(state.column_names):
             raise ValueError("Rating column identity changed after calibration")
         if (self.performance_column, self.defense_performance_column, self.use_off_def_split) != (
             state.performance_column,

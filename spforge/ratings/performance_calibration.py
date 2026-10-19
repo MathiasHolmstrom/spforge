@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from dataclasses import asdict, dataclass, fields
+from dataclasses import MISSING, asdict, dataclass, fields
 from io import BytesIO
 from typing import Any
 
@@ -33,10 +33,21 @@ def _exact_fields(value: dict[str, Any], cls: type) -> None:
 
 
 def column_bindings(names: ColumnNames) -> tuple[tuple[str, Any], ...]:
+    """The columns ``names`` binds; an unset optional column binds nothing.
+
+    Leaving unset fields out keeps a calibration fitted before a new optional
+    ``ColumnNames`` field valid while that field stays unset.
+    """
     return tuple(
         (name, tuple(value) if isinstance(value, list) else value)
         for name, value in sorted(asdict(names).items())
+        if value is not None
     )
+
+
+def bound_columns(bindings: tuple[tuple[str, Any], ...]) -> tuple[tuple[str, Any], ...]:
+    """Stored ``bindings`` as ``column_bindings`` states them (older artifacts kept unset fields)."""
+    return tuple((name, value) for name, value in bindings if value is not None)
 
 
 def calibration_source_recipe(owner: Any) -> tuple[tuple[str, Any], ...]:
@@ -244,8 +255,14 @@ class PerformanceRatingCalibration:
             self.source_columns
         ):
             raise ValueError("Calibration lacks actual source observation keys")
-        bindings = dict(self.column_names)
-        if set(bindings) != {field.name for field in fields(ColumnNames)} or len(bindings) != len(
+        bindings = dict(bound_columns(self.column_names))
+        declared = {field.name for field in fields(ColumnNames)}
+        required = {
+            field.name
+            for field in fields(ColumnNames)
+            if field.default is MISSING and field.default_factory is MISSING
+        }
+        if not required <= set(bindings) <= declared or len(dict(self.column_names)) != len(
             self.column_names
         ):
             raise ValueError("Calibration lacks complete resolved column identity")
