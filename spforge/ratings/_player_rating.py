@@ -2016,7 +2016,23 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def fit_calibration(
         self, df: IntoFrameT, column_names: ColumnNames | None = None
     ) -> PerformanceRatingCalibration:
-        """Learn initialization on explicit evidence, independently of feature history.
+        """Learn the rating's fixed (non-history) state on explicit evidence, before any player history.
+
+        What it fits, on ``df`` with a fresh player state:
+
+        - the performance predictor's free parameters: a least-squares fit of
+          the transformed target on the predictor's ``fit_features`` (context
+          such as ``is_home``) and the intercept when ``fit_intercept``;
+        - the start ratings (default and per league) and the participation
+          weight scaling.
+
+        What it does not fit: the coefficient of the rating itself
+        (``player_rating``/``log_player_rating`` in ``performance_coefficients``).
+        No rating exists yet, so that coefficient stays as declared and is
+        never learned here. ``fit_calibration`` therefore does not calibrate
+        predicted performance against outcomes by rating level: a rating whose
+        predicted performance spreads players too far apart is not corrected
+        by it.
 
         This is a model-learning stage, not a history feature transform. Source
         facts are canonically identified here; callers cannot supply a guessed
