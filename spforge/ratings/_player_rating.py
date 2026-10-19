@@ -41,7 +41,6 @@ from spforge.ratings._base import (
     resolve_defense_update_multiplier,
 )
 from spforge.ratings._compiled_performance_predictor import (
-    EXPECTATION_POSTERIOR_STATS,
     CompiledPerformancePredictor,
     HistoricalRatingKernelResult,
     MatchSideSpans,
@@ -51,7 +50,6 @@ from spforge.ratings._compiled_performance_predictor import (
     densify_nonnegative_indices,
     new_population_anchor,
     new_teammate_population,
-    posterior_expected_offense,
     resumed_population_anchor,
     run_historical_rating_kernel,
     run_staged_historical_rating_kernel,
@@ -1306,10 +1304,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             # The predictor in use, not only the declared one: a tuned artifact
             # or calibration can give a team/opponent term a coefficient.
             self._require_pre_match_performance_predictor()
-            # The posterior of the rating state when the kernel published it,
-            # else (a rating fitted before the posterior) the predicted
-            # performance; with a pre-match predictor (validated just above)
-            # neither uses realized participation.
+            # The predicted performance: with a pre-match predictor (validated
+            # just above) it uses no realized participation.
             if self.PLAYER_EXPECTED_PERF_COL not in df.columns:
                 df = df.with_columns(
                     pl.col(self.PLAYER_PRED_PERF_COL).alias(self.PLAYER_EXPECTED_PERF_COL)
@@ -2828,8 +2824,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def _run_prepared_historical_rating_kernel(
         self,
         prepared_input: EncodedPredictionSampleInput,
-        *,
-        published_expectation: bool = False,
     ) -> HistoricalRatingKernelResult:
         FeatureFutureExecution.require_historical()
         self._refresh_compiled_performance_predictor()
@@ -2891,60 +2885,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 prepared_input.side_leagues, (), state.off_ratings.shape[0]
             )[0],
         )
-        result = self._run_historical_rating_kernel(**kwargs)
-        if published_expectation and self._publishes_expected_performance:
-            result.expected_offense = self._posterior_expected_offense(result, kwargs, fresh=True)
-        return result
-
-    def _published_expectation_weighted_mse(
-        self,
-        prepared_input: EncodedPredictionSampleInput,
-        coefficient_values: np.ndarray,
-        intercept: float,
-    ) -> float:
-        """Weighted MSE of the expectation the rating publishes, under these coefficients.
-
-        A rating that publishes player_expected_performance is served and gated
-        on it (the posterior of its state), so its coefficients are fitted on it
-        as its update speeds are tuned on it: fitted on the raw prediction, the
-        intercept of the NBA steals rating left the published expectation 8-9%
-        low. Same rows and weights as the raw replay loss.
-        """
-        predictor = self._performance_predictor
-        saved = (dict(predictor.coefficients), float(predictor.intercept))
-        try:
-            predictor.coefficients = {
-                feature: float(value)
-                for feature, value in zip(saved[0], coefficient_values, strict=True)
-            }
-            # ``intercept`` is on the raw context values (the kernel's); the
-            # predictor holds it centered and folds its centers back in.
-            predictor.intercept = float(intercept) + sum(
-                value * predictor.feature_centers.get(feature, 0.0)
-                for feature, value in predictor.coefficients.items()
-            )
-            result = self._run_prepared_historical_rating_kernel(
-                prepared_input, published_expectation=True
-            )
-        finally:
-            predictor.coefficients, predictor.intercept = saved
-            self._refresh_compiled_performance_predictor()
-        expected = result.expected_offense
-        if expected is None:
-            raise ValueError("A rating publishing its expectation produced none to fit")
-        weights = np.asarray(prepared_input.participation_weight, dtype=np.float64)
-        rows = (
-            np.asarray(prepared_input.performance_valid, dtype=np.bool_)
-            & np.isfinite(weights)
-            & (weights > 0.0)
-        )
-        if not np.any(rows):
-            return math.nan
-        errors = (
-            np.asarray(expected, dtype=np.float64)[rows]
-            - np.asarray(prepared_input.performance, dtype=np.float64)[rows]
-        )
-        return float(np.sum(weights[rows] * errors * errors) / np.sum(weights[rows]))
+        return self._run_historical_rating_kernel(**kwargs)
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
         owns_state = kwargs["off_ratings"] is self._array_player_state.off_rating
@@ -2955,10 +2896,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             teammate_feature_column=self._computed_feature_column(),
             teammate_population=self._kernel_teammate_population(continuing=owns_state),
         )
-        # The posterior follows the generator's own rating state, never the
-        # scratch states of predictor fits and tuning folds.
-        if self._publishes_expected_performance and owns_state:
-            result.expected_offense = self._posterior_expected_offense(result, kwargs)
         return result
 
     @property
@@ -3014,68 +2951,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             return self._teammate_population
         return new_teammate_population(self._performance_predictor.reference_rating)
 
-    def _reset_expectation_posterior(self) -> None:
+    def _reset_kernel_population_state(self) -> None:
         self._teammate_population = None
         self._population_anchor = None
-        self._expectation_posterior_variance = np.empty(0, dtype=np.float64)
-        self._expectation_posterior_entry = np.empty(0, dtype=np.float64)
-        self._expectation_posterior_stats = np.zeros(EXPECTATION_POSTERIOR_STATS, dtype=np.float64)
-
-    def _posterior_expected_offense(
-        self,
-        result: HistoricalRatingKernelResult,
-        kwargs: dict[str, Any],
-        *,
-        fresh: bool = False,
-    ) -> np.ndarray | None:
-        """The published expectation: the predictor at the posterior of each rating state.
-
-        None for a rating fitted before the posterior existed (its stored state
-        has none): its consumers were trained on the raw expectation, which it
-        keeps publishing. ``fresh`` computes it for a scratch replay of the
-        whole history (a tuning fold's validation) from empty posterior
-        state, exactly as a history fit does, without touching the
-        generator's own.
-        """
-        if fresh:
-            n_players = kwargs["off_ratings"].shape[0]
-            variance = np.full(n_players, np.nan, dtype=np.float64)
-            entry = np.full(n_players, np.nan, dtype=np.float64)
-            stats = np.zeros(EXPECTATION_POSTERIOR_STATS, dtype=np.float64)
-        else:
-            variance = getattr(self, "_expectation_posterior_variance", None)
-            entry = getattr(self, "_expectation_posterior_entry", None)
-            stats = getattr(self, "_expectation_posterior_stats", None)
-            if variance is None or entry is None or stats is None:
-                return None
-            n_players = self._array_player_state.off_rating.shape[0]
-        if not fresh and variance.shape[0] < n_players:
-            variance = _grown_with_nan(variance, n_players)
-            entry = _grown_with_nan(entry, n_players)
-            self._expectation_posterior_variance = variance
-            self._expectation_posterior_entry = entry
-        side_days = np.asarray(kwargs["match_day_numbers"], dtype=np.int64)[
-            np.asarray(kwargs["side_match_indices"], dtype=np.int64)
-        ]
-        occurrence_days = side_days[np.asarray(result.team_side_indices, dtype=np.int64)]
-        return posterior_expected_offense(
-            compiled_predictor=self._compiled_performance_predictor,
-            kernel_result=result,
-            occurrence_days=occurrence_days,
-            performance=kwargs["performance"],
-            performance_valid=kwargs["performance_valid"],
-            participation_weight=kwargs["participation_weight"],
-            offense_update_prior_strength=kwargs["offense_update_prior_strength"],
-            extra_values=kwargs["extra_values"],
-            variance=variance,
-            entry_ratings=entry,
-            stats=stats,
-            update=not self._rating_reversion_future_inference,
-            rating_change_multiplier_offense=self.rating_change_multiplier_offense,
-            min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
-            confidence_value_denom=self.confidence_value_denom,
-            confidence_weight=self.confidence_weight,
-        )
 
     def _confidence_shock(self, extra_values: np.ndarray) -> np.ndarray | None:
         """Per-row confidence reduction: each declared shock's size times its column."""
@@ -3095,9 +2973,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self,
         prepared_input: EncodedPredictionSampleInput,
     ) -> dict[str, np.ndarray]:
-        kernel_result = self._run_prepared_historical_rating_kernel(
-            prepared_input, published_expectation=True
-        )
+        kernel_result = self._run_prepared_historical_rating_kernel(prepared_input)
         output_len = (
             int(np.max(prepared_input.row_indices)) + 1 if prepared_input.row_indices.size else 0
         )
@@ -3108,13 +2984,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             output_len=output_len,
             n_players=prepared_input.n_players,
         )
-        predictions = {
+        return {
             self.PLAYER_PRED_PERF_COL: output_arrays.predicted_offense,
             self.PLAYER_PRED_DEF_PERF_COL: output_arrays.predicted_defense,
         }
-        if output_arrays.expected_offense is not None:
-            predictions[self.PLAYER_EXPECTED_PERF_COL] = output_arrays.expected_offense
-        return predictions
 
     def _evaluate_weighted_mse_loss_with_fixed_performance_predictor(
         self,
@@ -3122,10 +2995,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         coefficient_values: np.ndarray,
         intercept: float,
     ) -> float:
-        if self._publishes_expected_performance:
-            return self._published_expectation_weighted_mse(
-                prepared_input, coefficient_values, intercept
-            )
         self._ensure_compiled_performance_predictor()
         state = self._new_encoded_rating_state(prepared_input.n_players)
         reversion_state = self._new_period_reversion_state(prepared_input.n_players)
@@ -3653,9 +3522,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             pl.Series(self.PLAYER_RATING_COL, off_out),
             pl.Series(self.PLAYER_PRED_PERF_COL, pred_off_out),
             *self._requested_confidence_series(off_confidence_out),
-            *self._expected_performance_series(
-                kernel_result.expected_offense, occurrence_row_indices, output_len
-            ),
         )
         result = self._add_rating_features(result)
         return self._remove_internal_scaled_columns(result)
@@ -3667,16 +3533,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
     def _requested_output_columns(self) -> set[str]:
         return set((self._features_out or []) + (self.non_predictor_features_out or []))
-
-    def _expected_performance_series(
-        self, expected: np.ndarray | None, row_indices: Any, output_len: int
-    ) -> tuple[pl.Series, ...]:
-        """The posterior expectation in row order, when the kernel published one."""
-        if expected is None:
-            return ()
-        out = np.empty(output_len, dtype=np.float64)
-        out[np.asarray(row_indices, dtype=np.int64)] = expected
-        return (pl.Series(self.PLAYER_EXPECTED_PERF_COL, out),)
 
     def _requested_confidence_series(
         self, off_confidence: np.ndarray, requested_cols: set[str] | None = None
@@ -3958,7 +3814,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         return start_ratings
 
     def _historical_transform_encoded_direct_fresh(self, df: pl.DataFrame) -> pl.DataFrame:
-        self._reset_expectation_posterior()
+        self._reset_kernel_population_state()
         cn = self.column_names
         row_index_col = "__spforge_row_index"
         player_code_col = "__spforge_player_code"
@@ -4255,11 +4111,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             pl.Series(self.PLAYER_RATING_COL, output_arrays.off_ratings),
             pl.Series(self.PLAYER_PRED_PERF_COL, output_arrays.predicted_offense),
             *self._requested_confidence_series(output_arrays.off_confidence),
-            *(
-                ()
-                if output_arrays.expected_offense is None
-                else (pl.Series(self.PLAYER_EXPECTED_PERF_COL, output_arrays.expected_offense),)
-            ),
         )
         result = self._add_rating_features(result)
         return self._remove_internal_scaled_columns(result)
@@ -4558,8 +4409,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 out[self.PLAYER_OFF_CONFIDENCE_COL].append(
                     float(kernel_result.pre_off_confidence[output_index])
                 )
-        if kernel_result.expected_offense is not None:
-            out[self.PLAYER_EXPECTED_PERF_COL] = kernel_result.expected_offense.tolist()
 
         self._sync_array_ratings_to_public()
         self._sync_start_generator_from_array_state()
@@ -5477,10 +5326,3 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             post_match_rating_change_multiplier_defense=float(self._defense_update_multiplier),
             **kwargs,
         )
-
-
-def _grown_with_nan(values: np.ndarray, size: int) -> np.ndarray:
-    """``values`` extended to ``size`` with NaN (entities without posterior state yet)."""
-    grown = np.full(size, np.nan, dtype=np.float64)
-    grown[: values.shape[0]] = values
-    return grown
