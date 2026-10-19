@@ -4,6 +4,31 @@ spforge provides sports-prediction feature generation, ratings, stateful
 transformers, cross-validation, scoring, and sklearn-compatible pipelines for
 pandas and Polars through Narwhals.
 
+## What an agent may change (owner's rule, 2026-10-19)
+
+Agents do not decide how ratings or features behave. Every change to spforge
+is exactly one of:
+
+1. **A tunable addition.** A new mechanism is a parameter whose default
+   reproduces the current output exactly (off). A rating uses it only when its
+   configuration turns it on and its tuning search includes it, a staged
+   candidate shows better held-out predictive accuracy than without it, and it
+   is released through the orchestrator's release process.
+2. **A straightforward bug fix:** a demonstrated defect (wrong result, crash,
+   leak, broken contract) corrected with the evidence in the commit message.
+
+Anything else that changes what an existing configuration outputs is illegal:
+no new default-on behaviour, no hard-wired formula or constant applied to
+every rating, no change made to pass a calibration or other diagnostic check.
+Checks are guardrails; held-out predictive accuracy is the bar. When unsure,
+it is a tunable addition with the default off.
+
+2026-10-19: the expectation posterior (499dca3), built to make one NBA rating
+pass a calibration gate, was on by default for every rating publishing
+`player_expected_performance`, untuned and never accuracy-tested. It changed
+five served NBA/WNBA models on their next refit, over-shrank defensive fouls
+and put steals 7% low.
+
 ## Repository invariants
 
 - Preserve chronological ordering and prediction-time validity; prevent future
@@ -56,5 +81,7 @@ directories and override this file where they are more specific.
 ## Ownership
 
 spforge is the owner's private library, used only by sports-predictions-orchestrator.
-It is not a public API: agents may change, delete, refactor and break its APIs freely,
-migrating orchestrator callers in the same change. Keep this test suite passing.
+It is not a public API: agents may refactor, delete dead code and break its APIs
+freely, migrating orchestrator callers in the same change, as long as every existing
+configuration's output stays identical ("What an agent may change" above). Keep this
+test suite passing.
