@@ -121,6 +121,9 @@ PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES = frozenset(
 _RATING_UPDATE_RELATION_MODE_IDS = {
     "provenance": 0,
     "schedule_overlap": 1,
+    # A match between leagues moves both leagues' other entities
+    # (column_names.league per match side).
+    "league": 2,
 }
 
 
@@ -147,6 +150,7 @@ class EncodedPredictionSampleInput:
     rating_reversion_count: np.ndarray
     rating_transition_code: np.ndarray
     n_players: int
+    side_leagues: tuple[Any, ...] = ()
 
 
 @dataclass(slots=True)
@@ -1828,6 +1832,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 f"supported values: {supported}"
             )
         self.rating_update_relation_mode = rating_update_relation_mode
+        # League relation mode: each entity's league at its latest update.
+        self._player_current_leagues: dict[str, Any] = {}
         self.rating_update_propagation_cross_weight_power = float(
             rating_update_propagation_cross_weight_power
         )
@@ -1878,6 +1884,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise RuntimeError(
                 f"{type(self).__name__}: obsolete fitted rating state; rebuild; missing={sorted(missing)}"
             )
+        if "_player_current_leagues" not in state:
+            # Released before league propagation: its state never used it.
+            self._player_current_leagues = {}
 
     @property
     def calibration_state(self) -> PerformanceRatingCalibration | None:
@@ -2793,6 +2802,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             ),
             **self._encoded_kernel_start_rating_kwargs(prepared_input.league_names, fresh=True),
             **self._rating_update_propagation_kwargs(),
+            **self._league_propagation_inputs(
+                prepared_input.side_leagues, (), state.off_ratings.shape[0]
+            )[0],
         )
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
@@ -2897,6 +2909,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             ),
             **self._encoded_kernel_start_rating_kwargs(prepared_input.league_names, fresh=True),
             **self._rating_update_propagation_kwargs(),
+            **self._league_propagation_inputs(
+                prepared_input.side_leagues, (), state.off_ratings.shape[0]
+            )[0],
         )
 
     def _reset_rating_state(self) -> None:
@@ -2904,6 +2919,66 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._array_player_state.reset()
         self._array_period_reversion_state = None
         self._rating_reversion_period_codes = {}
+        self._player_current_leagues = {}
+
+    @property
+    def _league_propagation_active(self) -> bool:
+        return (
+            self.rating_update_relation_mode == "league"
+            and self.rating_update_propagation_strength > 0.0
+        )
+
+    def _side_leagues(
+        self, row_leagues: Sequence[Any], side_starts: Sequence[int], side_lengths: Sequence[int]
+    ) -> tuple[Any, ...]:
+        """Each match side's league, for league relation mode (else empty)."""
+        if not self._league_propagation_active:
+            return ()
+        if not self.column_names.league:
+            raise ValueError("League rating propagation requires column_names.league")
+        leagues = []
+        for start, length in zip(side_starts, side_lengths, strict=True):
+            values = set(row_leagues[int(start) : int(start) + int(length)])
+            if len(values) != 1:
+                raise ValueError(
+                    "League rating propagation needs exactly one league per match side"
+                )
+            leagues.append(values.pop())
+        return tuple(leagues)
+
+    def _league_propagation_inputs(
+        self, side_leagues: tuple[Any, ...], player_ids: Sequence[str], n_slots: int
+    ) -> tuple[dict[str, np.ndarray], tuple[Any, ...]]:
+        """Kernel inputs: side league codes and each state slot's current league."""
+        if not self._league_propagation_active:
+            return {}, ()
+        current = [self._player_current_leagues.get(player_id) for player_id in player_ids]
+        names = tuple(
+            dict.fromkeys(value for value in (*current, *side_leagues) if value is not None)
+        )
+        codes = {name: index for index, name in enumerate(names)}
+        player_current = np.full(n_slots, -1, dtype=np.int64)
+        for index, league in enumerate(current):
+            if league is not None:
+                player_current[index] = codes[league]
+        side_codes = np.asarray(
+            [-1 if value is None else codes[value] for value in side_leagues], dtype=np.int64
+        )
+        return {"side_league_indices": side_codes, "player_current_league": player_current}, names
+
+    def _store_player_current_leagues(
+        self,
+        player_ids: Sequence[str],
+        league_kwargs: dict[str, np.ndarray],
+        names: tuple[Any, ...],
+    ) -> None:
+        if not league_kwargs:
+            return
+        player_current = league_kwargs["player_current_league"]
+        for index, player_id in enumerate(player_ids):
+            code = int(player_current[index])
+            if code >= 0:
+                self._player_current_leagues[player_id] = names[code]
 
     @property
     def start_use_league_quantile(self) -> bool:
@@ -3064,6 +3139,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         row_pos = 0
         match_index = 0
         occurrence_position = 0
+        occurrence_leagues: list[Any] = []
         while row_pos < n_rows:
             match_id = match_values[row_pos]
             day_number = int(day_values[row_pos])
@@ -3110,6 +3186,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                             self.start_rating_generator.prior_values[pid] = float(prior)
                     elif state.leagues[state_index] is None and league is not None:
                         state.leagues[state_index] = league
+                    if self._league_propagation_active:
+                        occurrence_leagues.append(columns[cn.league][index])
                     occurrence_row_indices[occurrence_position] = int(row_indices[index])
                     player_indices[occurrence_position] = state_index
 
@@ -3175,6 +3253,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         start_pool = self._start_pool_arrays(
             state, state_league_names, state_prior_kwargs, start_kwargs
         )
+        league_kwargs, league_names_current = self._league_propagation_inputs(
+            self._side_leagues(occurrence_leagues, side_starts, side_lengths),
+            state.ids,
+            state.off_rating.shape[0],
+        )
         kernel_result = self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             start_pool=start_pool,
@@ -3223,7 +3306,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             ),
             **start_kwargs,
             **self._rating_update_propagation_kwargs(),
+            **league_kwargs,
         )
+        self._store_player_current_leagues(state.ids, league_kwargs, league_names_current)
         self._store_population_first_days(state_league_names, start_kwargs)
         self._store_start_prior_stats(state_league_names, state_prior_kwargs)
         self._store_start_pool(state, state_league_names, start_pool)
@@ -3483,6 +3568,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             rating_reversion_period = np.zeros(df.height, dtype=np.int64)
             rating_reversion_count = np.zeros(df.height, dtype=np.float64)
 
+        spans = build_match_side_spans(
+            match_codes=match_codes,
+            team_codes=team_codes,
+            day_numbers=day_values,
+            update_codes=update_codes,
+        )
         return EncodedPredictionSampleInput(
             row_indices=row_indices,
             player_indices=player_indices,
@@ -3493,12 +3584,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_start_priors=self._encoded_player_start_priors(
                 work_df, player_indices, n_players
             ),
-            spans=build_match_side_spans(
-                match_codes=match_codes,
-                team_codes=team_codes,
-                day_numbers=day_values,
-                update_codes=update_codes,
-            ),
+            spans=spans,
             performance=performance_values,
             performance_valid=performance_valid_values,
             participation_weight=participation_values,
@@ -3512,6 +3598,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             rating_reversion_count=rating_reversion_count,
             rating_transition_code=self._encoded_rating_transition_codes(work_df),
             n_players=n_players,
+            side_leagues=self._side_leagues(
+                work_df[cn.league].to_list() if self._league_propagation_active else (),
+                spans.side_starts,
+                spans.side_lengths,
+            ),
         )
 
     def _encoded_player_league_indices(
@@ -3755,6 +3846,16 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         start_kwargs = self._encoded_kernel_start_rating_kwargs(league_names, fresh=True)
         self._start_pool_snapshot = None
         start_pool = self._start_pool_arrays(state, league_names, fresh_prior_kwargs, start_kwargs)
+        self._player_current_leagues = {}
+        league_kwargs, league_names_current = self._league_propagation_inputs(
+            self._side_leagues(
+                work_df[cn.league].to_list() if self._league_propagation_active else (),
+                spans.side_starts,
+                spans.side_lengths,
+            ),
+            state.ids,
+            state.off_rating.shape[0],
+        )
         kernel_result = self._run_historical_rating_kernel(
             compiled_predictor=self._compiled_performance_predictor,
             start_pool=start_pool,
@@ -3803,7 +3904,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             ),
             **start_kwargs,
             **self._rating_update_propagation_kwargs(),
+            **league_kwargs,
         )
+        self._store_player_current_leagues(state.ids, league_kwargs, league_names_current)
         self._store_population_first_days(league_names, start_kwargs)
         self._store_start_prior_stats(league_names, fresh_prior_kwargs)
         self._store_start_pool(state, league_names, start_pool)
