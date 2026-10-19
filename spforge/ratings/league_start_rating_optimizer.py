@@ -9,7 +9,8 @@ import numpy as np
 import polars as pl
 from numba import njit
 
-DEFAULT_START_RATING = 1000.0
+from spforge.ratings._player_rating import PlayerPerformanceRatingGenerator
+
 _VALIDATION_MARKER = "__spforge_league_start_validation__"
 _ROW_INDEX = "__spforge_league_start_row_index__"
 _OBJECTIVE_MASK = "__spforge_league_start_objective_mask__"
@@ -131,7 +132,7 @@ class LeagueStartRatingOptimizer:
 
     def __init__(
         self,
-        rating_generator: object,
+        rating_generator: PlayerPerformanceRatingGenerator,
         n_iterations: int = 3,
         learning_rate: float = 0.2,
         min_cross_region_rows: int = 10,
@@ -184,14 +185,7 @@ class LeagueStartRatingOptimizer:
     ) -> LeagueStartRatingOptimizationResult:
         train_df = self._to_polars(df)
         validation_df = self._to_polars(validation) if validation is not None else None
-        if self._can_use_prepared_optimizer(self.rating_generator):
-            return self._optimize_prepared(train_df, validation_df)
-        combined = (
-            train_df
-            if validation_df is None
-            else pl.concat([train_df, validation_df], how="vertical_relaxed")
-        )
-        return self._optimize_residual_fallback(combined)
+        return self._optimize_prepared(train_df, validation_df)
 
     def _optimize_prepared(
         self,
@@ -199,13 +193,6 @@ class LeagueStartRatingOptimizer:
         validation: pl.DataFrame | None,
     ) -> LeagueStartRatingOptimizationResult:
         generator = copy.deepcopy(self.rating_generator)
-        start_gen = getattr(generator, "start_rating_generator", None)
-        if start_gen is None:
-            raise ValueError("rating_generator must define start_rating_generator")
-        if getattr(start_gen, "harcoded_start_rating", None) is not None:
-            raise ValueError(
-                "League start ratings cannot be optimized while hardcoded start ratings are set"
-            )
 
         combined, validation_mask = self._combined_train_validation(train, validation)
         prepared_input = generator._prepare_prediction_sample_batch_input(combined)
@@ -446,9 +433,11 @@ class LeagueStartRatingOptimizer:
         self, generator: object, league_names: tuple[Any, ...]
     ) -> np.ndarray:
         league_ratings = self._get_league_ratings(generator)
-        fallback = self._fallback_league_rating(generator)
+        default = float(generator.start_rating_generator.default_start_rating)
+        if not math.isfinite(default):
+            raise ValueError("League start optimization requires a calibrated rating generator")
         return np.asarray(
-            [float(league_ratings.get(league, fallback)) for league in league_names],
+            [float(league_ratings.get(league, default)) for league in league_names],
             dtype=np.float64,
         )
 
@@ -507,9 +496,7 @@ class LeagueStartRatingOptimizer:
         rating_range = float(np.max(initial) - np.min(initial)) if initial.size else 0.0
         if rating_range > 0.0:
             return 0.25 * rating_range
-        multiplier = abs(
-            float(getattr(self.rating_generator, "rating_change_multiplier_offense", 0.0))
-        )
+        multiplier = abs(float(self.rating_generator.rating_change_multiplier_offense))
         if multiplier > 0.0:
             return max(multiplier, abs(float(np.mean(initial))) * 0.05)
         return max(abs(float(np.mean(initial))) * 0.05, 1.0)
@@ -532,11 +519,13 @@ class LeagueStartRatingOptimizer:
         validation_mask = combined[_VALIDATION_MARKER].to_numpy().astype(np.bool_, copy=False)
         return combined.drop(_VALIDATION_MARKER), validation_mask
 
-    def _cross_league_row_mask(self, df: pl.DataFrame, rating_generator: object) -> np.ndarray:
-        column_names = getattr(rating_generator, "column_names", None)
-        match_id = getattr(column_names, "match_id", None)
-        team_id = getattr(column_names, "team_id", None)
-        league_col = getattr(column_names, "league", None)
+    def _cross_league_row_mask(
+        self, df: pl.DataFrame, rating_generator: PlayerPerformanceRatingGenerator
+    ) -> np.ndarray:
+        column_names = rating_generator.column_names
+        match_id = column_names.match_id
+        team_id = column_names.team_id
+        league_col = column_names.league
         if not match_id or not team_id or not league_col:
             raise ValueError("column_names must include match_id, team_id, and league")
         indexed = df.with_row_index(_ROW_INDEX)
@@ -568,87 +557,6 @@ class LeagueStartRatingOptimizer:
             return df
         return pl.from_pandas(df)
 
-    @staticmethod
-    def _can_use_prepared_optimizer(rating_generator: object) -> bool:
-        return (
-            hasattr(rating_generator, "_prepare_prediction_sample_batch_input")
-            and hasattr(rating_generator, "_predict_prepared_with_fixed_performance_predictor")
-            and hasattr(rating_generator, "PLAYER_PRED_PERF_COL")
-        )
-
-    def _optimize_residual_fallback(
-        self,
-        df: pl.DataFrame,
-    ) -> LeagueStartRatingOptimizationResult:
-        league_ratings = self._get_league_ratings(self.rating_generator)
-        iteration_errors: list[dict[str, float]] = []
-
-        for _ in range(self.n_iterations):
-            gen = copy.deepcopy(self.rating_generator)
-            self._set_league_ratings(gen, league_ratings)
-            self._ensure_prediction_columns(gen)
-
-            pred_df = gen.fit_transform(df)
-            error_df = self._cross_region_error_df(df, pred_df, gen)
-            if error_df.is_empty():
-                break
-
-            error_summary = (
-                error_df.group_by(self._league_column_name(gen))
-                .agg(
-                    pl.col("error").mean().alias("mean_error"),
-                    pl.len().alias("row_count"),
-                )
-                .to_dicts()
-            )
-            league_key = self._league_column_name(gen)
-            iteration_errors.append({r[league_key]: r["mean_error"] for r in error_summary})
-            league_ratings = self._apply_error_updates(
-                gen, league_ratings, error_summary, league_key
-            )
-
-        return LeagueStartRatingOptimizationResult(
-            league_ratings=league_ratings,
-            iteration_errors=iteration_errors,
-            metadata={"method": "residual_fallback"},
-        )
-
-    def _cross_region_error_df(
-        self,
-        df: pl.DataFrame,
-        pred_df: pl.DataFrame,
-        rating_generator: object,
-    ) -> pl.DataFrame:
-        column_names = getattr(rating_generator, "column_names", None)
-        if column_names is None:
-            raise ValueError("rating_generator must define column_names")
-
-        match_id = getattr(column_names, "match_id", None)
-        team_id = getattr(column_names, "team_id", None)
-        league_col = getattr(column_names, "league", None)
-        if not match_id or not team_id or not league_col:
-            raise ValueError("column_names must include match_id, team_id, and league")
-
-        pred_col, entity_cols, perf_col = self._prediction_spec(rating_generator)
-        base_cols = [match_id, team_id, league_col, perf_col]
-        for col in base_cols + entity_cols:
-            if col not in df.columns:
-                raise ValueError(f"{col} missing from input dataframe")
-
-        join_cols = [match_id, team_id] + entity_cols
-        joined = df.select(base_cols + entity_cols).join(
-            pred_df.select(join_cols + [pred_col]),
-            on=join_cols,
-            how="inner",
-        )
-        opp_league = self._opponent_mode_league(joined, match_id, team_id, league_col)
-        enriched = joined.join(opp_league, on=[match_id, team_id], how="left").with_columns(
-            (pl.col(perf_col) - pl.col(pred_col)).alias("error")
-        )
-        return enriched.filter(pl.col("opp_mode_league").is_not_null()).filter(
-            pl.col(league_col) != pl.col("opp_mode_league")
-        )
-
     def _opponent_mode_league(
         self, df: pl.DataFrame, match_id: str, team_id: str, league_col: str
     ) -> pl.DataFrame:
@@ -672,92 +580,13 @@ class LeagueStartRatingOptimizer:
         )
         return opponents
 
-    def _prediction_spec(self, rating_generator: object) -> tuple[str, list[str], str]:
-        perf_col = getattr(rating_generator, "performance_column", None)
-        if not perf_col:
-            raise ValueError("rating_generator must define performance_column")
-        if hasattr(rating_generator, "PLAYER_PRED_PERF_COL"):
-            pred_col = rating_generator.PLAYER_PRED_PERF_COL
-            column_names = rating_generator.column_names
-            player_id = getattr(column_names, "player_id", None)
-            if not player_id:
-                raise ValueError("column_names must include player_id for player ratings")
-            return pred_col, [player_id], perf_col
-        if hasattr(rating_generator, "TEAM_PRED_OFF_PERF_COL"):
-            pred_col = rating_generator.TEAM_PRED_OFF_PERF_COL
-            return pred_col, [], perf_col
-        raise ValueError("rating_generator must expose a predicted performance column")
-
-    def _ensure_prediction_columns(self, rating_generator: object) -> None:
-        pred_cols: list[str] = []
-        if hasattr(rating_generator, "PLAYER_PRED_PERF_COL"):
-            pred_cols.append(rating_generator.PLAYER_PRED_PERF_COL)
-        elif hasattr(rating_generator, "TEAM_PRED_OFF_PERF_COL"):
-            pred_cols.append(rating_generator.TEAM_PRED_OFF_PERF_COL)
-
-        if not pred_cols:
-            return
-
-        existing = list(getattr(rating_generator, "non_predictor_features_out", []) or [])
-        for col in pred_cols:
-            if col not in existing:
-                existing.append(col)
-        rating_generator.non_predictor_features_out = existing
-
-    def _apply_error_updates(
-        self,
-        rating_generator: object,
-        league_ratings: dict[Any, float],
-        error_summary: list[dict[str, float]],
-        league_key: str,
-    ) -> dict[Any, float]:
-        scale = self.rating_scale
-        if scale is None:
-            scale = getattr(rating_generator, "rating_change_multiplier_offense", 1.0)
-
-        updated = dict(league_ratings)
-        for row in error_summary:
-            if row["row_count"] < self.min_cross_region_rows:
-                continue
-            league = row[league_key]
-            mean_error = row["mean_error"]
-            base_rating = updated.get(league, self._fallback_league_rating(rating_generator))
-            updated[league] = base_rating + self.learning_rate * mean_error * scale
-        return updated
-
-    def _fallback_league_rating(self, rating_generator: object) -> float:
-        start_gen = getattr(rating_generator, "start_rating_generator", None)
-        if start_gen is None:
-            return DEFAULT_START_RATING
-        fallback_rating = getattr(start_gen, "fallback_league_rating", DEFAULT_START_RATING)
-        return float(fallback_rating)
-
-    def _league_column_name(self, rating_generator: object) -> str:
-        column_names = getattr(rating_generator, "column_names", None)
-        league_col = getattr(column_names, "league", None)
+    def _league_column_name(self, rating_generator: PlayerPerformanceRatingGenerator) -> str:
+        league_col = rating_generator.column_names.league
         if not league_col:
             raise ValueError("column_names must include league for league adjustments")
         return league_col
 
-    def _get_league_ratings(self, rating_generator: object) -> dict[Any, float]:
-        start_gen = getattr(rating_generator, "start_rating_generator", None)
-        if start_gen is None or not hasattr(start_gen, "league_ratings"):
-            raise ValueError("rating_generator must define start_rating_generator.league_ratings")
-        return dict(start_gen.league_ratings)
-
-    def _set_league_ratings(
-        self, rating_generator: object, league_ratings: dict[Any, float]
-    ) -> None:
-        # Only the optimizer's own candidate copies are rewritten. League
-        # starts of a calibrated owner belong to its learned calibration.
-        if getattr(rating_generator, "calibration_state", None) is not None:
-            raise ValueError(
-                "League start ratings are part of learned calibration; build the owner with "
-                "the selected start_league_ratings and fit_calibration"
-            )
-        start_gen = getattr(rating_generator, "start_rating_generator", None)
-        if start_gen is None or not hasattr(start_gen, "league_ratings"):
-            raise ValueError("rating_generator must define start_rating_generator.league_ratings")
-        start_gen.league_ratings = dict(league_ratings)
-        if hasattr(rating_generator, "start_league_ratings"):
-            rating_generator.start_league_ratings = dict(league_ratings)
+    def _get_league_ratings(
+        self, rating_generator: PlayerPerformanceRatingGenerator
+    ) -> dict[Any, float]:
+        return dict(rating_generator.start_rating_generator.league_ratings)

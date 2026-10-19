@@ -114,6 +114,15 @@ class RatingGenerator(FeatureGenerator):
         ]
 
         init_params = inspect.signature(create_performance_predictor).parameters
+        # Keyword arguments only configure the performance predictor; any other
+        # name (a removed or misspelled parameter) would be silently ignored.
+        unknown_kwargs = sorted(
+            set(kwargs) - set(init_params) - {"performance_predictor", "last_sample_count"}
+        )
+        if unknown_kwargs:
+            raise TypeError(
+                f"{type(self).__name__} got unexpected keyword arguments {unknown_kwargs}"
+            )
         performance_predictor_params = {
             k: v for k, v in kwargs.items() if k in init_params and k != "performance_predictor"
         }

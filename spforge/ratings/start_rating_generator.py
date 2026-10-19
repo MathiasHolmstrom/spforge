@@ -1,4 +1,3 @@
-import logging
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,7 +29,6 @@ class StartRatingGenerator:
         team_weight: float = 0,
         max_days_ago_league_entities: int = 600,
         min_match_count_team_rating: int = 2,
-        harcoded_start_rating: float | None = None,
         newcomer_experience_games: int = 0,
     ):
         self.league_ratings = league_ratings or {}
@@ -53,12 +51,6 @@ class StartRatingGenerator:
         self.team_weight = team_weight
         self.max_days_ago_league_entities = max_days_ago_league_entities
         self.min_match_count_team_rating = min_match_count_team_rating
-        self.harcoded_start_rating = harcoded_start_rating
-        if self.harcoded_start_rating is not None:
-            logging.warning(
-                "Hardcoded start ratings are used."
-                " This will usually result in worse accuracy when new players are expected to perform worse"
-            )
 
         self._league_to_last_day_number: dict[str, list[Any]] = {}
         self._league_to_player_ids: dict[str, list[str]] = {}
@@ -91,6 +83,9 @@ class StartRatingGenerator:
         that keeps that decision at the saved state's latest day.
         """
         min_count = state.pop("min_count_for_percentiles", None)
+        # A fixed start no longer exists: a state that used one must be rebuilt.
+        if state.pop("harcoded_start_rating", None) is not None:
+            raise RuntimeError("Obsolete start rating state with a fixed start; rebuild the rating")
         state.setdefault("newcomer_experience_games", 0)
         state.setdefault("experience_offsets", {})
         state.setdefault("prior_values", {})
@@ -116,9 +111,6 @@ class StartRatingGenerator:
         match_player: MatchPlayer,
         team_pre_match_player_ratings: list[PreMatchPlayerRating],
     ) -> float:
-        if self.harcoded_start_rating is not None:
-            return self.harcoded_start_rating
-
         league = match_player.league
 
         if league not in self._league_to_player_ids:

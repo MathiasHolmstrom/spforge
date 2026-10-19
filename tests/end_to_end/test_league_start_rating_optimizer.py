@@ -7,7 +7,6 @@ from spforge.ratings import (
     LeagueStartRatingOptimizer,
     PerformancePredictor,
     PlayerPerformanceRatingGenerator,
-    TeamRatingGenerator,
 )
 from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
@@ -71,36 +70,6 @@ def _performance_df(start_day: int, n_matches: int):
     return pd.DataFrame(rows)
 
 
-@pytest.mark.parametrize("use_polars", [False, True])
-def test_league_start_rating_optimizer__adjusts_team_leagues(use_polars):
-    cn = ColumnNames(
-        team_id="tid",
-        match_id="mid",
-        start_date="date",
-        league="league",
-    )
-    df = _team_df()
-    if use_polars:
-        df = pl.from_pandas(df)
-    generator = TeamRatingGenerator(
-        performance_column="perf",
-        column_names=cn,
-        rating_change_multiplier_offense=50,
-        rating_change_multiplier_defense=50,
-    )
-    optimizer = LeagueStartRatingOptimizer(
-        rating_generator=generator,
-        n_iterations=1,
-        learning_rate=0.5,
-        min_cross_region_rows=1,
-    )
-
-    result = optimizer.optimize(df)
-
-    assert result.league_ratings["LCK"] < 1000
-    assert result.league_ratings["LEC"] > 1000
-
-
 def test_league_start_rating_optimizer__prepared_pprg_minimizes_cross_league_loss():
     cn = ColumnNames(
         player_id="pid",
@@ -122,7 +91,7 @@ def test_league_start_rating_optimizer__prepared_pprg_minimizes_cross_league_los
             requires_centered_target_mean=False,
         ),
         start_league_ratings={"strong": 0.5, "weak": 0.5},
-        start_use_league_quantile=False,
+        start_offense_use_league_quantile=False,
         use_off_def_split=False,
         rating_change_multiplier_offense=0.0,
         confidence_weight=0.0,
@@ -175,7 +144,7 @@ def _league_generator(start_league_ratings):
             requires_centered_target_mean=False,
         ),
         start_league_ratings=start_league_ratings,
-        start_use_league_quantile=False,
+        start_offense_use_league_quantile=False,
         use_off_def_split=False,
         rating_change_multiplier_offense=0.0,
         confidence_weight=0.0,
@@ -219,10 +188,6 @@ def test_league_start_rating_optimizer_never_rewrites_calibrated_state():
     assert dict(state.league_ratings) == result.league_ratings
     selected.fit_transform(_performance_df(start_day=200, n_matches=1))
     assert selected.start_rating_generator.league_ratings == result.league_ratings
-    with pytest.raises(ValueError, match="part of learned calibration"):
-        LeagueStartRatingOptimizer(rating_generator=selected)._set_league_ratings(
-            selected, {"strong": 0.5, "weak": 0.5}
-        )
 
 
 def test_unseen_league_in_history_keeps_calibrated_league_starts_intact():

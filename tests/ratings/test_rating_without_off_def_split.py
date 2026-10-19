@@ -15,7 +15,6 @@ from spforge.data_structures import ColumnNames
 from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
     RatingKnownFeatures,
-    TeamRatingGenerator,
 )
 from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
@@ -148,7 +147,6 @@ def test_saved_state_with_a_separate_defense_reads_its_rating():
         {"defense_position_group_column": "group"},
         {"defense_participation_weight_multipliers": {"front": 1.0}},
         {"start_defense_league_quantile": 0.5},
-        {"start_defense_harcoded_start_rating": 1000.0},
         {"start_defense_newcomer_experience_games": 3},
     ],
 )
@@ -162,35 +160,6 @@ def test_a_defense_parameter_is_refused_without_the_split(parameter):
             performance_coefficients={"player_rating": 1.0},
             **parameter,
         )
-
-
-def test_team_rating_without_the_split_reads_the_opponents_own_rating():
-    games = (
-        _games(0, 30)
-        .group_by("game", "team", "date", maintain_order=True)
-        .agg(pl.col("perf").mean())
-    )
-    generator = TeamRatingGenerator(
-        performance_column="perf",
-        column_names=ColumnNames(team_id="team", match_id="game", start_date="date"),
-        use_off_def_split=False,
-        rating_change_multiplier_offense=30.0,
-        features_out=[
-            RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED,
-            RatingKnownFeatures.TEAM_DEF_RATING_PROJECTED,
-            RatingKnownFeatures.OPPONENT_DEF_RATING_PROJECTED,
-            RatingKnownFeatures.OPPONENT_OFF_RATING_PROJECTED,
-        ],
-    )
-    out = generator.fit_transform(games)
-    np.testing.assert_array_equal(
-        out["team_def_rating_projected_perf"], out["team_off_rating_projected_perf"]
-    )
-    np.testing.assert_array_equal(
-        out["opponent_def_rating_projected_perf"], out["opponent_off_rating_projected_perf"]
-    )
-    ratings = generator.team_ratings
-    assert all(r.defense_rating == r.offense_rating for r in ratings.values())
 
 
 def test_context_feature_columns_name_the_predictor_context_and_confidence_shocks():

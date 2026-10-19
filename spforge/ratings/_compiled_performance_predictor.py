@@ -548,14 +548,12 @@ def run_staged_historical_rating_kernel(
         "confidence_days_ago_multiplier",
         "confidence_max_sum",
         "default_start_rating",
-        "hardcoded_start_rating",
         "start_use_league_quantile",
         "start_league_quantile",
         "start_population_first_days",
         "start_experience_offsets",
         "start_max_days_ago_league_entities",
         "default_defense_start_rating",
-        "hardcoded_defense_start_rating",
         "start_defense_use_league_quantile",
         "start_defense_league_quantile",
         "start_defense_population_first_days",
@@ -659,14 +657,12 @@ def run_staged_historical_rating_kernel(
         float(kwargs["confidence_days_ago_multiplier"]),
         float(kwargs["confidence_max_sum"]),
         float(kwargs["default_start_rating"]),
-        float(kwargs["hardcoded_start_rating"]),
         bool(kwargs["start_use_league_quantile"]),
         float(kwargs["start_league_quantile"]),
         np.asarray(kwargs["start_population_first_days"], dtype=np.int64),
         np.asarray(kwargs["start_experience_offsets"], dtype=np.float64),
         int(kwargs["start_max_days_ago_league_entities"]),
         float(kwargs["default_defense_start_rating"]),
-        float(kwargs["hardcoded_defense_start_rating"]),
         bool(kwargs["start_defense_use_league_quantile"]),
         float(kwargs["start_defense_league_quantile"]),
         np.asarray(kwargs["start_defense_population_first_days"], dtype=np.int64),
@@ -903,14 +899,12 @@ def run_weighted_mse_loss_kernel(
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
     default_start_rating: float,
-    hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
     start_population_first_days: np.ndarray,
     start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
-    hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
     start_defense_population_first_days: np.ndarray,
@@ -1003,14 +997,12 @@ def run_weighted_mse_loss_kernel(
         confidence_days_ago_multiplier,
         confidence_max_sum,
         default_start_rating,
-        hardcoded_start_rating,
         start_use_league_quantile,
         start_league_quantile,
         start_population_first_days,
         start_experience_offsets,
         start_max_days_ago_league_entities,
         default_defense_start_rating,
-        hardcoded_defense_start_rating,
         start_defense_use_league_quantile,
         start_defense_league_quantile,
         start_defense_population_first_days,
@@ -1096,14 +1088,12 @@ def run_historical_rating_kernel(
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
     default_start_rating: float,
-    hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
     start_population_first_days: np.ndarray,
     start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
-    hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
     start_defense_population_first_days: np.ndarray,
@@ -1220,14 +1210,12 @@ def run_historical_rating_kernel(
         float(confidence_days_ago_multiplier),
         float(confidence_max_sum),
         float(default_start_rating),
-        float(hardcoded_start_rating),
         bool(start_use_league_quantile),
         float(start_league_quantile),
         np.asarray(start_population_first_days, dtype=np.int64),
         np.asarray(start_experience_offsets, dtype=np.float64),
         int(start_max_days_ago_league_entities),
         float(default_defense_start_rating),
-        float(hardcoded_defense_start_rating),
         bool(start_defense_use_league_quantile),
         float(start_defense_league_quantile),
         np.asarray(start_defense_population_first_days, dtype=np.int64),
@@ -1495,14 +1483,12 @@ def _run_weighted_mse_direct_kernel(
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
     default_start_rating: float,
-    hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
     start_population_first_days: np.ndarray,
     start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
-    hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
     start_defense_population_first_days: np.ndarray,
@@ -1691,14 +1677,12 @@ def _run_weighted_mse_direct_kernel(
             pool_off_last_day,
             pool_def_last_day,
             default_start_rating,
-            hardcoded_start_rating,
             start_use_league_quantile,
             start_league_quantile,
             start_population_first_days,
             pool_experience_offsets,
             start_max_days_ago_league_entities,
             default_defense_start_rating,
-            hardcoded_defense_start_rating,
             start_defense_use_league_quantile,
             start_defense_league_quantile,
             start_defense_population_first_days,
@@ -1728,14 +1712,12 @@ def _run_weighted_mse_direct_kernel(
             pool_off_last_day,
             pool_def_last_day,
             default_start_rating,
-            hardcoded_start_rating,
             start_use_league_quantile,
             start_league_quantile,
             start_population_first_days,
             pool_experience_offsets,
             start_max_days_ago_league_entities,
             default_defense_start_rating,
-            hardcoded_defense_start_rating,
             start_defense_use_league_quantile,
             start_defense_league_quantile,
             start_defense_population_first_days,
@@ -2371,14 +2353,12 @@ def _run_weighted_mse_loss_kernel(
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
     default_start_rating: float,
-    hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
     start_population_first_days: np.ndarray,
     start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
-    hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
     start_defense_population_first_days: np.ndarray,
@@ -2468,14 +2448,12 @@ def _run_weighted_mse_loss_kernel(
         confidence_days_ago_multiplier,
         confidence_max_sum,
         default_start_rating,
-        hardcoded_start_rating,
         start_use_league_quantile,
         start_league_quantile,
         start_population_first_days,
         start_experience_offsets,
         start_max_days_ago_league_entities,
         default_defense_start_rating,
-        hardcoded_defense_start_rating,
         start_defense_use_league_quantile,
         start_defense_league_quantile,
         start_defense_population_first_days,
@@ -2664,7 +2642,6 @@ def _league_start_rating_numba(
     off_ratings: np.ndarray,
     off_last_day: np.ndarray,
     default_start_rating: float,
-    hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
     population_first_days: np.ndarray,
@@ -2677,9 +2654,6 @@ def _league_start_rating_numba(
     Before that, entities appear only because the history begins, so they start
     at the active mean.
     """
-    if math.isfinite(hardcoded_start_rating):
-        return hardcoded_start_rating
-
     count = 0
     total = 0.0
     for index in range(off_last_day.shape[0]):
@@ -2774,14 +2748,12 @@ def _initialize_side_start_ratings(
     pool_off_last_day: np.ndarray,
     pool_def_last_day: np.ndarray,
     default_start_rating: float,
-    hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
     start_population_first_days: np.ndarray,
     start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
-    hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
     start_defense_population_first_days: np.ndarray,
@@ -2810,66 +2782,58 @@ def _initialize_side_start_ratings(
             if start_population_first_days[cache_index] < 0:
                 start_population_first_days[cache_index] = current_day
             player_start_rating = player_start_ratings[player_index]
-            if math.isfinite(hardcoded_start_rating):
-                offense_start_rating = hardcoded_start_rating
-            else:
-                if not math.isfinite(cached_offense_start_ratings[cache_index]):
-                    league_default_start_rating = (
-                        player_start_rating
-                        if math.isfinite(player_start_rating)
-                        else default_start_rating
-                    )
-                    cached_offense_start_ratings[cache_index] = _league_start_rating_numba(
-                        current_day,
-                        league_index,
-                        player_league_indices,
-                        pool_off_ratings,
-                        pool_off_last_day,
-                        league_default_start_rating,
-                        hardcoded_start_rating,
-                        start_use_league_quantile,
-                        start_league_quantile,
-                        start_population_first_days,
-                        start_max_days_ago_league_entities,
-                    )
-                offense_start_rating = cached_offense_start_ratings[cache_index]
-                prior_start = _learned_prior_start(
-                    start_prior_stats, cache_index, player_start_priors[player_index]
+            if not math.isfinite(cached_offense_start_ratings[cache_index]):
+                league_default_start_rating = (
+                    player_start_rating
+                    if math.isfinite(player_start_rating)
+                    else default_start_rating
                 )
-                if math.isfinite(prior_start):
-                    offense_start_rating = prior_start
-                if start_experience_offsets.shape[1] > 0:
-                    offense_start_rating += start_experience_offsets[cache_index, 0]
+                cached_offense_start_ratings[cache_index] = _league_start_rating_numba(
+                    current_day,
+                    league_index,
+                    player_league_indices,
+                    pool_off_ratings,
+                    pool_off_last_day,
+                    league_default_start_rating,
+                    start_use_league_quantile,
+                    start_league_quantile,
+                    start_population_first_days,
+                    start_max_days_ago_league_entities,
+                )
+            offense_start_rating = cached_offense_start_ratings[cache_index]
+            prior_start = _learned_prior_start(
+                start_prior_stats, cache_index, player_start_priors[player_index]
+            )
+            if math.isfinite(prior_start):
+                offense_start_rating = prior_start
+            if start_experience_offsets.shape[1] > 0:
+                offense_start_rating += start_experience_offsets[cache_index, 0]
             off_ratings[player_index] = offense_start_rating
         if initialize_defense:
             if start_defense_population_first_days[cache_index] < 0:
                 start_defense_population_first_days[cache_index] = current_day
             player_defense_start_rating = player_defense_start_ratings[player_index]
-            if math.isfinite(hardcoded_defense_start_rating):
-                defense_start_rating = hardcoded_defense_start_rating
-            else:
-                if not math.isfinite(cached_defense_start_ratings[cache_index]):
-                    league_default_defense_start_rating = (
-                        player_defense_start_rating
-                        if math.isfinite(player_defense_start_rating)
-                        else default_defense_start_rating
-                    )
-                    cached_defense_start_ratings[cache_index] = _league_start_rating_numba(
-                        current_day,
-                        league_index,
-                        player_league_indices,
-                        pool_def_ratings,
-                        pool_def_last_day,
-                        league_default_defense_start_rating,
-                        hardcoded_defense_start_rating,
-                        start_defense_use_league_quantile,
-                        start_defense_league_quantile,
-                        start_defense_population_first_days,
-                        start_defense_max_days_ago_league_entities,
-                    )
-                defense_start_rating = cached_defense_start_ratings[cache_index]
-                if start_defense_experience_offsets.shape[1] > 0:
-                    defense_start_rating += start_defense_experience_offsets[cache_index, 0]
+            if not math.isfinite(cached_defense_start_ratings[cache_index]):
+                league_default_defense_start_rating = (
+                    player_defense_start_rating
+                    if math.isfinite(player_defense_start_rating)
+                    else default_defense_start_rating
+                )
+                cached_defense_start_ratings[cache_index] = _league_start_rating_numba(
+                    current_day,
+                    league_index,
+                    player_league_indices,
+                    pool_def_ratings,
+                    pool_def_last_day,
+                    league_default_defense_start_rating,
+                    start_defense_use_league_quantile,
+                    start_defense_league_quantile,
+                    start_defense_population_first_days,
+                    start_defense_max_days_ago_league_entities,
+                )
+            defense_start_rating = cached_defense_start_ratings[cache_index]
+            if start_defense_experience_offsets.shape[1] > 0:
+                defense_start_rating += start_defense_experience_offsets[cache_index, 0]
             def_ratings[player_index] = defense_start_rating
 
 
@@ -3474,14 +3438,12 @@ def _run_staged_historical_rating_kernel(
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
     default_start_rating: float,
-    hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
     start_population_first_days: np.ndarray,
     start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
-    hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
     start_defense_population_first_days: np.ndarray,
@@ -3649,14 +3611,12 @@ def _run_staged_historical_rating_kernel(
                 pool_off_last_day,
                 pool_def_last_day,
                 default_start_rating,
-                hardcoded_start_rating,
                 start_use_league_quantile,
                 start_league_quantile,
                 start_population_first_days,
                 pool_experience_offsets,
                 start_max_days_ago_league_entities,
                 default_defense_start_rating,
-                hardcoded_defense_start_rating,
                 start_defense_use_league_quantile,
                 start_defense_league_quantile,
                 start_defense_population_first_days,
@@ -4396,14 +4356,12 @@ def _run_historical_rating_kernel(
     confidence_days_ago_multiplier: float,
     confidence_max_sum: float,
     default_start_rating: float,
-    hardcoded_start_rating: float,
     start_use_league_quantile: bool,
     start_league_quantile: float,
     start_population_first_days: np.ndarray,
     start_experience_offsets: np.ndarray,
     start_max_days_ago_league_entities: int,
     default_defense_start_rating: float,
-    hardcoded_defense_start_rating: float,
     start_defense_use_league_quantile: bool,
     start_defense_league_quantile: float,
     start_defense_population_first_days: np.ndarray,
@@ -4614,14 +4572,12 @@ def _run_historical_rating_kernel(
             pool_off_last_day,
             pool_def_last_day,
             default_start_rating,
-            hardcoded_start_rating,
             start_use_league_quantile,
             start_league_quantile,
             start_population_first_days,
             pool_experience_offsets,
             start_max_days_ago_league_entities,
             default_defense_start_rating,
-            hardcoded_defense_start_rating,
             start_defense_use_league_quantile,
             start_defense_league_quantile,
             start_defense_population_first_days,
@@ -4651,14 +4607,12 @@ def _run_historical_rating_kernel(
             pool_off_last_day,
             pool_def_last_day,
             default_start_rating,
-            hardcoded_start_rating,
             start_use_league_quantile,
             start_league_quantile,
             start_population_first_days,
             pool_experience_offsets,
             start_max_days_ago_league_entities,
             default_defense_start_rating,
-            hardcoded_defense_start_rating,
             start_defense_use_league_quantile,
             start_defense_league_quantile,
             start_defense_population_first_days,

@@ -136,7 +136,7 @@ def test_performance_rating_tuner__supports_explicit_league_start_ratings():
             max_prediction=1.0,
         ),
         start_league_ratings={"strong": 0.7, "weak": 0.3},
-        start_use_league_quantile=False,
+        start_offense_use_league_quantile=False,
         use_off_def_split=False,
         rating_change_multiplier_offense=0.05,
     )
@@ -182,7 +182,7 @@ def test_performance_rating_tuner__refits_coefficients_with_group_quantile_start
             min_prediction=0.0,
             max_prediction=1.0,
         ),
-        start_use_league_quantile=False,
+        start_offense_use_league_quantile=False,
         start_max_days_ago_league_entities=1,
         use_off_def_split=False,
         rating_change_multiplier_offense=0.05,
@@ -193,8 +193,8 @@ def test_performance_rating_tuner__refits_coefficients_with_group_quantile_start
         generator,
         validation_loss="weighted_mse",
         fixed_params={
-            "start_use_league_quantile": True,
-            "start_league_quantile": 0.5,
+            "start_offense_use_league_quantile": True,
+            "start_offense_league_quantile": 0.5,
             "start_max_days_ago_league_entities": 1,
         },
         exclude_params=[
@@ -265,8 +265,8 @@ def test_performance_rating_generator__group_quantile_changes_new_player_start()
                 intercept=0.0,
                 target_model="linear",
             ),
-            start_use_league_quantile=use_quantile,
-            start_league_quantile=0.0,
+            start_offense_use_league_quantile=use_quantile,
+            start_offense_league_quantile=0.0,
             start_max_days_ago_league_entities=1,
             rating_change_multiplier_offense=0.1,
             use_off_def_split=False,
@@ -338,7 +338,7 @@ def test_performance_rating_tuner__validates_both_offense_and_defense_targets(mo
             min_prediction=0.0,
             max_prediction=1.0,
         ),
-        off_def_split=True,
+        use_off_def_split=True,
         rating_change_multiplier_offense=0.05,
         rating_change_multiplier_defense=0.05,
     )
@@ -403,7 +403,7 @@ def test_performance_rating_tuner__applies_sample_target_weights(monkeypatch):
             min_prediction=0.0,
             max_prediction=1.0,
         ),
-        off_def_split=True,
+        use_off_def_split=True,
         rating_change_multiplier_offense=0.05,
         rating_change_multiplier_defense=0.05,
     )
@@ -463,7 +463,7 @@ def test_performance_rating_tuner__optimizes_with_both_validation_targets():
             min_prediction=0.0,
             max_prediction=1.0,
         ),
-        off_def_split=True,
+        use_off_def_split=True,
         rating_change_multiplier_offense=0.05,
         rating_change_multiplier_defense=0.05,
     )
