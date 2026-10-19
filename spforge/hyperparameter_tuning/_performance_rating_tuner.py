@@ -424,7 +424,13 @@ class PerformanceRatingTuner:
                 self._objective_arrays(
                     optimized_generator=optimized_generator,
                     val_rows=val_rows,
-                    prediction_col=optimized_generator.PLAYER_PRED_PERF_COL,
+                    # A rating that publishes a pre-match expectation is
+                    # served and gated on it, so it is also what is tuned.
+                    prediction_col=(
+                        optimized_generator.PLAYER_EXPECTED_PERF_COL
+                        if optimized_generator.PLAYER_EXPECTED_PERF_COL in val_rows.columns
+                        else optimized_generator.PLAYER_PRED_PERF_COL
+                    ),
                     target_col=validation_target_col,
                     prediction_weight_col=prediction_weight_col,
                     target_weight_col=target_weight_col,

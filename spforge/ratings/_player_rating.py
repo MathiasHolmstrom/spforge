@@ -2817,13 +2817,15 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def _run_prepared_historical_rating_kernel(
         self,
         prepared_input: EncodedPredictionSampleInput,
+        *,
+        published_expectation: bool = False,
     ) -> HistoricalRatingKernelResult:
         FeatureFutureExecution.require_historical()
         self._refresh_compiled_performance_predictor()
         self._ensure_compiled_performance_predictor()
         state = self._new_encoded_rating_state(prepared_input.n_players)
         reversion_state = self._new_period_reversion_state(prepared_input.n_players)
-        return self._run_historical_rating_kernel(
+        kwargs = dict(
             compiled_predictor=self._compiled_performance_predictor,
             side_starts=prepared_input.spans.side_starts,
             side_lengths=prepared_input.spans.side_lengths,
@@ -2878,6 +2880,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 prepared_input.side_leagues, (), state.off_ratings.shape[0]
             )[0],
         )
+        result = self._run_historical_rating_kernel(**kwargs)
+        if published_expectation and self._publishes_expected_performance:
+            result.expected_offense = self._posterior_expected_offense(result, kwargs, fresh=True)
+        return result
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
         owns_state = kwargs["off_ratings"] is self._array_player_state.off_rating
@@ -2921,21 +2927,34 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._expectation_posterior_stats = np.zeros(EXPECTATION_POSTERIOR_STATS, dtype=np.float64)
 
     def _posterior_expected_offense(
-        self, result: HistoricalRatingKernelResult, kwargs: dict[str, Any]
+        self,
+        result: HistoricalRatingKernelResult,
+        kwargs: dict[str, Any],
+        *,
+        fresh: bool = False,
     ) -> np.ndarray | None:
         """The published expectation: the predictor at the posterior of each rating state.
 
         None for a rating fitted before the posterior existed (its stored state
         has none): its consumers were trained on the raw expectation, which it
-        keeps publishing.
+        keeps publishing. ``fresh`` computes it for a scratch replay of the
+        whole history (a tuning fold's validation) from empty posterior
+        state, exactly as a history fit does, without touching the
+        generator's own.
         """
-        variance = getattr(self, "_expectation_posterior_variance", None)
-        entry = getattr(self, "_expectation_posterior_entry", None)
-        stats = getattr(self, "_expectation_posterior_stats", None)
-        if variance is None or entry is None or stats is None:
-            return None
-        n_players = self._array_player_state.off_rating.shape[0]
-        if variance.shape[0] < n_players:
+        if fresh:
+            n_players = kwargs["off_ratings"].shape[0]
+            variance = np.full(n_players, np.nan, dtype=np.float64)
+            entry = np.full(n_players, np.nan, dtype=np.float64)
+            stats = np.zeros(EXPECTATION_POSTERIOR_STATS, dtype=np.float64)
+        else:
+            variance = getattr(self, "_expectation_posterior_variance", None)
+            entry = getattr(self, "_expectation_posterior_entry", None)
+            stats = getattr(self, "_expectation_posterior_stats", None)
+            if variance is None or entry is None or stats is None:
+                return None
+            n_players = self._array_player_state.off_rating.shape[0]
+        if not fresh and variance.shape[0] < n_players:
             variance = _grown_with_nan(variance, n_players)
             entry = _grown_with_nan(entry, n_players)
             self._expectation_posterior_variance = variance
@@ -2981,7 +3000,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self,
         prepared_input: EncodedPredictionSampleInput,
     ) -> dict[str, np.ndarray]:
-        kernel_result = self._run_prepared_historical_rating_kernel(prepared_input)
+        kernel_result = self._run_prepared_historical_rating_kernel(
+            prepared_input, published_expectation=True
+        )
         output_len = (
             int(np.max(prepared_input.row_indices)) + 1 if prepared_input.row_indices.size else 0
         )
@@ -2992,10 +3013,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             output_len=output_len,
             n_players=prepared_input.n_players,
         )
-        return {
+        predictions = {
             self.PLAYER_PRED_PERF_COL: output_arrays.predicted_offense,
             self.PLAYER_PRED_DEF_PERF_COL: output_arrays.predicted_defense,
         }
+        if output_arrays.expected_offense is not None:
+            predictions[self.PLAYER_EXPECTED_PERF_COL] = output_arrays.expected_offense
+        return predictions
 
     def _evaluate_weighted_mse_loss_with_fixed_performance_predictor(
         self,
