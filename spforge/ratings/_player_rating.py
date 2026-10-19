@@ -346,8 +346,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         features_out: list[RatingKnownFeatures] | None = None,
         non_predictor_features_out: list[RatingKnownFeatures | RatingUnknownFeatures] | None = None,
         min_rating_change_multiplier_ratio: float = 0.1,
-        league_rating_change_update_threshold: float = 100,
-        league_rating_adjustor_multiplier: float = 0.05,
         confidence_shocks: dict[str, float] | None = None,
         start_league_ratings: dict[str, float] | None = None,
         start_league_quantile: float = 0.2,
@@ -407,8 +405,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             performance_predictor=performance_predictor,
             performance_weights=performance_weights,
             non_predictor_features_out=non_predictor_features_out,  # unsuffixed (enums)
-            league_rating_adjustor_multiplier=league_rating_adjustor_multiplier,
-            league_rating_change_update_threshold=league_rating_change_update_threshold,
             **kwargs,
         )
 
@@ -1643,8 +1639,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         features_out: list[RatingKnownFeatures] | None = None,
         non_predictor_features_out: list[RatingKnownFeatures | RatingUnknownFeatures] | None = None,
         min_rating_change_multiplier_ratio: float = 0.1,
-        league_rating_change_update_threshold: float = 1.0,
-        league_rating_adjustor_multiplier: float = 0.05,
         confidence_shocks: dict[str, float] | None = None,
         start_league_ratings: dict[str, float] | None = None,
         start_league_quantile: float = 0.2,
@@ -1735,8 +1729,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             features_out=features_out,
             non_predictor_features_out=non_predictor_features_out,
             min_rating_change_multiplier_ratio=min_rating_change_multiplier_ratio,
-            league_rating_change_update_threshold=league_rating_change_update_threshold,
-            league_rating_adjustor_multiplier=league_rating_adjustor_multiplier,
             confidence_shocks=confidence_shocks,
             start_league_ratings=start_league_ratings,
             start_league_quantile=(

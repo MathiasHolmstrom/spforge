@@ -51,8 +51,6 @@ class RatingGenerator(FeatureGenerator):
         confidence_weight: float,
         non_predictor_features_out: list[RatingKnownFeatures | RatingUnknownFeatures] | None,
         min_rating_change_multiplier_ratio: float,
-        league_rating_change_update_threshold: float,
-        league_rating_adjustor_multiplier: float,
         output_suffix: str | None = None,
         **kwargs: Any,
     ):
@@ -75,12 +73,7 @@ class RatingGenerator(FeatureGenerator):
         self.performance_predictor = performance_predictor
         self.performance_weights = performance_weights
 
-        self.league_rating_adjustor_multiplier = league_rating_adjustor_multiplier
-        self.league_rating_change_update_threshold = league_rating_change_update_threshold
-
         self.confidence_max_days = confidence_max_days
-        self._league_rating_changes: dict[str | None, float] = {}
-        self._league_rating_changes_count: dict[str, float] = {}
 
         self.min_rating_change_multiplier_ratio = float(min_rating_change_multiplier_ratio)
 

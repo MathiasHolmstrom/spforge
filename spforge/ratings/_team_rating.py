@@ -294,8 +294,6 @@ class TeamRatingGenerator(RatingGenerator):
         features_out: list[RatingKnownFeatures] | None = None,
         non_predictor_features_out: list[RatingKnownFeatures | RatingUnknownFeatures] | None = None,
         min_rating_change_multiplier_ratio: float = 0.1,
-        league_rating_change_update_threshold: float = 100,
-        league_rating_adjustor_multiplier: float = 0.05,
         column_names: ColumnNames | GameColumnNames | None = None,
         output_suffix: str | None = None,
         start_harcoded_start_rating: float | None = None,
@@ -337,8 +335,6 @@ class TeamRatingGenerator(RatingGenerator):
             confidence_weight=confidence_weight,
             non_predictor_features_out=non_predictor_features_out,
             min_rating_change_multiplier_ratio=min_rating_change_multiplier_ratio,
-            league_rating_change_update_threshold=league_rating_change_update_threshold,
-            league_rating_adjustor_multiplier=league_rating_adjustor_multiplier,
         )
 
         self.TEAM_OFF_RATING_PROJ_COL = self._suffix(
