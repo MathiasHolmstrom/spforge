@@ -312,6 +312,10 @@ class PerformanceRatingCalibration:
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> PerformanceRatingCalibration:
+        # Calibrations stored before the dead rating-mean adjustment was deleted
+        # carry its target; nothing reads it (the population-mean anchor's
+        # target is the population's entry level unless declared).
+        value = {key: item for key, item in value.items() if key != "rating_mean_adjustment_target"}
         _exact_fields(value, cls)
         tuples = {name: tuple(value[name]) for name in ("source_columns", "source_key_columns")}
         result = cls(
