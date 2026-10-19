@@ -130,18 +130,6 @@ class RatingGenerator(FeatureGenerator):
         return f"{col}_{self.output_suffix}"
 
     @property
-    def unknown_output_columns(self) -> frozenset[str]:
-        """Every output column this rating can write that is not known before the match.
-
-        Each ``RatingUnknownFeatures`` value under this rating's suffix: the
-        match's own performance, or values aggregated by the teammates' and
-        opponents' realized playing time. No model may read one, as an input
-        or to judge another column; the known form of the rating's own
-        expectation is ``expected_performance_column``.
-        """
-        return frozenset(self._suffix(str(feature)) for feature in RatingUnknownFeatures)
-
-    @property
     def expected_performance_column(self) -> str:
         """The rating's pre-match expectation of its target (``player_expected_performance``)."""
         return self._suffix(str(RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE))
