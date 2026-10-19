@@ -5,7 +5,6 @@ import copy
 import json
 import logging
 import math
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
@@ -1687,7 +1686,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_update_schedule_common_weight: float = 1.0,
         rating_update_schedule_score_scale: float = 1.0,
         rating_update_relation_decay_days: float = 0.0,
-        rating_update_cross_league_competitions: Sequence[Any] = (),
         rating_reversion_period_column: str | None = None,
         rating_reversion_count_column: str | None = None,
         rating_reversion_retention: float = 1.0,
@@ -1843,11 +1841,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self.rating_update_schedule_common_weight = float(rating_update_schedule_common_weight)
         self.rating_update_schedule_score_scale = float(rating_update_schedule_score_scale)
         self.rating_update_relation_decay_days = float(rating_update_relation_decay_days)
-        # League relation mode: competitions between leagues (e.g. a world
-        # championship), where each side plays for its entities' own league.
-        self.rating_update_cross_league_competitions = tuple(
-            rating_update_cross_league_competitions
-        )
         self.start_offense_use_league_quantile = bool(
             start_use_league_quantile
             if start_offense_use_league_quantile is None
@@ -1894,8 +1887,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if "_player_current_leagues" not in state:
             # Released before league propagation: its state never used it.
             self._player_current_leagues = {}
-        if "rating_update_cross_league_competitions" not in state:
-            self.rating_update_cross_league_competitions = ()
 
     @property
     def calibration_state(self) -> PerformanceRatingCalibration | None:
@@ -2938,46 +2929,21 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
 
     def _side_leagues(
-        self,
-        row_leagues: Sequence[Any],
-        row_players: Sequence[int],
-        side_starts: Sequence[int],
-        side_lengths: Sequence[int],
-        current: Mapping[int, Any],
+        self, row_leagues: Sequence[Any], side_starts: Sequence[int], side_lengths: Sequence[int]
     ) -> tuple[Any, ...]:
-        """Each match side's league, for league relation mode (else empty).
-
-        A side in a declared cross-league competition plays for its entities'
-        own league: the most common current league among them (``None`` while
-        none is known). ``current`` maps state slots to their league before
-        these rows, and advances exactly as the kernel advances it.
-        """
+        """Each match side's league, for league relation mode (else empty)."""
         if not self._league_propagation_active:
             return ()
         if not self.column_names.league:
             raise ValueError("League rating propagation requires column_names.league")
-        competitions = set(self.rating_update_cross_league_competitions)
-        current = dict(current)
         leagues = []
         for start, length in zip(side_starts, side_lengths, strict=True):
-            rows = range(int(start), int(start) + int(length))
-            values = {row_leagues[row] for row in rows}
+            values = set(row_leagues[int(start) : int(start) + int(length)])
             if len(values) != 1:
                 raise ValueError(
                     "League rating propagation needs exactly one league per match side"
                 )
-            league = values.pop()
-            if league in competitions:
-                counts = Counter(
-                    current[int(row_players[row])]
-                    for row in rows
-                    if int(row_players[row]) in current
-                )
-                league = counts.most_common(1)[0][0] if counts else None
-            if league is not None:
-                for row in rows:
-                    current[int(row_players[row])] = league
-            leagues.append(league)
+            leagues.append(values.pop())
         return tuple(leagues)
 
     def _league_propagation_inputs(
@@ -3288,17 +3254,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             state, state_league_names, state_prior_kwargs, start_kwargs
         )
         league_kwargs, league_names_current = self._league_propagation_inputs(
-            self._side_leagues(
-                occurrence_leagues,
-                player_indices,
-                side_starts,
-                side_lengths,
-                {
-                    state.id_to_index[player_id]: league
-                    for player_id, league in self._player_current_leagues.items()
-                    if player_id in state.id_to_index
-                },
-            ),
+            self._side_leagues(occurrence_leagues, side_starts, side_lengths),
             state.ids,
             state.off_rating.shape[0],
         )
@@ -3644,10 +3600,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             n_players=n_players,
             side_leagues=self._side_leagues(
                 work_df[cn.league].to_list() if self._league_propagation_active else (),
-                player_indices,
                 spans.side_starts,
                 spans.side_lengths,
-                {},
             ),
         )
 
@@ -3896,10 +3850,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         league_kwargs, league_names_current = self._league_propagation_inputs(
             self._side_leagues(
                 work_df[cn.league].to_list() if self._league_propagation_active else (),
-                player_indices,
                 spans.side_starts,
                 spans.side_lengths,
-                {},
             ),
             state.ids,
             state.off_rating.shape[0],
