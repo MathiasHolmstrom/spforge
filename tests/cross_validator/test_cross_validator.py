@@ -82,8 +82,8 @@ def test_match_kfold_cv_polars_input_returns_polars(df_pd_cv_binary):
     assert 0 < out.height < df_pl.height
 
 
-def test_match_kfold_cv_falls_back_when_min_date_before_dataset():
-    """When min_validation_date <= dataset start, fall back to median split."""
+def test_match_kfold_cv_rejects_min_date_at_dataset_start():
+    """A min_validation_date at the dataset start leaves no training data."""
     df = pd.DataFrame(
         {
             "date": pd.date_range("2024-01-01", periods=6, freq="D"),
@@ -104,9 +104,8 @@ def test_match_kfold_cv_falls_back_when_min_date_before_dataset():
         features=["x"],
     )
 
-    out = cv.generate_validation_df(df)
-    assert len(out) > 0
-    assert "pred" in out.columns
+    with pytest.raises(ValueError, match="leaves no training data"):
+        cv.generate_validation_df(df)
 
 
 def test_match_kfold_cv_handles_missing_min_date(df_pd_cv_binary):
@@ -126,8 +125,7 @@ def test_match_kfold_cv_handles_missing_min_date(df_pd_cv_binary):
     assert "pred" in out.columns
 
 
-def test_match_kfold_cv_auto_infers_features(df_pd_cv_binary):
-    """Test that features are auto-inferred when not provided."""
+def test_match_kfold_cv_requires_features_or_required_features(df_pd_cv_binary):
     cv = MatchKFoldCrossValidator(
         match_id_column_name="gameid",
         date_column_name="date",
@@ -138,26 +136,16 @@ def test_match_kfold_cv_auto_infers_features(df_pd_cv_binary):
         features=None,
     )
 
-    out = cv.generate_validation_df(df_pd_cv_binary)
-    assert isinstance(out, pd.DataFrame)
-    assert "pred" in out.columns
-    assert 0 < len(out) < len(df_pd_cv_binary)
-    assert pd.api.types.is_numeric_dtype(out["pred"])
+    with pytest.raises(ValueError, match="needs explicit features"):
+        cv.generate_validation_df(df_pd_cv_binary)
 
 
-@pytest.mark.parametrize(
-    "estimator",
-    [
-        LinearRegression(),
-        AutoPipeline(estimator=LinearRegression(), estimator_features=["x"]),
-    ],
-)
-def test_match_kfold_cv_auto_infers_features_regression(df_pd_cv_reg, estimator):
+def test_match_kfold_cv_uses_pipeline_required_features(df_pd_cv_reg):
     cv = MatchKFoldCrossValidator(
         match_id_column_name="gameid",
         date_column_name="date",
         target_column="y",
-        estimator=estimator,
+        estimator=AutoPipeline(estimator=LinearRegression(), estimator_features=["x"]),
         prediction_column_name="pred",
         n_splits=3,
         features=None,
@@ -165,160 +153,9 @@ def test_match_kfold_cv_auto_infers_features_regression(df_pd_cv_reg, estimator)
 
     out = cv.generate_validation_df(df_pd_cv_reg)
     assert isinstance(out, pd.DataFrame)
-    assert "pred" in out.columns
     assert 0 < len(out) < len(df_pd_cv_reg)
     assert pd.api.types.is_numeric_dtype(out["pred"])
-    assert not out["pred"].isna().all()
     assert out["pred"].min() < out["pred"].max()
-
-
-def test_match_kfold_cv_regression_with_multiple_features():
-    """Test regression estimator with multiple features and auto-inference."""
-    dates = pd.date_range("2024-01-01", periods=20, freq="D")
-    match_ids = [f"m{i:02d}" for i in range(20)]
-
-    np.random.seed(42)
-    x1 = np.arange(20, dtype=float)
-    x2 = np.random.randn(20) * 2
-    x3 = np.random.randn(20) * 0.5
-    y = 2.0 * x1 + 1.5 * x2 - 0.5 * x3 + np.random.randn(20) * 0.1
-
-    df = pd.DataFrame(
-        {
-            "date": dates,
-            "gameid": match_ids,
-            "feature1": x1,
-            "feature2": x2,
-            "feature3": x3,
-            "y": y,
-        }
-    )
-
-    cv = MatchKFoldCrossValidator(
-        match_id_column_name="gameid",
-        date_column_name="date",
-        target_column="y",
-        estimator=LinearRegression(),
-        prediction_column_name="pred",
-        n_splits=3,
-        features=None,
-    )
-
-    out = cv.generate_validation_df(df)
-    assert isinstance(out, pd.DataFrame)
-    assert "pred" in out.columns
-    assert 0 < len(out) < len(df)
-    assert pd.api.types.is_numeric_dtype(out["pred"])
-    assert not out["pred"].isna().all()
-    assert out["pred"].min() < out["pred"].max()
-
-    cv_explicit = MatchKFoldCrossValidator(
-        match_id_column_name="gameid",
-        date_column_name="date",
-        target_column="y",
-        estimator=LinearRegression(),
-        prediction_column_name="pred",
-        n_splits=3,
-        features=["feature1", "feature2", "feature3"],
-    )
-
-    out_explicit = cv_explicit.generate_validation_df(df)
-    assert len(out_explicit) == len(out)
-    assert pd.api.types.is_numeric_dtype(out_explicit["pred"])
-
-
-def test_match_kfold_cv_auto_infers_features_polars(df_pd_cv_binary):
-    """Test auto-inference with Polars DataFrame."""
-    df_pl = pl.from_pandas(df_pd_cv_binary)
-    cv = MatchKFoldCrossValidator(
-        match_id_column_name="gameid",
-        date_column_name="date",
-        target_column="y",
-        estimator=LogisticRegression(max_iter=1000),
-        prediction_column_name="pred",
-        n_splits=3,
-        features=None,
-    )
-
-    out = cv.generate_validation_df(df_pl)
-    assert isinstance(out, pl.DataFrame)
-    assert "pred" in out.columns
-    assert 0 < out.height < df_pl.height
-
-
-def test_match_kfold_cv_explicit_features_vs_auto_infer(df_pd_cv_binary):
-    """Test that auto-inferred features work and produce reasonable results."""
-    cv_explicit = MatchKFoldCrossValidator(
-        match_id_column_name="gameid",
-        date_column_name="date",
-        target_column="y",
-        estimator=LogisticRegression(max_iter=1000, random_state=42),
-        prediction_column_name="pred",
-        n_splits=3,
-        features=["x"],
-    )
-    out_explicit = cv_explicit.generate_validation_df(df_pd_cv_binary)
-    assert len(out_explicit) > 0
-    assert "pred" in out_explicit.columns
-
-    cv_auto_infer = MatchKFoldCrossValidator(
-        match_id_column_name="gameid",
-        date_column_name="date",
-        target_column="y",
-        estimator=LogisticRegression(max_iter=1000, random_state=42),
-        prediction_column_name="pred",
-        n_splits=3,
-        features=None,
-    )
-    out_auto_infer = cv_auto_infer.generate_validation_df(df_pd_cv_binary)
-    assert len(out_auto_infer) > 0
-    assert "pred" in out_auto_infer.columns
-    assert len(out_auto_infer) == len(out_explicit)
-
-    cv_explicit_both = MatchKFoldCrossValidator(
-        match_id_column_name="gameid",
-        date_column_name="date",
-        target_column="y",
-        estimator=LogisticRegression(max_iter=1000, random_state=42),
-        prediction_column_name="pred",
-        n_splits=3,
-        features=["x", "team"],
-    )
-    out_explicit_both = cv_explicit_both.generate_validation_df(df_pd_cv_binary)
-
-    pd.testing.assert_frame_equal(
-        out_auto_infer.sort_values(["date", "gameid", "team"]).reset_index(drop=True),
-        out_explicit_both.sort_values(["date", "gameid", "team"]).reset_index(drop=True),
-        check_dtype=False,
-        rtol=1e-5,
-    )
-
-
-def test_match_kfold_cv_auto_infer_excludes_internal_columns():
-    """Test that auto-inference excludes internal columns like __match_num."""
-    df = pd.DataFrame(
-        {
-            "date": pd.date_range("2024-01-01", periods=6, freq="D"),
-            "gameid": [f"m{i:02d}" for i in range(6)],
-            "x": [0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
-            "y": [0, 1, 0, 1, 0, 1],
-            "__match_num": [0, 0, 1, 1, 2, 2],
-        }
-    )
-
-    cv = MatchKFoldCrossValidator(
-        match_id_column_name="gameid",
-        date_column_name="date",
-        target_column="y",
-        estimator=LogisticRegression(max_iter=1000),
-        prediction_column_name="pred",
-        n_splits=2,
-        features=None,
-    )
-
-    out = cv.generate_validation_df(df)
-    assert "pred" in out.columns
-    assert len(out) > 0
 
 
 @pytest.fixture
@@ -336,7 +173,7 @@ def df_pd_cv_multiclass():
     return pd.DataFrame(rows)
 
 
-def _make_cv(estimator, pred_col="pred", n_splits=3, features=None):
+def _make_cv(estimator, pred_col="pred", n_splits=3, features=("x",)):
     return MatchKFoldCrossValidator(
         match_id_column_name="gameid",
         date_column_name="date",
@@ -344,7 +181,7 @@ def _make_cv(estimator, pred_col="pred", n_splits=3, features=None):
         estimator=estimator,
         prediction_column_name=pred_col,
         n_splits=n_splits,
-        features=features,
+        features=list(features),
     )
 
 

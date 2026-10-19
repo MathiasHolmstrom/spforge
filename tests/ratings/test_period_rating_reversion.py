@@ -27,7 +27,6 @@ def _generator(retention: float, *, min_count: float = 2.0, features_out=None):
         rating_change_multiplier_offense=0.5,
         rating_change_multiplier_defense=0.5,
         confidence_weight=0.0,
-        start_harcoded_start_rating=0.5,
         performance_coefficients={"player_rating": 1.0},
         rating_reversion_period_column="season",
         rating_reversion_count_column="opportunities",
@@ -137,7 +136,6 @@ def test_retention_one_is_exact_incumbent():
         rating_change_multiplier_offense=0.5,
         rating_change_multiplier_defense=0.5,
         confidence_weight=0.0,
-        start_harcoded_start_rating=0.5,
         performance_coefficients={"player_rating": 1.0},
         features_out=[
             RatingKnownFeatures.PLAYER_OFF_RATING,

@@ -35,6 +35,7 @@ from spforge.performance_transformers._performance_manager import (
 )
 from spforge.ratings._base import RatingGenerator, RatingKnownFeatures, RatingUnknownFeatures
 from spforge.ratings._compiled_performance_predictor import (
+    _TARGET_MODEL_IDS,
     CompiledPerformancePredictor,
     HistoricalRatingKernelResult,
     MatchSideSpans,
@@ -87,22 +88,59 @@ _START_POPULATION = "__spforge_start_population__"
 _MAX_PRIOR_GAIN_GAMES = 1000
 
 _MIN_CALIBRATION_SAMPLES = 100
+# Output roles for readable rating columns of a non-linear target: offense and
+# defense ratings become expected performance against an average opponent,
+# differences become ratios and means are mapped through the inverse link.
+_OFFENSE_RATING_OUTPUTS = frozenset(
+    {
+        str(RatingKnownFeatures.PLAYER_RATING),
+        str(RatingKnownFeatures.PLAYER_OFF_RATING),
+        str(RatingKnownFeatures.TEAM_OFF_RATING),
+        str(RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED),
+        str(RatingKnownFeatures.OPPONENT_OFF_RATING_PROJECTED),
+        str(RatingKnownFeatures.TEAM_RATING_PROJECTED),
+        str(RatingUnknownFeatures.TEAM_RATING),
+    }
+)
+_DEFENSE_RATING_OUTPUTS = frozenset(
+    {
+        str(RatingKnownFeatures.PLAYER_DEF_RATING),
+        str(RatingKnownFeatures.TEAM_DEF_RATING),
+        str(RatingKnownFeatures.TEAM_DEF_RATING_PROJECTED),
+        str(RatingKnownFeatures.OPPONENT_DEF_RATING_PROJECTED),
+        str(RatingKnownFeatures.OPPONENT_RATING_PROJECTED),
+        str(RatingUnknownFeatures.OPPONENT_RATING),
+    }
+)
+_RATIO_RATING_OUTPUTS = frozenset(
+    {
+        str(RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_FROM_TEAM_PROJECTED),
+        str(RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED),
+        str(RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED),
+        str(RatingUnknownFeatures.TEAM_RATING_DIFFERENCE),
+        str(RatingUnknownFeatures.PLAYER_RATING_DIFFERENCE),
+        str(RatingUnknownFeatures.PLAYER_RATING_DIFFERENCE_FROM_TEAM),
+        str(RatingUnknownFeatures.PLAYER_RATING_CHANGE),
+    }
+)
+_MEAN_RATING_OUTPUTS = frozenset(
+    {
+        str(RatingKnownFeatures.RATING_MEAN_PROJECTED),
+        str(RatingKnownFeatures.PLAYER_OPPONENT_MEAN_PROJECTED),
+        str(RatingUnknownFeatures.RATING_MEAN),
+    }
+)
 _BUILT_IN_PERFORMANCE_FEATURES = {
     "player_rating",
-    "log_player_rating",
     "team_rating",
-    "log_team_rating",
     "rating",
     "opponent_team_rating",
-    "log_opponent_team_rating",
     "opponent_rating",
-    "log_opponent_rating",
     "rating_difference",
     "rating_diff_team_from_entity",
     "team_rating_diff",
     "team_rating_difference",
     "rating_mean",
-    "log_rating_mean",
     "rating_over_reference",
     "rating_mean_over_reference",
 }
@@ -181,10 +219,6 @@ class EncodedPeriodReversionState:
     history_count: np.ndarray
 
 
-def _safe_log_rating(value: float) -> float:
-    return math.log(max(float(value), 1e-12))
-
-
 @dataclass(slots=True)
 class _MatchPerformanceView:
     performance_value: float | None
@@ -237,57 +271,20 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     defense_rating_transition_shifts: dict[str, float] = {}  # noqa: RUF012 - replaced per instance
 
     @property
-    def start_harcoded_start_rating(self) -> float | None:
-        """Tunable compatibility spelling for the effective new-player start."""
-        if hasattr(self, "start_rating_generator"):
-            return self.start_rating_generator.harcoded_start_rating
-        return getattr(self, "start_hardcoded_start_rating", None)
-
-    @start_harcoded_start_rating.setter
-    def start_harcoded_start_rating(self, value: float | None) -> None:
-        self.start_hardcoded_start_rating = None if value is None else float(value)
-        if hasattr(self, "start_rating_generator"):
-            self.start_rating_generator.harcoded_start_rating = self.start_hardcoded_start_rating
-            if self.start_hardcoded_start_rating is not None:
-                self.start_rating_generator.default_start_rating = self.start_hardcoded_start_rating
-        if hasattr(self, "defense_start_rating_generator"):
-            self.defense_start_rating_generator.harcoded_start_rating = (
-                self.start_hardcoded_start_rating
-            )
-            if self.start_hardcoded_start_rating is not None:
-                self.defense_start_rating_generator.default_start_rating = (
-                    self.start_hardcoded_start_rating
-                )
-
-    @property
-    def start_league_quantile(self) -> float:
-        return float(getattr(self, "_start_league_quantile", 0.2))
-
-    @start_league_quantile.setter
-    def start_league_quantile(self, value: float) -> None:
-        quantile = float(value)
-        self._start_league_quantile = quantile
-        if hasattr(self, "start_rating_generator"):
-            self.start_rating_generator.league_quantile = quantile
-
-    @property
     def start_offense_league_quantile(self) -> float:
-        return self.start_league_quantile
+        return self.start_rating_generator.league_quantile
 
     @start_offense_league_quantile.setter
     def start_offense_league_quantile(self, value: float) -> None:
-        self.start_league_quantile = value
+        self.start_rating_generator.league_quantile = float(value)
 
     @property
     def start_defense_league_quantile(self) -> float:
-        return float(getattr(self, "_start_defense_league_quantile", 0.8))
+        return self.defense_start_rating_generator.league_quantile
 
     @start_defense_league_quantile.setter
     def start_defense_league_quantile(self, value: float) -> None:
-        quantile = float(value)
-        self._start_defense_league_quantile = quantile
-        if hasattr(self, "defense_start_rating_generator"):
-            self.defense_start_rating_generator.league_quantile = quantile
+        self.defense_start_rating_generator.league_quantile = float(value)
 
     @property
     def start_newcomer_experience_games(self) -> int:
@@ -324,6 +321,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
     def __init__(
         self,
+        *,
         performance_column: str,
         performance_weights: list[ColumnWeight | dict[str, float]] | None = None,
         performance_manager: PerformanceManager | None = None,
@@ -346,8 +344,9 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         league_rating_adjustor_multiplier: float = 0.05,
         team_id_change_confidence_sum_decrease: float = 3,
         start_league_ratings: dict[str, float] | None = None,
-        start_league_quantile: float = 0.2,
-        start_team_rating_subtract: float = 80,
+        start_offense_league_quantile: float,
+        start_offense_use_league_quantile: bool,
+        start_team_rating_subtract: float,
         start_team_weight: float = 0,
         start_max_days_ago_league_entities: int = 600,
         start_newcomer_experience_games: int = 0,
@@ -356,10 +355,9 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         start_prior_games: float = 0.0,
         start_prior_label_games: int | None = None,
         start_min_match_count_team_rating: int = 2,
-        start_harcoded_start_rating: float | None = None,
         start_defense_league_ratings: dict[str, float] | None = None,
-        start_defense_league_quantile: float | None = None,
-        start_defense_harcoded_start_rating: float | None = None,
+        start_defense_league_quantile: float,
+        start_defense_use_league_quantile: bool,
         column_names: ColumnNames | None = None,
         output_suffix: str | None = None,
         scale_participation_weights: bool = False,
@@ -455,7 +453,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         self.DIFF_COL = self._suffix(str(RatingUnknownFeatures.TEAM_RATING_DIFFERENCE))
 
         self.start_league_ratings = start_league_ratings
-        self.start_league_quantile = start_league_quantile
         self.start_team_rating_subtract = start_team_rating_subtract
         self.start_team_weight = start_team_weight
         self.start_max_days_ago_league_entities = start_max_days_ago_league_entities
@@ -478,34 +475,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             None if start_prior_label_games is None else int(start_prior_label_games)
         )
         self.start_min_match_count_team_rating = start_min_match_count_team_rating
-        self.start_hardcoded_start_rating = start_harcoded_start_rating
-        self.start_defense_league_ratings = (
-            start_league_ratings
-            if start_defense_league_ratings is None
-            else start_defense_league_ratings
-        )
-        self.start_defense_league_quantile = (
-            1.0 - start_league_quantile
-            if start_defense_league_quantile is None
-            else start_defense_league_quantile
-        )
-        self.start_defense_hardcoded_start_rating = (
-            start_harcoded_start_rating
-            if start_defense_harcoded_start_rating is None
-            else start_defense_harcoded_start_rating
-        )
-
-        if hasattr(self._performance_predictor, "reference_rating"):
-            effective_start = self.start_hardcoded_start_rating
-
-            if effective_start is None and self.start_league_ratings:
-                league_ratings = list(self.start_league_ratings.values())
-                effective_start = sum(league_ratings) / len(league_ratings)
-
-            if effective_start is None:
-                effective_start = 1000
-
-            self._performance_predictor.reference_rating = effective_start
+        self.start_defense_league_ratings = start_defense_league_ratings
 
         self.team_id_change_confidence_sum_decrease = team_id_change_confidence_sum_decrease
         self.column_names = column_names
@@ -531,15 +501,12 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         self._rating_mean_adjustment_active_days = int(rating_mean_adjustment_active_days)
         self._matches_since_last_adjustment_check: int = 0
 
-        if rating_mean_adjustment_target is not None:
-            self._rating_mean_adjustment_target = float(rating_mean_adjustment_target)
-        elif self.start_hardcoded_start_rating is not None:
-            self._rating_mean_adjustment_target = float(self.start_hardcoded_start_rating)
-        elif self.start_league_ratings:
-            league_vals = list(self.start_league_ratings.values())
-            self._rating_mean_adjustment_target = sum(league_vals) / len(league_vals)
-        else:
-            self._rating_mean_adjustment_target = 1000.0
+        # Explicit, or learned by calibration as the target mean.
+        self._rating_mean_adjustment_target = (
+            math.nan
+            if rating_mean_adjustment_target is None
+            else float(rating_mean_adjustment_target)
+        )
 
         self.defense_performance_column = defense_performance_column
         self.defense_position_group_column = defense_position_group_column
@@ -641,44 +608,36 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
         self.start_rating_generator = StartRatingGenerator(
             league_ratings=self.start_league_ratings,
-            league_quantile=self.start_league_quantile,
+            use_league_quantile=start_offense_use_league_quantile,
+            league_quantile=start_offense_league_quantile,
             min_match_count_team_rating=self.start_min_match_count_team_rating,
             team_weight=self.start_team_weight,
             team_rating_subtract=self.start_team_rating_subtract,
             max_days_ago_league_entities=self.start_max_days_ago_league_entities,
-            harcoded_start_rating=self.start_hardcoded_start_rating,
             newcomer_experience_games=self.start_newcomer_experience_games,
         )
         self.defense_start_rating_generator = StartRatingGenerator(
             league_ratings=self.start_defense_league_ratings,
-            league_quantile=self.start_defense_league_quantile,
+            use_league_quantile=start_defense_use_league_quantile,
+            league_quantile=start_defense_league_quantile,
             min_match_count_team_rating=self.start_min_match_count_team_rating,
             team_weight=self.start_team_weight,
             team_rating_subtract=self.start_team_rating_subtract,
             max_days_ago_league_entities=self.start_max_days_ago_league_entities,
-            harcoded_start_rating=self.start_defense_hardcoded_start_rating,
             newcomer_experience_games=self.start_defense_newcomer_experience_games,
         )
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         """Reject incomplete saved state; never manufacture historical policy."""
-        # Saved before start percentiles were gated by population age; each
-        # start generator keeps its saved decision when loaded.
-        state.pop("_start_min_count_for_percentiles", None)
-        state.pop("_start_defense_min_count_for_percentiles", None)
-        # Saved before newcomer start priors existed: no prior.
-        state.setdefault("start_prior_column", None)
-        state.setdefault("start_prior_games", 0.0)
-        state.setdefault("start_prior_label_games", None)
-        # Saved before per-position precision updates existed: none.
-        state.setdefault("offense_update_prior_strength", None)
-        state.setdefault("offense_update_participation_weight_multipliers", None)
         super().__setstate__(state)
         required = {
             "defense_start_rating_generator",
             "start_defense_league_ratings",
-            "_start_defense_league_quantile",
-            "start_defense_hardcoded_start_rating",
+            "start_prior_column",
+            "start_prior_games",
+            "start_prior_label_games",
+            "offense_update_prior_strength",
+            "offense_update_participation_weight_multipliers",
             "defense_position_group_column",
             "defense_participation_weight_multipliers",
             "defense_update_participation_weight_multipliers",
@@ -1394,7 +1353,72 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         cols_to_eval = [self._suffix(c) for c in (base_known + base_unknown)]
 
         cols_to_drop = [c for c in cols_to_eval if (c in df.columns and c not in cols_to_add)]
-        return df.drop(cols_to_drop)
+        return self._readable_rating_outputs(df.drop(cols_to_drop), cols_to_add)
+
+    def _readable_rating_outputs(self, df: pl.DataFrame, columns: set[str]) -> pl.DataFrame:
+        """Express rating outputs of a non-linear target on the target scale.
+
+        Ratings are learned on the link scale; consumers read target units.
+        A linear target's link is the identity, so its outputs are unchanged.
+        """
+        compiled = self._compiled_performance_predictor
+        if compiled is None or compiled.target_model_id == _TARGET_MODEL_IDS["linear"]:
+            return df
+        average_offense = float(self.start_rating_generator.default_start_rating)
+        average_defense = float(self.defense_start_rating_generator.default_start_rating)
+        replacements = []
+        for feature in (
+            *_OFFENSE_RATING_OUTPUTS,
+            *_DEFENSE_RATING_OUTPUTS,
+            *_RATIO_RATING_OUTPUTS,
+            *_MEAN_RATING_OUTPUTS,
+        ):
+            column = self._suffix(feature)
+            if column not in columns or column not in df.columns:
+                continue
+            values = df[column].cast(pl.Float64).fill_null(float("nan")).to_numpy()
+            if feature in _RATIO_RATING_OUTPUTS:
+                readable = np.exp(values)
+            elif feature in _MEAN_RATING_OUTPUTS:
+                readable = compiled.inverse(values)
+            else:
+                readable = compiled.readable_ratings(
+                    values,
+                    opponent_rating=average_defense,
+                    as_defense=feature in _DEFENSE_RATING_OUTPUTS,
+                    own_rating=average_offense,
+                )
+            replacements.append(pl.Series(column, readable).fill_nan(None))
+        return df.with_columns(replacements) if replacements else df
+
+    def internal_ratings(self, values: np.ndarray, *, defense: bool) -> np.ndarray:
+        """The learned (link-scale) ratings behind readable rating outputs.
+
+        Exact inverse of the readable offense (``defense=False``) or defense
+        output; a linear target's outputs are already internal. The readable
+        score is affine in the rating, so two probes give its intercept and
+        slope on the link scale.
+        """
+        values = np.asarray(values, dtype=np.float64)
+        compiled = self._compiled_performance_predictor
+        if compiled is None:
+            raise ValueError("internal_ratings requires a fitted rating generator")
+        if compiled.target_model_id == _TARGET_MODEL_IDS["linear"]:
+            return values.copy()
+        if math.isfinite(compiled.min_prediction) or math.isfinite(compiled.max_prediction):
+            raise ValueError("Clamped predictions make readable ratings non-invertible")
+        link = self._performance_predictor.target_model.link
+        probes = compiled.readable_ratings(
+            np.array([0.0, 1.0]),
+            opponent_rating=float(self.defense_start_rating_generator.default_start_rating),
+            as_defense=defense,
+            own_rating=float(self.start_rating_generator.default_start_rating),
+        )
+        score_at_zero = link(float(probes[0]))
+        slope = link(float(probes[1])) - score_at_zero
+        if slope == 0.0:
+            raise ValueError("The rating does not enter its readable output")
+        return np.array([(link(float(value)) - score_at_zero) / slope for value in values])
 
     def _create_match_df(self, df: pl.DataFrame) -> pl.DataFrame:
         if len(df[self.column_names.team_id].unique()) < 2:
@@ -1609,7 +1633,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         league_rating_adjustor_multiplier: float = 0.05,
         team_id_change_confidence_sum_decrease: float = 3,
         start_league_ratings: dict[str, float] | None = None,
-        start_league_quantile: float = 0.2,
         start_team_rating_subtract: float = 0.0,
         start_team_weight: float = 0,
         start_max_days_ago_league_entities: int = 600,
@@ -1619,12 +1642,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         start_prior_games: float = 0.0,
         start_prior_label_games: int | None = None,
         start_min_match_count_team_rating: int = 2,
-        start_harcoded_start_rating: float | None = None,
-        start_use_league_quantile: bool = False,
-        start_offense_use_league_quantile: bool | None = None,
-        start_offense_league_quantile: float | None = None,
-        start_defense_use_league_quantile: bool | None = None,
-        start_defense_league_quantile: float | None = None,
+        start_offense_use_league_quantile: bool = False,
+        start_offense_league_quantile: float = 0.2,
+        start_defense_use_league_quantile: bool = False,
+        start_defense_league_quantile: float = 0.8,
         column_names: ColumnNames | None = None,
         output_suffix: str | None = None,
         scale_participation_weights: bool = False,
@@ -1701,11 +1722,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             league_rating_adjustor_multiplier=league_rating_adjustor_multiplier,
             team_id_change_confidence_sum_decrease=team_id_change_confidence_sum_decrease,
             start_league_ratings=start_league_ratings,
-            start_league_quantile=(
-                start_league_quantile
-                if start_offense_league_quantile is None
-                else start_offense_league_quantile
-            ),
+            start_offense_league_quantile=start_offense_league_quantile,
+            start_offense_use_league_quantile=start_offense_use_league_quantile,
             start_team_rating_subtract=start_team_rating_subtract,
             start_team_weight=start_team_weight,
             start_max_days_ago_league_entities=start_max_days_ago_league_entities,
@@ -1715,8 +1733,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             start_prior_games=start_prior_games,
             start_prior_label_games=start_prior_label_games,
             start_min_match_count_team_rating=start_min_match_count_team_rating,
-            start_harcoded_start_rating=start_harcoded_start_rating,
             start_defense_league_quantile=start_defense_league_quantile,
+            start_defense_use_league_quantile=start_defense_use_league_quantile,
             column_names=column_names,
             output_suffix=output_suffix,
             scale_participation_weights=scale_participation_weights,
@@ -1799,17 +1817,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self.rating_update_schedule_common_weight = float(rating_update_schedule_common_weight)
         self.rating_update_schedule_score_scale = float(rating_update_schedule_score_scale)
         self.rating_update_relation_decay_days = float(rating_update_relation_decay_days)
-        self.start_offense_use_league_quantile = bool(
-            start_use_league_quantile
-            if start_offense_use_league_quantile is None
-            else start_offense_use_league_quantile
-        )
-        self.start_defense_use_league_quantile = bool(
-            start_use_league_quantile
-            if start_defense_use_league_quantile is None
-            else start_defense_use_league_quantile
-        )
-        self._set_explicit_default_start_reference()
         self._refresh_compiled_performance_predictor()
         if calibration_state is not None:
             self.install_calibration_state(calibration_state)
@@ -1827,7 +1834,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         required = {
             "_calibration_state",
             "_selection_evidence",
-            "_start_defense_use_league_quantile",
             "rating_reversion_period_column",
             "rating_reversion_count_column",
             "rating_reversion_retention",
@@ -2458,28 +2464,16 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         population code + 1 (slot 0 holds entities without a population)."""
         offense = self.start_rating_generator
         defense = self.defense_start_rating_generator
-        hardcoded_offense_start_rating = (
-            float(offense.harcoded_start_rating)
-            if offense.harcoded_start_rating is not None
-            else math.nan
-        )
-        hardcoded_defense_start_rating = (
-            float(defense.harcoded_start_rating)
-            if defense.harcoded_start_rating is not None
-            else math.nan
-        )
         return {
             "default_start_rating": float(offense.default_start_rating),
-            "hardcoded_start_rating": hardcoded_offense_start_rating,
-            "start_use_league_quantile": bool(offense.use_league_quantile),
-            "start_league_quantile": float(offense.league_quantile),
+            "start_offense_use_league_quantile": bool(offense.use_league_quantile),
+            "start_offense_league_quantile": float(offense.league_quantile),
             "start_population_first_days": self._population_first_day_array(
                 offense, league_names, fresh
             ),
             "start_experience_offsets": self._experience_offset_array(offense, league_names, fresh),
             "start_max_days_ago_league_entities": int(offense.max_days_ago_league_entities),
             "default_defense_start_rating": float(defense.default_start_rating),
-            "hardcoded_defense_start_rating": hardcoded_defense_start_rating,
             "start_defense_use_league_quantile": bool(defense.use_league_quantile),
             "start_defense_league_quantile": float(defense.league_quantile),
             "start_defense_population_first_days": self._population_first_day_array(
@@ -2837,34 +2831,20 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._rating_reversion_period_codes = {}
 
     @property
-    def start_use_league_quantile(self) -> bool:
-        return bool(getattr(self, "_start_use_league_quantile", False))
-
-    @start_use_league_quantile.setter
-    def start_use_league_quantile(self, value: bool) -> None:
-        enabled = bool(value)
-        self._start_use_league_quantile = enabled
-        if hasattr(self, "start_rating_generator"):
-            self.start_rating_generator.use_league_quantile = enabled
-
-    @property
     def start_offense_use_league_quantile(self) -> bool:
-        return self.start_use_league_quantile
+        return self.start_rating_generator.use_league_quantile
 
     @start_offense_use_league_quantile.setter
     def start_offense_use_league_quantile(self, value: bool) -> None:
-        self.start_use_league_quantile = value
+        self.start_rating_generator.use_league_quantile = bool(value)
 
     @property
     def start_defense_use_league_quantile(self) -> bool:
-        return bool(getattr(self, "_start_defense_use_league_quantile", False))
+        return self.defense_start_rating_generator.use_league_quantile
 
     @start_defense_use_league_quantile.setter
     def start_defense_use_league_quantile(self, value: bool) -> None:
-        enabled = bool(value)
-        self._start_defense_use_league_quantile = enabled
-        if hasattr(self, "defense_start_rating_generator"):
-            self.defense_start_rating_generator.use_league_quantile = enabled
+        self.defense_start_rating_generator.use_league_quantile = bool(value)
 
     def _historical_transform(self, df: pl.DataFrame) -> pl.DataFrame:
         self._validate_compiled_historical_transform(df)
@@ -3209,6 +3189,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 rating_difference=rating_diff_out,
             )
             result = df.with_columns(*direct_series) if direct_series else df
+            result = self._readable_rating_outputs(result, direct_feature_cols)
             return self._remove_internal_scaled_columns(result)
 
         result = df.with_columns(
@@ -3763,6 +3744,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 rating_difference=output_arrays.rating_difference,
             )
             result = df.with_columns(*direct_series) if direct_series else df
+            result = self._readable_rating_outputs(result, direct_feature_cols)
             return self._remove_internal_scaled_columns(result)
 
         result = df.with_columns(
@@ -4431,19 +4413,14 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
         features = {
             "player_rating": float(player_rating_value),
-            "log_player_rating": _safe_log_rating(player_rating_value),
             "team_rating": float(team_rating_value),
-            "log_team_rating": _safe_log_rating(team_rating_value),
             "opponent_team_rating": float(opponent_rating_value),
-            "log_opponent_team_rating": _safe_log_rating(opponent_rating_value),
             "opponent_rating": float(opponent_rating_value),
-            "log_opponent_rating": _safe_log_rating(opponent_rating_value),
             "rating_difference": float(player_rating_value - opponent_rating_value),
             "rating_diff_team_from_entity": float(team_rating_value - player_rating_value),
             "team_rating_diff": float(team_rating_diff),
             "team_rating_difference": float(team_rating_diff),
             "rating_mean": float(rating_mean),
-            "log_rating_mean": _safe_log_rating(rating_mean),
             "rating_over_reference": float(player_rating_value - reference_rating),
             "rating_mean_over_reference": float(rating_mean - reference_rating),
         }
@@ -4472,25 +4449,18 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         return weighted_rating / total_weight
 
     def _prepare_rating_start_values(self, df: nw.DataFrame) -> None:
-        if (
-            self.start_hardcoded_start_rating is not None
-            or self.start_league_ratings
-            or self.start_defense_hardcoded_start_rating is not None
-            or self.start_defense_league_ratings
-        ):
-            self._set_explicit_default_start_reference()
-            return
+        """Learn every start from the target: its mean, per start population.
 
+        Explicit ``start_league_ratings`` (e.g. from LeagueStartRatingOptimizer)
+        replace the learned start of the leagues they name.
+        """
         pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
         if self.performance_column not in pl_df.columns:
-            return
-
-        valid = pl_df.filter(pl.col(self.performance_column).is_finite())
-        if valid.is_empty():
-            return
-
+            raise ValueError(
+                f"Cannot learn start ratings without the {self.performance_column!r} column"
+            )
         overall_mean = self._prepare_start_generator_values(
-            valid,
+            pl_df.filter(pl.col(self.performance_column).is_finite()),
             performance_column=self.performance_column,
             generator=self.start_rating_generator,
         )
@@ -4509,6 +4479,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             self.defense_start_rating_generator.league_ratings = dict(
                 self.start_rating_generator.league_ratings
             )
+        if self.start_league_ratings:
+            self.start_rating_generator.league_ratings.update(self.start_league_ratings)
+        if self.start_defense_league_ratings:
+            self.defense_start_rating_generator.league_ratings.update(
+                self.start_defense_league_ratings
+            )
 
     def _prepare_start_generator_values(
         self,
@@ -4521,7 +4497,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise ValueError(
                 f"Cannot fit start ratings without finite {performance_column!r} values"
             )
-        overall_mean = float(valid.select(pl.col(performance_column).mean()).item())
+        # Ratings live on the score scale: a start is the target mean mapped
+        # through the target model's link (identity for a linear target).
+        link = self._performance_predictor.target_model.link
+        overall_mean = link(float(valid.select(pl.col(performance_column).mean()).item()))
         generator.default_start_rating = overall_mean
         start_population = self._start_population_column
         if start_population and start_population in valid.columns:
@@ -4531,30 +4510,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 .iter_rows(named=True)
             )
             generator.league_ratings = {
-                row[start_population]: float(row["__performance_mean"]) for row in league_means
+                row[start_population]: link(float(row["__performance_mean"]))
+                for row in league_means
             }
         else:
             generator.league_ratings = {None: overall_mean}
         return overall_mean
-
-    def _set_explicit_default_start_reference(self) -> None:
-        default_start = self.start_hardcoded_start_rating
-        if default_start is None and self.start_league_ratings:
-            league_values = list(self.start_league_ratings.values())
-            default_start = sum(league_values) / len(league_values)
-        if default_start is None:
-            return
-        self.start_rating_generator.default_start_rating = float(default_start)
-        self._performance_predictor.reference_rating = float(default_start)
-        if not self._performance_rating_mean_target_explicit:
-            self._rating_mean_adjustment_target = float(default_start)
-        defense_default = self.start_defense_hardcoded_start_rating
-        if defense_default is None and self.start_defense_league_ratings:
-            defense_values = list(self.start_defense_league_ratings.values())
-            defense_default = sum(defense_values) / len(defense_values)
-        if defense_default is None:
-            defense_default = default_start
-        self.defense_start_rating_generator.default_start_rating = float(defense_default)
 
 
 class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):

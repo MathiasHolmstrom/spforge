@@ -26,7 +26,6 @@ from spforge.hyperparameter_tuning._default_search_spaces import (
     get_default_search_space,
 )
 from spforge.hyperparameter_tuning._param_spec import ParamSpec
-from spforge.hyperparameter_tuning._tuner import _set_nested_param
 from spforge.ratings.performance_calibration import PerformanceRatingCalibration
 from spforge.ratings.predicted_performance_optimizer import (
     OptimizerLoss,
@@ -49,6 +48,30 @@ _FORBIDDEN_OPTIMIZER_KWARGS = (
 ObjectiveLevel = Literal["player", "team", "game"]
 GroupWeightStrategy = Literal["sum_target_weight", "equal"]
 PerformanceRatingValidationScorer = Callable[[pl.DataFrame, Any], float]
+
+
+def _set_nested_param(obj: Any, param_name: str, param_value: Any) -> None:
+    if "__" not in param_name:
+        # A name the object does not define would be stored and never read.
+        if not hasattr(obj, param_name):
+            raise ValueError(f"Cannot set unknown parameter {param_name!r} on {type(obj).__name__}")
+        setattr(obj, param_name, param_value)
+        return
+
+    root_name, nested_name = param_name.split("__", 1)
+    if not hasattr(obj, root_name):
+        raise ValueError(f"Cannot set nested parameter '{param_name}': '{root_name}' is missing")
+
+    target = getattr(obj, root_name)
+    if target is None:
+        raise ValueError(f"Cannot set nested parameter '{param_name}': '{root_name}' is None")
+
+    if hasattr(target, "set_params"):
+        target.set_params(**{nested_name: param_value})
+    elif isinstance(target, dict):
+        target[nested_name] = param_value
+    else:
+        _set_nested_param(target, nested_name, param_value)
 
 
 @dataclass
@@ -211,6 +234,7 @@ class PerformanceRatingTuner:
         ):
             raise ValueError("optimizer_kwargs.sample_target_weights values must be non-negative")
         self.optimizer_kwargs = opt_kwargs
+        self._coefficient_warm_starts: dict[tuple[int, int], tuple[dict[str, float], float]] = {}
         self.custom_search_space = param_search_space
         self.param_ranges = param_ranges
         self.exclude_params = list(exclude_params or [])
@@ -298,15 +322,27 @@ class PerformanceRatingTuner:
         for name, spec in search_space.items():
             _set_nested_param(copied_gen, name, spec.suggest(trial, name))
 
+        # Each fold's coefficient fit starts where the last fit on that fold
+        # ended: trials move the optimum only slightly, so the warm-started fit
+        # converges in a few replays instead of walking from the template.
+        warm_start_key = (train.height, train.width)
+        warm_start = self._coefficient_warm_starts.get(warm_start_key)
         optimizer = PredictedPerformanceOptimizer(
             rating_generator=copied_gen,
             loss=self.validation_loss,
             fit_features=self.fit_features,
             fit_intercept=self.fit_intercept,
             sample_target=self.optimizer_sample_target,
+            initial_coefficients=warm_start[0] if warm_start is not None else None,
+            initial_intercept=warm_start[1] if warm_start is not None else None,
             **self.optimizer_kwargs,
         )
         opt_result = optimizer.optimize(train)
+        if math.isfinite(float(opt_result.loss_history[-1])):
+            self._coefficient_warm_starts[warm_start_key] = (
+                dict(opt_result.coefficients),
+                float(opt_result.intercept),
+            )
         train_loss = float(opt_result.loss_history[-1]) if opt_result.loss_history else math.inf
 
         trial.set_user_attr("train_loss", train_loss)

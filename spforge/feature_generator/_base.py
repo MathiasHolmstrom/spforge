@@ -10,6 +10,9 @@ from spforge.feature_generator._utils import numeric_null_literal
 
 
 class LagGenerator(FeatureGenerator):
+    # Pandas callers get a fresh RangeIndex on output.
+    _reset_pandas_index_output = False
+
     @property
     def history_validation_contract(self) -> FeatureHistoryContract | None:
         if not self.column_names or not self.unique_constraint or not self.history_date_column:

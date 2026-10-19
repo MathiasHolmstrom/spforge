@@ -8,12 +8,14 @@ import pytest
 from narwhals._native import IntoFrameT
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.dummy import DummyRegressor
+from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import LinearRegression, LogisticRegression
 
 from spforge import AutoPipeline
 from spforge.estimator import SkLearnEnhancerEstimator
 from spforge.scorer import Filter, Operator
 from spforge.transformers import EstimatorTransformer
+from spforge.transformers._other_transformer import GroupByReducer
 
 
 class CaptureEstimator(BaseEstimator):
@@ -789,8 +791,6 @@ def test_predict_and_predict_proba_ignore_sample_weight_column(frame):
 
 
 def test_feature_importances__tree_model():
-    from sklearn.ensemble import RandomForestRegressor
-
     df = pd.DataFrame(
         {
             "num1": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
@@ -866,8 +866,6 @@ def test_feature_importances__unsupported_estimator_raises():
 
 
 def test_feature_importances__with_sklearn_enhancer():
-    from sklearn.ensemble import RandomForestRegressor
-
     df = pd.DataFrame(
         {
             "num1": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
@@ -906,8 +904,6 @@ def test_feature_importances__with_sklearn_enhancer():
 
 
 def test_feature_importances__onehot_features():
-    from sklearn.ensemble import RandomForestRegressor
-
     df = pd.DataFrame(
         {
             "num1": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
@@ -934,8 +930,6 @@ def test_feature_importances__onehot_features():
 
 
 def test_feature_importance_names__granularity_uses_deep_feature_names():
-    from sklearn.ensemble import RandomForestRegressor
-
     df = pd.DataFrame(
         {
             "gameid": ["g1", "g1", "g2", "g2"],
@@ -1087,8 +1081,6 @@ def test_granularity_aggregation_weight__weighted_mean_correct(frame):
     )
     df = df_pd if frame == "pd" else pl.from_pandas(df_pd)
 
-    from spforge.transformers._other_transformer import GroupByReducer
-
     reducer = GroupByReducer(granularity=["gameid"], aggregation_weight="weight")
     transformed = reducer.fit_transform(df)
 
@@ -1108,8 +1100,6 @@ def test_reduce_y_raises_when_target_not_uniform_per_group(frame):
     )
     df = df_pd if frame == "pd" else pl.from_pandas(df_pd)
 
-    from spforge.transformers._other_transformer import GroupByReducer
-
     reducer = GroupByReducer(granularity=["gameid"])
 
     y = np.array([1.0, 2.0])
@@ -1126,8 +1116,6 @@ def test_reduce_y_works_when_target_uniform_per_group(frame):
         }
     )
     df = df_pd if frame == "pd" else pl.from_pandas(df_pd)
-
-    from spforge.transformers._other_transformer import GroupByReducer
 
     reducer = GroupByReducer(granularity=["gameid"])
 
@@ -1149,8 +1137,6 @@ def test_aggregation_weight_sums_weight_column(frame):
         }
     )
     df = df_pd if frame == "pd" else pl.from_pandas(df_pd)
-
-    from spforge.transformers._other_transformer import GroupByReducer
 
     reducer = GroupByReducer(granularity=["gameid"], aggregation_weight="weight")
     transformed = reducer.fit_transform(df)
@@ -1250,22 +1236,6 @@ def test_extra_passthrough_single_value_uses_normal_path(frame):
 
     # Normal path: extra column does NOT reach the final estimator
     assert "scenario_id" not in capture.last_predict_columns
-
-
-def test_extra_passthrough_columns_not_set_on_old_pickled_model():
-    """Pickled AutoPipeline objects without _extra_passthrough_columns must still
-    predict correctly (backwards compatibility via getattr fallback)."""
-    capture = _CaptureFinalEstimator()
-    df_train = pd.DataFrame({"f1": [1.0, 2.0, 3.0], "y": [1.0, 2.0, 3.0]})
-    model = AutoPipeline(estimator=capture, estimator_features=["f1"])
-    model.fit(df_train, df_train["y"])
-
-    # Simulate old pickled model by deleting the attribute
-    del model._extra_passthrough_columns
-
-    df_pred = pd.DataFrame({"f1": [1.0, 2.0]})
-    preds = model.predict(df_pred)
-    assert len(preds) == 2
 
 
 @pytest.mark.parametrize("frame", ["pd", "pl"])

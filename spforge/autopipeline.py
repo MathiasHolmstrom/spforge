@@ -275,7 +275,6 @@ class AutoPipeline(BaseEstimator):
         fit_metadata_columns: list[str] | None = None,
     ):
         self.estimator_features = estimator_features
-        self.feature_names = estimator_features  # Internal compat
         self.sample_weight_column = sample_weight_column
         self.granularity = [] if granularity is None else granularity
         self.aggregation_weight = aggregation_weight
@@ -317,7 +316,11 @@ class AutoPipeline(BaseEstimator):
         self._extra_passthrough_columns: list[str] = []
 
     def __setstate__(self, state):
-        state.setdefault("fit_metadata_columns", None)
+        missing = {"fit_metadata_columns", "_extra_passthrough_columns"} - set(state)
+        if missing:
+            raise RuntimeError(
+                f"Obsolete AutoPipeline artifact (missing {sorted(missing)}); retrain it"
+            )
         super().__setstate__(state)
 
     def _compute_context_features(self) -> list[str]:
@@ -343,27 +346,6 @@ class AutoPipeline(BaseEstimator):
             ctx = self.estimator.context_features
             if ctx:
                 context.extend(ctx)
-        else:
-            # Legacy fallback for estimators without context_features property
-            if hasattr(self.estimator, "date_column") and self.estimator.date_column:
-                context.append(self.estimator.date_column)
-
-            if (
-                hasattr(self.estimator, "r_specific_granularity")
-                and self.estimator.r_specific_granularity
-            ):
-                context.extend(self.estimator.r_specific_granularity)
-
-            if hasattr(self.estimator, "column_names") and self.estimator.column_names:
-                cn = self.estimator.column_names
-                if hasattr(cn, "match_id") and cn.match_id:
-                    context.append(cn.match_id)
-                if hasattr(cn, "start_date") and cn.start_date:
-                    context.append(cn.start_date)
-                if hasattr(cn, "team_id") and cn.team_id:
-                    context.append(cn.team_id)
-                if hasattr(cn, "player_id") and cn.player_id:
-                    context.append(cn.player_id)
 
         # Add granularity columns
         context.extend(self.granularity)
@@ -400,7 +382,7 @@ class AutoPipeline(BaseEstimator):
         ]
 
     def _infer_feature_types(self, df: IntoFrameT) -> tuple[list[str], list[str]]:
-        feats = list(self.feature_names)
+        feats = list(self.estimator_features)
         if self.numeric_features is not None and self.categorical_features is not None:
             num = [c for c in self.numeric_features if c in feats]
             cat = [c for c in self.categorical_features if c in feats]
@@ -419,7 +401,7 @@ class AutoPipeline(BaseEstimator):
         num = []
         cat = []
         df_pd = df.to_pandas()
-        for c in self.feature_names:
+        for c in self.estimator_features:
             s = df_pd[c]
             if pd.api.types.is_numeric_dtype(s):
                 num.append(c)
@@ -568,7 +550,7 @@ class AutoPipeline(BaseEstimator):
 
         prev_transformer_feats_out = []
 
-        feature_names_set = set(self.feature_names)
+        feature_names_set = set(self.estimator_features)
         context_feature_names_set = set(self.context_feature_names)
 
         context_pred_feats = list(self.context_predictor_transformer_feature_names or [])
@@ -583,7 +565,7 @@ class AutoPipeline(BaseEstimator):
 
         for idx, transformer in enumerate(self.predictor_transformers or []):
             input_cols = _dedupe_preserve_order(
-                self.feature_names + context_feature_names + prev_transformer_feats_out
+                self.estimator_features + context_feature_names + prev_transformer_feats_out
             )
             feats_out = list(_safe_feature_names_out(transformer, input_cols))
             if len(feats_out) != len(set(feats_out)):
@@ -642,7 +624,7 @@ class AutoPipeline(BaseEstimator):
     def _compute_fit_feature_names(self) -> list[str]:
         return list(
             set(
-                self.feature_names
+                self.estimator_features
                 + self.context_feature_names
                 + self.context_predictor_transformer_feature_names
                 + self._filter_feature_names
@@ -653,7 +635,7 @@ class AutoPipeline(BaseEstimator):
     def _compute_predict_feature_names(self) -> list[str]:
         return list(
             set(
-                self.feature_names
+                self.estimator_features
                 + self.context_feature_names
                 + self.context_predictor_transformer_feature_names
                 + self.granularity
@@ -759,7 +741,7 @@ class AutoPipeline(BaseEstimator):
         if self.sample_weight_column and self.sample_weight_column in X.columns:
             X = X.drop([self.sample_weight_column])
 
-        extra_cols = getattr(self, "_extra_passthrough_columns", [])
+        extra_cols = self._extra_passthrough_columns
         extra_present = [c for c in extra_cols if c in X.columns]
 
         if not extra_present:
@@ -781,7 +763,7 @@ class AutoPipeline(BaseEstimator):
         if self.sample_weight_column and self.sample_weight_column in X.columns:
             X = X.drop([self.sample_weight_column])
 
-        extra_cols = getattr(self, "_extra_passthrough_columns", [])
+        extra_cols = self._extra_passthrough_columns
         extra_present = [c for c in extra_cols if c in X.columns]
 
         if not extra_present:
@@ -875,7 +857,7 @@ class AutoPipeline(BaseEstimator):
         """Existing prediction/context contract without added fit-only IDs.
 
         A metadata column independently consumed as prediction context remains
-        required. Legacy filter and sample-weight requirements are preserved.
+        required, as are filter columns and the sample-weight column.
         """
 
         all_features = list(self.estimator_features)

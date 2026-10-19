@@ -23,5 +23,4 @@ from .hyperparameter_tuning import (
     PerformanceRatingTuner as PerformanceRatingTuner,
     PerformanceRatingTunerResult as PerformanceRatingTunerResult,
     PerformanceRatingValidationObjective as PerformanceRatingValidationObjective,
-    RatingHyperparameterTuner as RatingHyperparameterTuner,
 )

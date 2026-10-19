@@ -1,4 +1,4 @@
-import logging
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,8 +10,6 @@ from spforge.data_structures import (
     PreMatchPlayerRating,
 )
 
-DEFAULT_START_RATING = 1000
-
 
 @dataclass
 class LeaguePlayerRatings:
@@ -22,19 +20,20 @@ class LeaguePlayerRatings:
 class StartRatingGenerator:
     def __init__(
         self,
-        league_ratings: dict[str, float] | None = None,
-        default_start_rating: float = DEFAULT_START_RATING,
-        use_league_quantile: bool = True,
-        league_quantile: float = 0.2,
-        team_rating_subtract: float = 80,
-        team_weight: float = 0,
-        max_days_ago_league_entities: int = 600,
-        min_match_count_team_rating: int = 2,
-        harcoded_start_rating: float | None = None,
-        newcomer_experience_games: int = 0,
+        *,
+        league_ratings: dict[str, float] | None,
+        use_league_quantile: bool,
+        league_quantile: float,
+        team_rating_subtract: float,
+        team_weight: float,
+        max_days_ago_league_entities: int,
+        min_match_count_team_rating: int,
+        newcomer_experience_games: int,
     ):
-        self.league_ratings = league_ratings or {}
-        self.default_start_rating = float(default_start_rating)
+        self.league_ratings = dict(league_ratings or {})
+        # Learned by the owning rating's calibration (the target mean); a
+        # generator that was never calibrated has no start.
+        self.default_start_rating = math.nan
         self.use_league_quantile = bool(use_league_quantile)
         self.league_quantile = league_quantile
         # First day each start population was observed; percentile starts begin
@@ -53,12 +52,6 @@ class StartRatingGenerator:
         self.team_weight = team_weight
         self.max_days_ago_league_entities = max_days_ago_league_entities
         self.min_match_count_team_rating = min_match_count_team_rating
-        self.harcoded_start_rating = harcoded_start_rating
-        if self.harcoded_start_rating is not None:
-            logging.warning(
-                "Hardcoded start ratings are used."
-                " This will usually result in worse accuracy when new players are expected to perform worse"
-            )
 
         self._league_to_last_day_number: dict[str, list[Any]] = {}
         self._league_to_player_ids: dict[str, list[str]] = {}
@@ -67,9 +60,12 @@ class StartRatingGenerator:
         self._league_to_player_index: dict[str, dict[str, int]] = {}
         self._start_rating_cache: dict[tuple[str, int], float] = {}
 
-    @property
-    def fallback_league_rating(self) -> float:
-        return float(self.default_start_rating)
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # A saved fixed start would silently become the learned start; such a
+        # rating must be rebuilt. A saved null start behaved as the learned one.
+        if state.pop("harcoded_start_rating", None) is not None:
+            raise RuntimeError("Obsolete start rating state with a fixed start; rebuild the rating")
+        self.__dict__.update(state)
 
     def reset(self):
         self._league_to_last_day_number = {}
@@ -83,42 +79,12 @@ class StartRatingGenerator:
         self.prior_values = {}
         self.prior_stats = {}
 
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        """Load any saved generator with the new-entity start it saved.
-
-        Generators saved before population first days started at the percentile
-        once enough entities were active. Each population gets the first day
-        that keeps that decision at the saved state's latest day.
-        """
-        min_count = state.pop("min_count_for_percentiles", None)
-        state.setdefault("newcomer_experience_games", 0)
-        state.setdefault("experience_offsets", {})
-        state.setdefault("prior_values", {})
-        state.setdefault("prior_stats", {})
-        self.__dict__.update(state)
-        if "population_first_days" in state:
-            return
-        self.population_first_days = {}
-        for league, last_days in self._league_to_last_day_number.items():
-            if not last_days:
-                continue
-            latest_day = max(last_days)
-            active_count = len(self._get_new_players_ratings(latest_day, league))
-            if active_count >= int(min_count):
-                self.population_first_days[league] = latest_day - self.max_days_ago_league_entities
-            else:
-                self.population_first_days[league] = latest_day
-        self._start_rating_cache = {}
-
     def generate_rating_value(
         self,
         day_number: int,
         match_player: MatchPlayer,
         team_pre_match_player_ratings: list[PreMatchPlayerRating],
     ) -> float:
-        if self.harcoded_start_rating is not None:
-            return self.harcoded_start_rating
-
         league = match_player.league
 
         if league not in self._league_to_player_ids:
@@ -177,9 +143,10 @@ class StartRatingGenerator:
             league=league,
         )
         if not new_player_ratings:
-            # Only before any league entity has a rating: the configured or
-            # calibrated league start.
+            # Only before any league entity has a rating: the calibrated start.
             start_rating = self.league_ratings.get(league, self.default_start_rating)
+            if not math.isfinite(start_rating):
+                raise ValueError("Start rating is not calibrated; run fit_calibration first")
         elif self.use_league_quantile and self._population_established(match_day_number, league):
             start_rating = self._start_rating_value_for_above_threshold(new_player_ratings)
         else:

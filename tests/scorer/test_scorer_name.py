@@ -216,12 +216,7 @@ def test_name_combines_components_in_contract_order(scorer, expected):
 @pytest.mark.parametrize(
     ("kwargs", "expected"),
     [
-        pytest.param({"_name_override": "custom_name"}, "custom_name", id="private-override"),
-        pytest.param(
-            {"_name_override": "custom_name", "granularity": ["team_id"]},
-            "custom_name_gran:team_id",
-            id="private-override-with-granularity",
-        ),
+        pytest.param({"name": "custom_name"}, "custom_name", id="public-name-plain"),
         pytest.param(
             {"name": "user_metric", "granularity": ["team_id"]},
             "user_metric_gran:team_id",
@@ -243,8 +238,3 @@ def test_name_combines_components_in_contract_order(scorer, expected):
 )
 def test_custom_name_contract(kwargs, expected):
     assert mean_bias(**kwargs).name == expected
-
-
-def test_public_and_private_name_overrides_conflict():
-    with pytest.raises(ValueError, match="Received both name and _name_override"):
-        mean_bias(name="one", _name_override="two")

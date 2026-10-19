@@ -7,7 +7,6 @@ from spforge.hyperparameter_tuning._param_spec import ParamSpec
 from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
     StagedPlayerPerformanceRatingGenerator,
-    TeamRatingGenerator,
 )
 
 
@@ -166,53 +165,8 @@ def get_default_player_performance_rating_search_space() -> dict[str, ParamSpec]
     }
 
 
-def get_default_team_rating_search_space() -> dict[str, ParamSpec]:
-    """
-    Default search space for TeamRatingGenerator.
-
-    Similar to player rating search space but may differ in ranges.
-
-    Returns:
-        Dictionary mapping parameter names to ParamSpec objects
-    """
-    return {
-        "rating_change_multiplier_offense": ParamSpec(
-            param_type="float",
-            low=20.0,
-            high=100.0,
-            log=True,
-        ),
-        "rating_change_multiplier_defense": ParamSpec(
-            param_type="float",
-            low=20.0,
-            high=100.0,
-            log=True,
-        ),
-        "confidence_weight": ParamSpec(
-            param_type="float",
-            low=0.5,
-            high=1.0,
-        ),
-        "confidence_value_denom": ParamSpec(
-            param_type="float",
-            low=50.0,
-            high=300.0,
-        ),
-        "confidence_max_sum": ParamSpec(
-            param_type="float",
-            low=50.0,
-            high=300.0,
-        ),
-        "confidence_days_ago_multiplier": ParamSpec(
-            param_type="float",
-            low=0.0,
-            high=0.5,
-        ),
-    }
-
-
 def get_default_search_space(
-    rating_generator: PlayerPerformanceRatingGenerator | TeamRatingGenerator,
+    rating_generator: PlayerPerformanceRatingGenerator,
 ) -> dict[str, ParamSpec]:
     """
     Auto-detect rating generator type and return appropriate defaults.
@@ -235,13 +189,10 @@ def get_default_search_space(
                 high=1.0,
             )
         return result
-    if isinstance(rating_generator, TeamRatingGenerator):
-        return get_default_team_rating_search_space()
-    else:
-        raise TypeError(
-            f"Unsupported rating generator type: {type(rating_generator)}. "
-            "Expected PlayerPerformanceRatingGenerator or TeamRatingGenerator."
-        )
+    raise TypeError(
+        f"Unsupported rating generator type: {type(rating_generator)}. "
+        "Expected PlayerPerformanceRatingGenerator."
+    )
 
 
 def get_default_estimator_search_space(estimator: object) -> dict[str, ParamSpec]:

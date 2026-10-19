@@ -137,10 +137,7 @@ class RollingMeanDaysTransformer(LagGenerator):
         return self._future_transform_from_state(df)
 
     def _future_transform_from_state(self, df: IntoFrameT) -> IntoFrameT:
-        if (
-            getattr(self, "_future_day_state", None) is None
-            or getattr(self, "_future_totals", None) is None
-        ):
+        if self._future_day_state is None or self._future_totals is None:
             raise ValueError(_MISSING_STATE_MSG)
         state = self._align_backend(df, nw.from_native(self._future_day_state))
         totals = self._align_backend(df, nw.from_native(self._future_totals))

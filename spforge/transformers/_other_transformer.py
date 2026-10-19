@@ -21,9 +21,10 @@ class GroupByReducer(BaseEstimator, TransformerMixin):
             return X
 
         df = X
-        keys = [c for c in self.granularity if c in df.columns]
-        if not keys:
-            raise ValueError("Could not find granularity columns in dataframe %s", self.granularity)
+        missing_keys = [c for c in self.granularity if c not in df.columns]
+        if missing_keys:
+            raise ValueError(f"Granularity columns {missing_keys} are missing from the dataframe")
+        keys = list(self.granularity)
 
         non_keys = [c for c in df.columns if c not in keys]
         schema = df.schema
@@ -32,16 +33,19 @@ class GroupByReducer(BaseEstimator, TransformerMixin):
 
         aggs: list[nw.Expr] = []
 
-        # Backwards compatibility: old pickled objects may not have aggregation_weight
-        weight_col = getattr(self, "aggregation_weight", None)
-        has_weight = weight_col and weight_col in df.columns
+        weight_col = self.aggregation_weight
+        if weight_col is not None and weight_col not in df.columns:
+            raise ValueError(
+                f"Aggregation weight column '{weight_col}' is missing from the dataframe"
+            )
+        has_weight = weight_col is not None
 
         for c in num_cols:
             if c == weight_col:
                 aggs.append(nw.col(c).sum().alias(c))
             elif has_weight:
                 aggs.append((nw.col(c) * nw.col(weight_col)).sum().alias(f"__{c}_weighted_sum"))
-                aggs.append(nw.col(c).mean().alias(f"__{c}_fallback"))
+                aggs.append(nw.col(c).mean().alias(f"__{c}_unweighted_mean"))
             else:
                 aggs.append(nw.col(c).mean().alias(c))
 
@@ -59,11 +63,11 @@ class GroupByReducer(BaseEstimator, TransformerMixin):
                 out = out.with_columns(
                     nw.when((~nw.col("__weight_sum").is_null()) & (nw.col("__weight_sum") != 0))
                     .then(nw.col(f"__{c}_weighted_sum") / nw.col("__weight_sum"))
-                    .otherwise(nw.col(f"__{c}_fallback"))
+                    .otherwise(nw.col(f"__{c}_unweighted_mean"))
                     .alias(c)
                 )
             drop_cols = [f"__{c}_weighted_sum" for c in weighted_cols]
-            drop_cols += [f"__{c}_fallback" for c in weighted_cols]
+            drop_cols += [f"__{c}_unweighted_mean" for c in weighted_cols]
             drop_cols.append("__weight_sum")
             out = out.drop(drop_cols)
 
@@ -79,10 +83,10 @@ class GroupByReducer(BaseEstimator, TransformerMixin):
         if not self.granularity:
             return y, sample_weight
 
-        keys = [c for c in self.granularity if c in X.columns]
-
-        if not keys:
-            return y, sample_weight
+        missing_keys = [c for c in self.granularity if c not in X.columns]
+        if missing_keys:
+            raise ValueError(f"Granularity columns {missing_keys} are missing from the dataframe")
+        keys = list(self.granularity)
 
         df = X.with_columns(nw.new_series(values=y, name="__y", backend=nw.get_native_namespace(X)))
         if sample_weight is not None:
@@ -131,6 +135,6 @@ class ConvertDataFrameToCategoricalTransformer(BaseEstimator, TransformerMixin):
 
     def get_feature_names_out(self, input_features=None):
         if input_features is None:
-            input_features = getattr(self, "feature_names_in_", None)
+            input_features = self.feature_names_in_
 
         return np.array(list(input_features), dtype=object)

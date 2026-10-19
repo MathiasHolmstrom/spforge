@@ -36,7 +36,6 @@ class StudentTDistributionEstimator(BaseEstimator):
         sigma: float | None = None,
         min_sigma: float = 1.0,
         min_train_rows: int = 50,
-        sigma_fallback_if_no_data: float = 10.0,
         sigma_bins: int = 8,
         min_bin_rows: int = 25,
         sigma_conditioning_columns: tuple[str, ...] | None = None,
@@ -59,7 +58,6 @@ class StudentTDistributionEstimator(BaseEstimator):
 
         self.min_sigma = float(min_sigma)
         self.min_train_rows = int(min_train_rows)
-        self.sigma_fallback_if_no_data = float(sigma_fallback_if_no_data)
 
         self.sigma_bins = int(sigma_bins)
         self.min_bin_rows = int(min_bin_rows)
@@ -158,8 +156,10 @@ class StudentTDistributionEstimator(BaseEstimator):
             mask &= np.isfinite(arr)
 
         if mask.sum() < self.min_train_rows:
-            self.sigma_global = max(self.min_sigma, self.sigma_fallback_if_no_data)
-            return
+            raise ValueError(
+                f"StudentTDistributionEstimator needs at least {self.min_train_rows} finite "
+                f"training rows to fit sigma, got {int(mask.sum())}; pass sigma explicitly"
+            )
 
         y = y[mask].astype(float)
         mu = mu[mask].astype(float)
@@ -203,14 +203,16 @@ class StudentTDistributionEstimator(BaseEstimator):
                 self._bin_index(self._cond_bin_edges[d], float(cond_vals[d]))
                 for d in range(len(self._cond_bin_edges))
             )
-            sigma = self._sigma_by_cell.get(key)
-            if sigma is None:
-                return max(self.min_sigma, float(self.sigma_fallback_if_no_data))
-            return max(self.min_sigma, float(sigma))
+            if key not in self._sigma_by_cell:
+                raise ValueError(
+                    f"Sigma conditioning cell {key} for values {tuple(cond_vals)} had no "
+                    "training rows"
+                )
+            return max(self.min_sigma, float(self._sigma_by_cell[key]))
 
-        if self.sigma_global is not None:
-            return max(self.min_sigma, float(self.sigma_global))
-        return max(self.min_sigma, float(self.sigma_fallback_if_no_data))
+        if self.sigma_global is None:
+            raise RuntimeError("StudentTDistributionEstimator is not fitted")
+        return max(self.min_sigma, float(self.sigma_global))
 
     def _row_max_value(self, row_dict_like) -> int:
         if self.support_cap_column is None:
