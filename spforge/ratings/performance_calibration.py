@@ -102,6 +102,9 @@ class PerformancePredictorFittedState:
     fit_features: tuple[str, ...]
     fit_intercept: bool
     fit_regularization: float
+    # Means the fitted context terms are measured from; a state learned
+    # before context terms were centered has none (every term uncentered).
+    feature_centers: tuple[tuple[str, float], ...] = ()
 
     @classmethod
     def from_predictor(cls, predictor: PerformancePredictor) -> PerformancePredictorFittedState:
@@ -134,6 +137,7 @@ class PerformancePredictorFittedState:
             fit_features=tuple(predictor.fit_features),
             fit_intercept=predictor.fit_intercept,
             fit_regularization=predictor.fit_regularization,
+            feature_centers=tuple(sorted(predictor.feature_centers.items())),
         )
 
     def build(self) -> PerformancePredictor:
@@ -189,6 +193,7 @@ class PerformancePredictorFittedState:
         predictor.target_mean, predictor.target_std = diagnostics.mean, diagnostics.std
         predictor.target_zero_fraction = diagnostics.zero_fraction
         predictor.target_min, predictor.target_max = diagnostics.min, diagnostics.max
+        predictor.feature_centers = dict(self.feature_centers)
         predictor.validate_prediction_state()
         return predictor
 
@@ -199,10 +204,12 @@ class PerformancePredictorFittedState:
             "coefficients": dict(self.coefficients),
             "diagnostics": dict(self.diagnostics),
             "fit_features": list(self.fit_features),
+            "feature_centers": dict(self.feature_centers),
         }
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> PerformancePredictorFittedState:
+        value = {"feature_centers": {}, **value}
         _exact_fields(value, cls)
         result = cls(
             **{
@@ -210,6 +217,7 @@ class PerformancePredictorFittedState:
                 "coefficients": tuple(sorted(value["coefficients"].items())),
                 "diagnostics": tuple(sorted(value["diagnostics"].items())),
                 "fit_features": tuple(value["fit_features"]),
+                "feature_centers": tuple(sorted(value["feature_centers"].items())),
             }
         )
         result.build()

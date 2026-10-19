@@ -520,11 +520,19 @@ class PredictedPerformanceOptimizer:
         coefficient_values: np.ndarray,
         intercept: float,
     ) -> float:
+        predictor = self._ensure_performance_predictor(working_generator)
+        centers = predictor.feature_centers
+        centered_intercept = float(intercept) - float(
+            np.dot(
+                coefficient_values,
+                [centers.get(feature, 0.0) for feature in predictor.coefficients],
+            )
+        )
         return float(
             working_generator._evaluate_weighted_mse_loss_with_fixed_performance_predictor(
                 prepared_sample_input,
                 coefficient_values,
-                intercept,
+                centered_intercept,
             )
         )
 
@@ -878,6 +886,7 @@ class PredictedPerformanceOptimizer:
             "target_zero_fraction": predictor.target_zero_fraction,
             "target_min": predictor.target_min,
             "target_max": predictor.target_max,
+            "feature_centers": dict(predictor.feature_centers),
         }
 
     @staticmethod
@@ -895,3 +904,4 @@ class PredictedPerformanceOptimizer:
         predictor.target_zero_fraction = state["target_zero_fraction"]
         predictor.target_min = state["target_min"]
         predictor.target_max = state["target_max"]
+        predictor.feature_centers = dict(state["feature_centers"])

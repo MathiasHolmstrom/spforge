@@ -294,7 +294,7 @@ class CompiledPerformancePredictor:
             feature_ids=np.asarray(feature_ids, dtype=np.int64),
             coefficients=np.asarray(coefficients, dtype=np.float64),
             extra_features=tuple(extra_features),
-            intercept=float(predictor.intercept),
+            intercept=predictor.uncentered_intercept,
             reference_rating=float(predictor.reference_rating),
             target_model_id=int(target_model_id),
             min_prediction=min_prediction,
@@ -1375,7 +1375,7 @@ def compiled_predictor_signature(
         target_model = target_model.selected_model
     return (
         tuple((str(k), float(v)) for k, v in predictor.coefficients.items()),
-        float(predictor.intercept),
+        predictor.uncentered_intercept,
         None if math.isnan(predictor.reference_rating) else float(predictor.reference_rating),
         target_model.name,
         None if predictor.min_prediction is None else float(predictor.min_prediction),

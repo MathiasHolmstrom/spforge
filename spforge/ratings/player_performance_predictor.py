@@ -248,6 +248,10 @@ class PerformancePredictor:
         self.target_max: float | None = None
         self.target_diagnostics: PerformanceTargetDiagnostics | None = None
         self.selected_target_model: str = self.target_model.name
+        # Fitted context terms enter as deviations from their mean on the
+        # rows they were fitted on, so a coefficient moves predictions with
+        # the context and never the level (which belongs to the rating).
+        self.feature_centers: dict[str, float] = {}
 
         if (
             self.min_prediction is not None
@@ -266,12 +270,21 @@ class PerformancePredictor:
             )
 
     @property
+    def uncentered_intercept(self) -> float:
+        """The intercept on the raw context values: the fitted terms' centers folded in."""
+        return float(self.intercept) - sum(
+            coefficient * self.feature_centers.get(feature, 0.0)
+            for feature, coefficient in self.coefficients.items()
+        )
+
+    @property
     def coef(self) -> float:
         if len(self.coefficients) != 1:
             raise ValueError("coef is only defined when exactly one coefficient is configured")
         return next(iter(self.coefficients.values()))
 
     def __setstate__(self, state: dict[str, Any]) -> None:
+        state.setdefault("feature_centers", {})
         self.__dict__.update(state)
         self.validate_state()
 
@@ -435,6 +448,12 @@ class PerformancePredictor:
         transformed_y = self.target_model.transform(y[fit_mask])
         if x_columns:
             x = np.column_stack([values[valid_mask] for values in x_columns])[fit_mask]
+            centers = x.mean(axis=0)
+            self.feature_centers = {
+                feature: float(center)
+                for feature, center in zip(self.fit_features, centers, strict=True)
+            }
+            x = x - centers
         else:
             x = np.empty((transformed_y.size, 0))
         if self.fit_intercept:
@@ -472,8 +491,9 @@ class PerformancePredictor:
             raise ValueError(f"Missing performance predictor features: {missing}")
 
         value = self.intercept
+        centers = self.feature_centers
         for feature, coefficient in self.coefficients.items():
-            value += coefficient * float(features[feature])
+            value += coefficient * (float(features[feature]) - centers.get(feature, 0.0))
         return float(value)
 
     def _prediction_derivative(self, features: Mapping[str, float]) -> float:

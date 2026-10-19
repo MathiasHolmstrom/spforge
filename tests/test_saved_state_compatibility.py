@@ -126,7 +126,8 @@ def test_state_saved_by_the_last_release_still_loads(fitted):
             continue
         for attribute in sorted(set(vars(obj)) - set(known)):
             released = copy.deepcopy(generator)
-            delattr(_resolve(released, path), attribute)
+            # object.__delattr__: a frozen dataclass's saved state can lack a field too.
+            object.__delattr__(_resolve(released, path), attribute)
             try:
                 pickle.loads(pickle.dumps(released)).future_transform(future)
             except RuntimeError as exc:

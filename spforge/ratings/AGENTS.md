@@ -22,3 +22,11 @@
   also any genuine league-level movement, so enable it only on ratings whose
   level is carried by an environment offset (expectation = deviation + 1.0 ·
   environment + intercept); never on a raw-level rating.
+- Fitted context terms (`fit_features`) enter the predictor as deviations from
+  their mean on the calibration rows (`PerformancePredictor.feature_centers`,
+  carried in the calibration state); a coefficient then moves predictions with
+  the context and never the level, which belongs to the rating. In a
+  log-target rating without an intercept an uncentered term also shifted the
+  level, so its fit stayed far too weak (NBA usage teammate context: −1.09
+  uncentered, −4.03 centered). Fixed offsets (an environment at coefficient 1,
+  not in `fit_features`) are not centered: they carry the level on purpose.
