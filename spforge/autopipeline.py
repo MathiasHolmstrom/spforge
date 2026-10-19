@@ -316,11 +316,9 @@ class AutoPipeline(BaseEstimator):
         self._extra_passthrough_columns: list[str] = []
 
     def __setstate__(self, state):
-        missing = {"fit_metadata_columns", "_extra_passthrough_columns"} - set(state)
-        if missing:
-            raise RuntimeError(
-                f"Obsolete AutoPipeline artifact (missing {sorted(missing)}); retrain it"
-            )
+        # Fitted before these existed: no fit metadata, no extra passthrough columns.
+        state.setdefault("fit_metadata_columns", None)
+        state.setdefault("_extra_passthrough_columns", [])
         super().__setstate__(state)
 
     def _compute_context_features(self) -> list[str]:

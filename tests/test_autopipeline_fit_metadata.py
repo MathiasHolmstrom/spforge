@@ -60,8 +60,11 @@ def test_fit_metadata__preserves_independently_required_inference_context():
     assert "fit_only_id" not in pipeline.prediction_required_features
 
 
-def test_fit_metadata__obsolete_pickle_without_metadata_attribute_is_rejected():
-    obsolete = AutoPipeline(estimator=MetadataEstimator(), estimator_features=["signal"])
-    del obsolete.fit_metadata_columns
-    with pytest.raises(RuntimeError, match="Obsolete AutoPipeline artifact"):
-        pickle.loads(pickle.dumps(obsolete))
+def test_fit_metadata__legacy_pickle_loads_without_new_training_metadata_attribute():
+    legacy = AutoPipeline(estimator=MetadataEstimator(), estimator_features=["signal"])
+    del legacy.fit_metadata_columns
+    restored = pickle.loads(pickle.dumps(legacy))
+    assert restored.required_features == ["signal"]
+    assert restored.get_params()["fit_metadata_columns"] is None
+    restored.fit(pd.DataFrame({"signal": [1.0, 2.0]}), pd.Series([0.0, 1.0], name="target"))
+    assert len(restored.predict(pd.DataFrame({"signal": [3.0]}))) == 1

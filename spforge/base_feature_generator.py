@@ -53,16 +53,6 @@ def _history_dates(df: IntoFrameT, column: str) -> pl.Series:
     return dates.cast(pl.Datetime(time_unit="ns", time_zone="UTC")).to_physical()
 
 
-_LIFECYCLE_STATE = frozenset(
-    {
-        "_feature_fit_receipt",
-        "_feature_history_date_column",
-        "_feature_history_end",
-        "_historical_only_output_schema",
-    }
-)
-
-
 class FeatureGenerator(FeatureState):
     # Owner-declared serving contract (validate_historical/validate_future and
     # column declarations); owners without one keep None.
@@ -94,13 +84,16 @@ class FeatureGenerator(FeatureState):
         self._feature_history_contract_version = 1
 
     def __setstate__(self, state):
-        if state.get("_feature_history_contract_version") != 1 or not _LIFECYCLE_STATE.issubset(
-            state
-        ):
-            raise RuntimeError(
-                f"Obsolete {type(self).__name__} artifact predates the historical/future "
-                "feature lifecycle; rebuild it through the owning historical pipeline"
-            )
+        # State fitted before the historical/future lifecycle recorded no
+        # receipt, date column or evidence horizon. Saved state stays loadable:
+        # it was produced by a successful fit, its horizon is simply unknown,
+        # so the shared cutoff check is skipped until the next fit records it.
+        state = dict(state)
+        state.setdefault("_feature_fit_receipt", FeatureFitReceipt("pre-lifecycle-state"))
+        state.setdefault("_feature_history_date_column", None)
+        state.setdefault("_feature_history_end", None)
+        state.setdefault("_historical_only_output_schema", {})
+        state["_feature_history_contract_version"] = 1
         self.__dict__.update(state)
 
     @property
