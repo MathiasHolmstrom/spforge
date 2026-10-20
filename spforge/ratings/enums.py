@@ -26,6 +26,10 @@ class RatingKnownFeatures(StrEnum):
     # participation the rating's update speed reads (how much evidence its
     # offense rating rests on).
     PLAYER_OFF_CONFIDENCE = "player_off_confidence"
+    # True on history rows inside the evidence the rating's parameters were
+    # learned or selected on (calibration and tuning windows); every rating
+    # is still published there and the consumer decides how to use the rows.
+    IN_CALIBRATION_EVIDENCE = "in_calibration_evidence"
     TEAM_RATING_DIFFERENCE_PROJECTED = "team_rating_difference_projected"
     RATING_MEAN_PROJECTED = "rating_mean_projected"
     PLAYER_OPPONENT_MEAN_PROJECTED = "player_opponent_mean_projected"

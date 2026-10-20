@@ -630,6 +630,9 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         self.PLAYER_OFF_CONFIDENCE_COL = self._suffix(
             str(RatingKnownFeatures.PLAYER_OFF_CONFIDENCE)
         )
+        self.IN_CALIBRATION_EVIDENCE_COL = self._suffix(
+            str(RatingKnownFeatures.IN_CALIBRATION_EVIDENCE)
+        )
         self.PLAYER_DEF_RATING_COL = self._suffix(str(RatingKnownFeatures.PLAYER_DEF_RATING))
 
         self.PLAYER_PRED_OFF_PERF_COL = self._suffix(
@@ -2267,15 +2270,18 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             )
         return state
 
-    def _mask_calibration_outputs(self, frame: pl.DataFrame) -> pl.DataFrame:
+    def _with_calibration_evidence_flag(self, frame: pl.DataFrame, *, future: bool) -> pl.DataFrame:
+        """Every rating is published; a requested flag marks the rows inside learned evidence."""
+        if self.IN_CALIBRATION_EVIDENCE_COL not in self._requested_output_columns():
+            return frame
+        if future:
+            return frame.with_columns(pl.lit(False).alias(self.IN_CALIBRATION_EVIDENCE_COL))
         self._require_calibration_state()
-        eligible = (
-            _history_dates(frame, self.column_names.start_date)
-            > self.history_admissibility.available_after_ns
-        )
         return frame.with_columns(
-            pl.when(eligible).then(pl.col(feature)).otherwise(None).alias(feature)
-            for feature in set(self._features_out + self.non_predictor_features_out)
+            (
+                _history_dates(frame, self.column_names.start_date)
+                <= self.history_admissibility.available_after_ns
+            ).alias(self.IN_CALIBRATION_EVIDENCE_COL)
         )
 
     @property
@@ -4452,7 +4458,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         performance_output = self._suffix(str(RatingUnknownFeatures.PERFORMANCE))
         if performance_output in self.non_predictor_features_out:
             result = result.with_columns(pl.col(self.performance_column).alias(performance_output))
-        result = self._mask_calibration_outputs(result)
+        result = self._with_calibration_evidence_flag(result, future=False)
         return result.lazy() if was_lazy else result
 
     @to_polars
@@ -4487,6 +4493,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             if result.height != request.height:
                 raise RuntimeError("Future rating output must keep one row per request row")
             result = result.with_columns(request.get_column(column) for column in supplied)
+        result = self._with_calibration_evidence_flag(result, future=True)
         return result.lazy() if was_lazy else result
 
     def _refresh_compiled_performance_predictor(self) -> None:

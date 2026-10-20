@@ -247,12 +247,12 @@ def test_frozen_calibration_removes_selected_fpl_initialization_label_leak_and_s
     assert pickle.dumps(saved) == snapshot
 
 
-def test_complete_warmup_is_consumed_but_learned_period_outputs_and_past_queries_are_unavailable():
+def test_complete_warmup_is_consumed_learned_period_outputs_published_and_past_queries_unavailable():
     owner = _owner()
     learned = owner.fit_calibration(_calibration())
     output = owner.fit_transform(pl.concat([_calibration(), _history()]))
     assert output.height == 8
-    assert output[owner.features_out[0]].head(4).null_count() == 4
+    assert output[owner.features_out[0]].head(4).null_count() == 0
     assert owner.known_player_ids() == frozenset({"old-a", "old-b", "a", "b"})
     assert owner.history_end_ns == pd.Timestamp("2024-01-02").value
     assert owner.calibration_state == learned
@@ -281,12 +281,11 @@ def test_complete_warmup_is_consumed_but_learned_period_outputs_and_past_queries
         early.future_transform(unavailable)
 
 
-def test_calibration_overlapping_published_rows_masks_them_but_warmup_calibration_does_not():
-    """Calibration evidence that reaches into published rows nulls their ratings.
+def test_calibration_overlapping_published_rows_still_publishes_them():
+    """Rows inside the calibration evidence keep their ratings.
 
-    Owners must learn calibration on warmup history before the rows they
-    publish (NFL owners once calibrated on the leading 10% of dates, which
-    spilled into their first published weeks and nulled those ratings).
+    spforge publishes every rating; a consumer that must exclude rows the
+    parameters were learned on requests the in_calibration_evidence flag.
     """
     published = _history()
     feature = _owner().features_out[0]
@@ -294,7 +293,7 @@ def test_calibration_overlapping_published_rows_masks_them_but_warmup_calibratio
     overlapping = _owner()
     overlapping.fit_calibration(published.head(2))
     masked = overlapping.fit_transform(published)
-    assert masked[feature].head(2).null_count() == 2
+    assert masked[feature].head(2).null_count() == 0
 
     warmed = _owner()
     warmed.fit_calibration(_calibration())
@@ -458,7 +457,7 @@ def test_team_owner_calibrates_actual_team_source_and_preserves_saved_next_event
     assert predictions[candidate.PLAYER_PRED_PERF_COL].to_list() == pytest.approx([0.02105, 0.022])
 
 
-def test_selected_development_boundary_masks_features_without_dropping_factual_warmup():
+def test_selected_development_boundary_publishes_features_and_keeps_factual_warmup():
     seed = _owner()
     selected_rows = _history().head(2)
     result = PerformanceRatingTuner(
@@ -488,7 +487,7 @@ def test_selected_development_boundary_masks_features_without_dropping_factual_w
     owner.install_selection_evidence(evidence)
     persisted = pickle.loads(pickle.dumps(owner))
     output = persisted.fit_transform(pl.concat([_calibration(), _history()]))
-    assert output[persisted.features_out[0]].head(6).null_count() == 6
+    assert output[persisted.features_out[0]].head(6).null_count() == 0
     assert output[persisted.features_out[0]].tail(2).to_list() == pytest.approx([0.019, 0.02])
     assert persisted.known_player_ids() == frozenset({"old-a", "old-b", "a", "b"})
     assert persisted.history_admissibility.available_after_ns == evidence.available_after_ns
