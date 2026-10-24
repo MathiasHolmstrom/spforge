@@ -426,8 +426,16 @@ class PredictedPerformanceOptimizer:
         def record_accepted(values: np.ndarray) -> None:
             loss_history.append(objective(values))
 
+        # The search runs on the loss relative to its start: L-BFGS-B's
+        # tolerances are absolute, and a small-valued loss (a rate target) has
+        # gradients below them before the first step.
+        scale = (
+            initial_loss
+            if math.isfinite(initial_loss := loss_history[-1]) and initial_loss > 0.0
+            else 1.0
+        )
         result = minimize(
-            objective,
+            lambda values: objective(values) / scale,
             initial_values,
             method="L-BFGS-B",
             jac="2-point",
@@ -435,13 +443,14 @@ class PredictedPerformanceOptimizer:
             callback=record_accepted,
             options={"maxiter": self.max_iterations, "ftol": 1e-7, "gtol": 1e-5},
         )
-        if not math.isfinite(float(result.fun)):
+        final_loss = float(result.fun) * scale
+        if not math.isfinite(final_loss):
             raise ValueError("Coefficient fit ended at a non-finite replayed loss")
         best_coefficients, best_intercept = unpack(result.x)
         if not loss_history or not math.isclose(
-            loss_history[-1], float(result.fun), rel_tol=1e-12, abs_tol=1e-12
+            loss_history[-1], final_loss, rel_tol=1e-12, abs_tol=1e-12
         ):
-            loss_history.append(float(result.fun))
+            loss_history.append(final_loss)
 
         best_coefficients_dict = {
             feature: float(value)
