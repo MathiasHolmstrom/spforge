@@ -127,16 +127,19 @@ def get_default_student_t_search_space() -> dict[str, ParamSpec]:
 
 
 def get_default_player_performance_rating_search_space() -> dict[str, ParamSpec]:
+    # The update speed multiplies each observation's participation weight: a
+    # rating weighted by events (e.g. ~50 usages a game) needs speeds far
+    # below one weighted by games to keep a several-game memory.
     return {
         "rating_change_multiplier_offense": ParamSpec(
             param_type="float",
-            low=0.005,
+            low=0.0002,
             high=0.5,
             log=True,
         ),
         "rating_change_multiplier_defense": ParamSpec(
             param_type="float",
-            low=0.005,
+            low=0.0002,
             high=0.5,
             log=True,
         ),
