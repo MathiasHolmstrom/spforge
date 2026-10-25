@@ -53,6 +53,30 @@ def _history_dates(df: IntoFrameT, column: str) -> pl.Series:
     return dates.cast(pl.Datetime(time_unit="ns", time_zone="UTC")).to_physical()
 
 
+def _entity_history_ends(
+    df: IntoFrameT, date_column: str, columns: tuple[str, ...]
+) -> dict[str, dict[str, int]]:
+    """Latest evidence instant per entity value of each entity column."""
+    if not columns:
+        return {}
+    dates = _history_dates(df, date_column)
+    frame = nw.from_native(df).select(nw.col(*columns))
+    if isinstance(frame, nw.LazyFrame):
+        frame = frame.collect()
+    frame = frame.to_polars().with_columns(dates.alias("__history_ns"))
+    ends = {}
+    for column in columns:
+        latest = (
+            frame.filter(pl.col(column).is_not_null())
+            .group_by(pl.col(column).cast(pl.String))
+            .agg(pl.col("__history_ns").max())
+        )
+        ends[column] = dict(
+            zip(latest[column].to_list(), latest["__history_ns"].to_list(), strict=False)
+        )
+    return ends
+
+
 class FeatureGenerator(FeatureState):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -76,6 +100,7 @@ class FeatureGenerator(FeatureState):
         self._feature_fit_receipt: FeatureFitReceipt | None = None
         self._feature_history_date_column = history_date_column
         self._feature_history_end = None
+        self._feature_entity_history_end = None
         self._historical_only_output_schema = {}
         self._feature_history_contract_version = 1
 
@@ -88,6 +113,8 @@ class FeatureGenerator(FeatureState):
         state.setdefault("_feature_fit_receipt", FeatureFitReceipt("pre-lifecycle-state"))
         state.setdefault("_feature_history_date_column", None)
         state.setdefault("_feature_history_end", None)
+        # Fitted before per-entity evidence was recorded: unknown, not empty.
+        state.setdefault("_feature_entity_history_end", None)
         state.setdefault("_historical_only_output_schema", {})
         state["_feature_history_contract_version"] = 1
         self.__dict__.update(state)
@@ -105,6 +132,18 @@ class FeatureGenerator(FeatureState):
     def history_end_ns(self) -> int | None:
         """Latest fitted evidence instant as exact UTC Unix nanoseconds."""
         return self._feature_history_end
+
+    @property
+    def entity_history_end_ns(self) -> dict[str, dict[str, int]] | None:
+        """Latest fitted evidence instant per entity, by entity column.
+
+        Keys are the fit's ``column_names`` player and team id columns present
+        in its evidence; values map each entity id (as a string) to exact UTC
+        Unix nanoseconds. ``None`` means unrecorded (state fitted before the
+        record existed, or extended incrementally from such state), never that
+        no entity has history.
+        """
+        return self._feature_entity_history_end
 
     @property
     def history_validation_contract(self) -> FeatureHistoryContract | None:
@@ -179,6 +218,7 @@ class FeatureGenerator(FeatureState):
         """Owner reset hook: retained state is gone, so is its receipt/horizon."""
         self._feature_fit_receipt = None
         self._feature_history_end = None
+        self._feature_entity_history_end = None
 
     @final
     def fit_transform(self, df: IntoFrameT, *args, **kwargs) -> IntoFrameT:
@@ -235,6 +275,9 @@ class FeatureGenerator(FeatureState):
             if not isinstance(self, StatelessFeatureGenerator):
                 self._feature_history_date_column = date_column
                 self._feature_history_end = max(history_ends) if history_ends else None
+                self._feature_entity_history_end = self._extended_entity_history_end(
+                    df, date_column, column_names, extends=retained_history_end is not None
+                )
             self._feature_fit_receipt = FeatureFitReceipt(
                 execution.execution_id if execution else uuid4().hex
             )
@@ -245,6 +288,30 @@ class FeatureGenerator(FeatureState):
             # Publication-proof rejection/cancellation is a failed fit too.
             self._feature_fit_receipt = None
             raise
+
+    def _extended_entity_history_end(
+        self, df: IntoFrameT, date_column: str | None, column_names, *, extends: bool
+    ) -> dict[str, dict[str, int]] | None:
+        retained = self._feature_entity_history_end if extends else {}
+        if retained is None or date_column is None:
+            return None
+        present = set(nw.from_native(df).collect_schema().names())
+        columns = tuple(
+            dict.fromkeys(
+                column
+                for column in (
+                    getattr(column_names, "player_id", None),
+                    getattr(column_names, "team_id", None),
+                )
+                if column is not None and column in present
+            )
+        )
+        ends = {column: dict(values) for column, values in retained.items()}
+        for column, latest in _entity_history_ends(df, date_column, columns).items():
+            merged = ends.setdefault(column, {})
+            for entity, instant in latest.items():
+                merged[entity] = max(instant, merged.get(entity, instant))
+        return ends
 
     def _fit_transform(self, df: IntoFrameT, column_names: ColumnNames | None = None) -> IntoFrameT:
         if self.requires_fit or not self.feature_children:
