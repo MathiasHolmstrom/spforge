@@ -255,7 +255,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     def context_feature_columns(self) -> tuple[str, ...]:
         """Row columns the rating reads besides its own state: its predictor's context terms
         (e.g. a league environment offset) and its confidence-shock columns, known before the match.
-        Terms the kernels compute from the rating state (log_teammates_rating) are not columns."""
+        Terms the kernels compute from the rating state (the teammate terms) are not columns."""
         return tuple(
             f for f in self._performance_features if f not in COMPUTED_PERFORMANCE_FEATURES
         )
@@ -2838,6 +2838,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             population_anchor=self._kernel_population_anchor(continuing=owns_state),
             teammate_feature_column=self._computed_feature_column(),
             teammate_population=self._kernel_teammate_population(continuing=owns_state),
+            teammate_log=self._teammate_log_form(),
         )
         return result
 
@@ -2866,9 +2867,16 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
 
     def _computed_feature_column(self) -> int:
-        """Where the kernels write log_teammates_rating in the context values (-1: not used)."""
+        """Where the kernels write the teammate term in the context values (-1: not used)."""
         features = self._performance_features
-        return features.index("log_teammates_rating") if "log_teammates_rating" in features else -1
+        computed = [f for f in features if f in COMPUTED_PERFORMANCE_FEATURES]
+        if len(computed) > 1:
+            raise ValueError(f"A rating reads one teammate term, not {computed}")
+        return features.index(computed[0]) if computed else -1
+
+    def _teammate_log_form(self) -> bool:
+        """The teammate term is log_teammates_rating (log ratio), else teammates_rating (difference)."""
+        return "log_teammates_rating" in self._performance_features
 
     def _with_computed_feature_columns(self, frame: pl.DataFrame) -> pl.DataFrame:
         """The context columns the kernels compute, as placeholders the kernel overwrites before reading."""
@@ -2877,7 +2885,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             return frame
         if not self.column_names.projected_participation_weight:
             raise ValueError(
-                "log_teammates_rating needs projected participation weights: realized playing time "
+                "A teammate term needs projected participation weights: realized playing time "
                 "is not known before the match"
             )
         return frame.with_columns(pl.lit(math.nan, dtype=pl.Float64).alias(f) for f in computed)
@@ -2889,10 +2897,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if continuing:
             if getattr(self, "_teammate_population", None) is None:
                 self._teammate_population = new_teammate_population(
-                    self._performance_predictor.reference_rating
+                    self._performance_predictor.reference_rating, log_form=self._teammate_log_form()
                 )
             return self._teammate_population
-        return new_teammate_population(self._performance_predictor.reference_rating)
+        return new_teammate_population(
+            self._performance_predictor.reference_rating, log_form=self._teammate_log_form()
+        )
 
     def _reset_kernel_population_state(self) -> None:
         self._teammate_population = None
@@ -3001,6 +3011,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             population_anchor=self._kernel_population_anchor(continuing=False),
             teammate_feature_column=self._computed_feature_column(),
             teammate_population=self._kernel_teammate_population(continuing=False),
+            teammate_log=self._teammate_log_form(),
         )
 
     def _reset_rating_state(self) -> None:
@@ -5051,8 +5062,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             raise ValueError("Staged ratings apply the confidence-scheduled update only")
         if kwargs.get("rating_mean_adjustment_enabled"):
             raise ValueError("Staged ratings do not support the population-mean anchor")
-        if "log_teammates_rating" in (kwargs.get("performance_coefficients") or {}):
-            raise ValueError("Staged ratings do not compute log_teammates_rating")
+        if set(kwargs.get("performance_coefficients") or {}) & COMPUTED_PERFORMANCE_FEATURES:
+            raise ValueError("Staged ratings do not compute teammate terms")
         super().__init__(**kwargs)
         staged_features = [
             self.anchor_performance_column,

@@ -204,7 +204,7 @@ def _skewness(values: np.ndarray) -> float:
 
 # Context terms the rating's kernels compute from the rating state itself
 # (never a source column): fitted only by the replayed coefficient fit.
-COMPUTED_PERFORMANCE_FEATURES = frozenset({"log_teammates_rating"})
+COMPUTED_PERFORMANCE_FEATURES = frozenset({"log_teammates_rating", "teammates_rating"})
 
 
 class PerformancePredictor:

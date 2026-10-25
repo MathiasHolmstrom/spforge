@@ -539,23 +539,28 @@ class PredictedPerformanceOptimizer:
     ) -> list[tuple[float | None, float | None]] | None:
         """Where the replayed ratings stay identified, per searched value (None: unbounded everywhere).
 
-        A teammate term with coefficient b scales every prediction by c**(1 + b)
-        when every rating scales by c, with the own log-rating's coefficient 1:
-        at b <= -1 raising every rating lowers every prediction and the ratings
-        run away (NBA usage: negative ratings, then NaN, from b = -1.12). Its
-        coefficient is bounded below by minus the own term's.
+        A teammate term with coefficient b moves every prediction by (1 + b)
+        times a shift of every rating (scales it by c**(1 + b) in the log
+        form), with the own rating's coefficient 1: at b <= -1 raising every
+        rating lowers every prediction and the ratings run away (NBA usage:
+        negative ratings, then NaN, from b = -1.12). Its coefficient is bounded
+        below by minus the own term's.
         """
         names = [feature_names[index] for index in free_coefficient_indices]
-        if "log_teammates_rating" not in names:
+        own_terms = {
+            "log_teammates_rating": "log_player_rating",
+            "teammates_rating": "player_rating",
+        }
+        teammate = next((name for name in names if name in own_terms), None)
+        if teammate is None:
             return None
-        own = dict(zip(feature_names, coefficient_values, strict=True)).get("log_player_rating")
+        own = dict(zip(feature_names, coefficient_values, strict=True)).get(own_terms[teammate])
         if own is None or own <= 0.0:
             raise ValueError(
-                "log_teammates_rating needs the own log_player_rating term with a positive coefficient"
+                f"{teammate} needs the own {own_terms[teammate]} term with a positive coefficient"
             )
         bounds: list[tuple[float | None, float | None]] = [
-            (-float(own), None) if name == "log_teammates_rating" else (None, None)
-            for name in names
+            (-float(own), None) if name == teammate else (None, None) for name in names
         ]
         if self.fit_intercept:
             bounds.append((None, None))
