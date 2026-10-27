@@ -1235,12 +1235,30 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         )
 
     @property
+    def aggregates_projected_participation(self) -> bool:
+        """Team and opponent terms aggregate the declared projected participation weight.
+
+        Then every prediction is known before the match, history and serving
+        alike, and ``player_expected_performance`` is the rating's one
+        pre-match prediction, team and opponent terms included.
+        """
+        return self.column_names is not None and bool(
+            self.column_names.projected_participation_weight
+        )
+
+    @property
     def participation_dependent_predictor_features(self) -> tuple[str, ...]:
         """Predictor terms that read teammates' or opponents' realized playing time.
 
-        Empty: the predicted performance uses only the player's own pre-match
-        rating and row context, so ``player_expected_performance`` exists.
+        Empty: the predicted performance uses only pre-match state, so
+        ``player_expected_performance`` exists. With a declared
+        ``projected_participation_weight`` the team and opponent terms are
+        aggregated by it (the compiled kernel, history and serving alike), the
+        same projected ratings the ``*_projected`` outputs publish: known
+        before the match, so the expectation carries the opponent.
         """
+        if self.aggregates_projected_participation:
+            return ()
         predictor = self._performance_predictor
         fitted = set(predictor.fit_features)
         return tuple(
