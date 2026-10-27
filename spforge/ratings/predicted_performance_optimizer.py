@@ -9,12 +9,17 @@ import numpy as np
 from narwhals.typing import IntoFrameT
 from scipy.optimize import minimize
 
+from spforge.ratings._player_rating import PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES
 from spforge.ratings.performance_calibration import PerformancePredictorFittedState
 from spforge.ratings.player_performance_predictor import (
+    COMPUTED_PERFORMANCE_FEATURES,
     PerformancePredictor,
     PredictedPerformanceSample,
     PredictedPerformanceSampleBatch,
 )
+
+# Fitted terms computed from the rating state, not read from a column.
+_RATING_STATE_TERMS = PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES | COMPUTED_PERFORMANCE_FEATURES
 
 OptimizerLoss = Literal["weighted_mse", "binomial"]
 PredictionSamples = list[PredictedPerformanceSample] | PredictedPerformanceSampleBatch
@@ -337,11 +342,17 @@ class PredictedPerformanceOptimizer:
             if self.fit_features is not None
             else np.empty(0, dtype=np.int64)
         )
-        best_predictor_state = self._copy_predictor_state(predictor)
         free_coefficient_indices = np.asarray(
             [index for index in range(len(feature_names)) if index not in set(frozen_indices)],
             dtype=np.int64,
         )
+        added_centers = self._center_free_computed_terms(
+            working_generator=working_generator,
+            prepared_sample_input=prepared_sample_input,
+            predictor=predictor,
+            free_coefficient_indices=free_coefficient_indices,
+        )
+        best_predictor_state = self._copy_predictor_state(predictor)
         initial_values = coefficient_values[free_coefficient_indices]
         if self.fit_intercept:
             initial_values = np.append(initial_values, intercept)
@@ -459,6 +470,10 @@ class PredictedPerformanceOptimizer:
         result_generator = copy.deepcopy(self.rating_generator)
         result_predictor = self._ensure_performance_predictor(result_generator)
         self._restore_predictor_state(result_predictor, best_predictor_state)
+        for name in added_centers:
+            best_intercept -= best_coefficients_dict[name] * result_predictor.feature_centers.pop(
+                name
+            )
         result_predictor.coefficients = dict(best_coefficients_dict)
         result_predictor.intercept = float(best_intercept)
         result_predictor.fit_features = []
@@ -472,6 +487,49 @@ class PredictedPerformanceOptimizer:
             n_iterations=int(result.nit),
             rating_generator=result_generator,
         )
+
+    @staticmethod
+    def _center_free_computed_terms(
+        *,
+        working_generator: PreparedPredictionSampleBatchCollector,
+        prepared_sample_input: Any,
+        predictor: PerformancePredictor,
+        free_coefficient_indices: np.ndarray,
+    ) -> tuple[str, ...]:
+        """Center the fitted terms the calibration fit could not: those computed from ratings.
+
+        The calibration least squares centers fitted context columns
+        (``feature_centers``); a term the kernel computes from the rating
+        state (team, opponent and teammate terms such as
+        ``log_opponent_team_rating``) is no column there. Uncentered in a
+        rating without an intercept, its coefficient would also move the
+        level, which the rating owns, so the replayed fit could not use it.
+        Each such term is centered at its weighted mean on the replayed fit
+        rows at the given coefficients while the fit searches; the fitted
+        result folds these centers into its intercept (returned: their names),
+        because the owning fit recomputes centers only for columns.
+        """
+        names = tuple(predictor.coefficients)
+        missing = [
+            index
+            for index in free_coefficient_indices
+            if names[index] in _RATING_STATE_TERMS and names[index] not in predictor.feature_centers
+        ]
+        if not missing:
+            return ()
+        batch = working_generator._collect_prediction_sample_batch_with_fixed_performance_predictor(
+            prepared_sample_input
+        )
+        rows = predictor.target_model.fit_mask(batch.targets) & (batch.weights > 0.0)
+        for index in missing:
+            values = batch.features[:, index]
+            valid = rows & np.isfinite(values)
+            if not np.any(valid):
+                raise ValueError(f"fitted term {names[index]} has no finite value on the fit rows")
+            predictor.feature_centers[names[index]] = float(
+                np.average(values[valid], weights=batch.weights[valid])
+            )
+        return tuple(names[index] for index in missing)
 
     def _replayed_search_start(
         self,
