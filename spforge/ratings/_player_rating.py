@@ -1723,10 +1723,16 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_transition_shift_column: str | None = None,
         rating_transition_shifts: dict[str, float] | None = None,
         defense_rating_transition_shifts: dict[str, float] | None = None,
+        calibrate_offset_residual: bool = False,
         calibration_state: PerformanceRatingCalibration | None = None,
         selection_evidence: PerformanceRatingSelectionEvidence | None = None,
         **kwargs: Any,
     ):
+        # Fixed context terms (a coefficient on a row column that is not in
+        # fit_features, e.g. a league environment at 1.0) are an offset: when
+        # on, calibration fits the intercept and the start ratings on the
+        # target minus those terms, so the ratings are deviations from them.
+        self.calibrate_offset_residual = bool(calibrate_offset_residual)
         self._calibration_state: PerformanceRatingCalibration | None = None
         self._selection_evidence: PerformanceRatingSelectionEvidence | None = None
         unsupported_transform_args = {
@@ -1887,6 +1893,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
 
     def __setstate__(self, state: dict[str, Any]) -> None:
+        # Saved before offset-residual calibration existed: off.
+        state.setdefault("calibrate_offset_residual", False)
         super().__setstate__(state)
         required = {
             "_calibration_state",
@@ -2135,6 +2143,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             if column and column in frame.columns:
                 columns.append(column)
         frame, identity = calibration_source_identity(frame, cn, columns)
+        if self.calibrate_offset_residual:
+            frame = self._subtract_fixed_offsets(frame)
         wrapped = nw.from_native(frame)
         self._maybe_enable_participation_weight_scaling(wrapped)
         self._set_participation_weight_max(wrapped)
@@ -4539,6 +4549,30 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._compiled_performance_predictor.validate(
             self._performance_predictor, self._performance_features
         )
+
+    def _fixed_offset_terms(self) -> dict[str, float]:
+        """Row-column terms of the predictor that calibration does not fit."""
+        predictor = self._performance_predictor
+        return {
+            feature: coefficient
+            for feature, coefficient in predictor.coefficients.items()
+            if feature in self.context_feature_columns and feature not in predictor.fit_features
+        }
+
+    def _subtract_fixed_offsets(self, frame: pl.DataFrame) -> pl.DataFrame:
+        terms = self._fixed_offset_terms()
+        if not terms:
+            raise ValueError(
+                "calibrate_offset_residual needs a fixed context term in performance_coefficients"
+            )
+        if self._performance_predictor.target_model_name != "linear":
+            raise ValueError(
+                "calibrate_offset_residual is defined for the linear target model only"
+            )
+        offset = sum(
+            (pl.col(feature) * coefficient for feature, coefficient in terms.items()), pl.lit(0.0)
+        )
+        return frame.with_columns(pl.col(self.performance_column) - offset)
 
     def _validate_predictor_target(self, df: nw.DataFrame) -> None:
         perf = df[self.performance_column]
