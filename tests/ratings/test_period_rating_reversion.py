@@ -14,7 +14,12 @@ from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
 
 def _generator(
-    retention: float, *, min_count: float = 2.0, features_out=None, anchor: str = "history"
+    retention: float,
+    *,
+    min_count: float = 2.0,
+    features_out=None,
+    anchor: str = "history",
+    period_start_month: int | None = None,
 ):
     return PlayerPerformanceRatingGenerator(
         performance_column="perf",
@@ -29,7 +34,8 @@ def _generator(
         rating_change_multiplier_offense=0.5,
         confidence_weight=0.0,
         performance_coefficients={"player_rating": 1.0},
-        rating_reversion_period_column="season",
+        rating_reversion_period_column=None if period_start_month else "season",
+        rating_reversion_period_start_month=period_start_month,
         rating_reversion_count_column="opportunities",
         rating_reversion_retention=retention,
         rating_reversion_lookback_periods=2,
@@ -149,6 +155,26 @@ def test_population_anchor_serves_the_same_new_period_rating_as_history():
     result = pickle.loads(pickle.dumps(served)).future_transform(future)
 
     expected = reverted.filter(pl.col("season") == 2022).sort("player")["player_off_rating_perf"]
+    assert result.sort("player")["player_off_rating_perf"].to_list() == pytest.approx(
+        expected.to_list()
+    )
+
+
+def test_period_derived_from_the_match_date_equals_a_declared_season_column():
+    history = _history()
+    declared = _fit(_generator(0.5, anchor="population"), history)
+    derived = _fit(
+        _generator(0.5, anchor="population", period_start_month=1), history.drop("season")
+    )
+
+    assert derived["player_off_rating_perf"].to_list() == pytest.approx(
+        declared["player_off_rating_perf"].to_list()
+    )
+    served = _generator(0.5, anchor="population", period_start_month=1)
+    _fit(served, history.filter(pl.col("season") < 2022).drop("season"))
+    future = history.filter(pl.col("season") == 2022).drop("perf", "opportunities", "season")
+    result = pickle.loads(pickle.dumps(served)).future_transform(future)
+    expected = declared.filter(pl.col("season") == 2022).sort("player")["player_off_rating_perf"]
     assert result.sort("player")["player_off_rating_perf"].to_list() == pytest.approx(
         expected.to_list()
     )

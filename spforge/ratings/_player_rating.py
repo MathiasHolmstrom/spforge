@@ -95,6 +95,7 @@ _SCALED_DPW = "__scaled_defense_participation_weight__"
 _SCALED_PDPW = "__scaled_projected_defense_participation_weight__"
 _OFF_PRIOR = "__offense_update_prior_strength__"
 _START_POPULATION = "__spforge_start_population__"
+_REVERSION_PERIOD = "__spforge_reversion_period__"
 _MAX_PRIOR_GAIN_GAMES = 1000
 
 _MIN_CALIBRATION_SAMPLES = 100
@@ -719,6 +720,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         state.setdefault("defense_weighted_team_rating", False)
         # Saved before the population reversion anchor existed: own history.
         state.setdefault("rating_reversion_anchor", "history")
+        state.setdefault("rating_reversion_period_start_month", None)
         # A fixed start no longer exists: a state that used one must be rebuilt.
         for name in ("start_hardcoded_start_rating", "start_defense_hardcoded_start_rating"):
             if state.pop(name, None) is not None:
@@ -1000,6 +1002,16 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
     def _with_start_population(self, df: pl.DataFrame) -> pl.DataFrame:
         cn = self.column_names
+        month = getattr(self, "rating_reversion_period_start_month", None)
+        if month is not None and _REVERSION_PERIOD not in df.columns:
+            date = pl.col(cn.start_date)
+            if df.schema[cn.start_date] == pl.String:
+                date = date.str.to_datetime(strict=True)
+            df = df.with_columns(
+                (date.dt.year() - (date.dt.month() < int(month)).cast(pl.Int32))
+                .cast(pl.Int64)
+                .alias(_REVERSION_PERIOD)
+            )
         group = self._start_group_column
         if not group:
             return df
@@ -1197,6 +1209,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     def _future_transform(self, df: pl.DataFrame) -> pl.DataFrame:
         if (
             getattr(self, "rating_reversion_enabled", False)
+            and getattr(self, "rating_reversion_period_start_month", None) is None
             and self.rating_reversion_period_column not in df.columns
         ):
             raise ValueError(
@@ -1749,6 +1762,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_reversion_min_periods: int = 2,
         rating_reversion_min_count: float = 0.0,
         rating_reversion_anchor: str = "history",
+        rating_reversion_period_start_month: int | None = None,
         rating_transition_shift_column: str | None = None,
         rating_transition_shifts: dict[str, float] | None = None,
         defense_rating_transition_shifts: dict[str, float] | None = None,
@@ -1871,6 +1885,18 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._array_player_state = ArrayPlayerRatingState()
         if not self.use_off_def_split:
             self._array_player_state.share_defense_with_offense()
+        # A season starting in this month is the reversion period, derived
+        # from the match date (no period column in history or requests).
+        self.rating_reversion_period_start_month = rating_reversion_period_start_month
+        if rating_reversion_period_start_month is not None:
+            if not 1 <= int(rating_reversion_period_start_month) <= 12:
+                raise ValueError("rating_reversion_period_start_month must be a month (1-12)")
+            if rating_reversion_period_column is not None:
+                raise ValueError(
+                    "rating_reversion_period_start_month derives the period; "
+                    "do not also declare rating_reversion_period_column"
+                )
+            rating_reversion_period_column = _REVERSION_PERIOD
         self.rating_reversion_period_column = rating_reversion_period_column
         self.rating_reversion_count_column = rating_reversion_count_column
         self.rating_reversion_retention = float(rating_reversion_retention)
