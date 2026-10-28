@@ -92,7 +92,7 @@ def test_performance_rating_tuner__finds_finite_validation_loss(player_perf_gene
         n_trials=3,
         sampler=optuna.samplers.TPESampler(seed=1),
         show_progress_bar=False,
-        optimizer_kwargs={"max_iterations": 3, "tolerance": 0.0},
+        optimizer_kwargs={"max_iterations": 3},
     )
 
     result = tuner.optimize(train, validation)
@@ -148,7 +148,7 @@ def test_performance_rating_tuner__supports_explicit_league_start_ratings():
         n_trials=2,
         sampler=optuna.samplers.TPESampler(seed=11),
         show_progress_bar=False,
-        optimizer_kwargs={"max_iterations": 2, "tolerance": 0.0},
+        optimizer_kwargs={"max_iterations": 2},
     )
     result = tuner.optimize(train, validation)
 
@@ -207,7 +207,7 @@ def test_performance_rating_tuner__refits_coefficients_with_group_quantile_start
         ],
         n_trials=1,
         show_progress_bar=False,
-        optimizer_kwargs={"max_iterations": 2, "tolerance": 0.0},
+        optimizer_kwargs={"max_iterations": 2},
     ).optimize(train, validation)
 
     assert np.isfinite(result.best_train_loss)
@@ -301,7 +301,7 @@ def test_performance_rating_tuner__respects_fit_features(player_perf_generator):
         n_trials=2,
         sampler=optuna.samplers.TPESampler(seed=2),
         show_progress_bar=False,
-        optimizer_kwargs={"max_iterations": 3, "tolerance": 0.0},
+        optimizer_kwargs={"max_iterations": 3},
     )
 
     result = tuner.optimize(train, validation)
@@ -562,7 +562,7 @@ def test_performance_rating_tuner__optimize_uses_prepared_validation_data(
         n_trials=1,
         sampler=optuna.samplers.TPESampler(seed=7),
         show_progress_bar=False,
-        optimizer_kwargs={"max_iterations": 1, "tolerance": 0.0},
+        optimizer_kwargs={"max_iterations": 1},
     )
 
     result = tuner.optimize(train, validation)
@@ -764,7 +764,7 @@ def test_performance_rating_tuner__deep_copies_generator_per_trial(player_perf_g
         n_trials=2,
         sampler=optuna.samplers.TPESampler(seed=3),
         show_progress_bar=False,
-        optimizer_kwargs={"max_iterations": 2, "tolerance": 0.0},
+        optimizer_kwargs={"max_iterations": 2},
     )
 
     tuner.optimize(train, validation)
@@ -859,7 +859,7 @@ def test_performance_rating_tuner__best_generator_keeps_optimized_predictor_on_f
         n_trials=2,
         sampler=optuna.samplers.TPESampler(seed=4),
         show_progress_bar=False,
-        optimizer_kwargs={"max_iterations": 3, "tolerance": 0.0},
+        optimizer_kwargs={"max_iterations": 3},
     )
 
     result = tuner.optimize(train, validation)

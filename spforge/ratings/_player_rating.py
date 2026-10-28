@@ -713,6 +713,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         state.setdefault("offense_update_participation_weight_multipliers", None)
         # Saved before declared confidence shocks existed: none.
         state.setdefault("confidence_shocks", {})
+        # Saved before shared defense credit and defense-weighted side ratings
+        # existed: each defender judged alone, sides averaged by offense usage.
+        state.setdefault("shared_defense_credit", False)
+        state.setdefault("defense_weighted_team_rating", False)
         # A fixed start no longer exists: a state that used one must be rebuilt.
         for name in ("start_hardcoded_start_rating", "start_defense_hardcoded_start_rating"):
             if state.pop(name, None) is not None:
