@@ -13,7 +13,9 @@ from spforge.ratings import (
 from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
 
-def _generator(retention: float, *, min_count: float = 2.0, features_out=None):
+def _generator(
+    retention: float, *, min_count: float = 2.0, features_out=None, anchor: str = "history"
+):
     return PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=ColumnNames(
@@ -33,6 +35,7 @@ def _generator(retention: float, *, min_count: float = 2.0, features_out=None):
         rating_reversion_lookback_periods=2,
         rating_reversion_min_periods=2,
         rating_reversion_min_count=min_count,
+        rating_reversion_anchor=anchor,
         features_out=features_out
         or [
             RatingKnownFeatures.PLAYER_OFF_RATING,
@@ -117,6 +120,43 @@ def test_period_reversion_anchor_is_opportunity_weighted_period_rating_mean():
     ][0]
 
     assert actual == pytest.approx(expected)
+
+
+def test_population_anchor_reverts_toward_the_active_population_mean():
+    history = _history()
+    incumbent = _fit(_generator(1.0), history)
+    reverted = _fit(_generator(0.5, anchor="population"), history)
+
+    first_2022 = incumbent.filter(pl.col("season") == 2022)
+    high = first_2022.filter(pl.col("player") == "high")["player_off_rating_perf"][0]
+    low = first_2022.filter(pl.col("player") == "low")["player_off_rating_perf"][0]
+    population_mean = (high + low) / 2.0
+    actual = reverted.filter((pl.col("player") == "high") & (pl.col("season") == 2022))[
+        "player_off_rating_perf"
+    ][0]
+
+    assert actual == pytest.approx(population_mean + 0.5 * (high - population_mean))
+
+
+def test_population_anchor_serves_the_same_new_period_rating_as_history():
+    history = _history()
+    fitted = _generator(0.5, anchor="population")
+    reverted = _fit(fitted, history)
+    served = _generator(0.5, anchor="population")
+    _fit(served, history.filter(pl.col("season") < 2022))
+    future = history.filter(pl.col("season") == 2022).drop("perf", "opportunities")
+
+    result = pickle.loads(pickle.dumps(served)).future_transform(future)
+
+    expected = reverted.filter(pl.col("season") == 2022).sort("player")["player_off_rating_perf"]
+    assert result.sort("player")["player_off_rating_perf"].to_list() == pytest.approx(
+        expected.to_list()
+    )
+
+
+def test_an_unknown_reversion_anchor_is_rejected():
+    with pytest.raises(ValueError, match="rating_reversion_anchor"):
+        _generator(0.5, anchor="league")
 
 
 def test_retention_one_is_exact_incumbent():

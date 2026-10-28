@@ -717,6 +717,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # existed: each defender judged alone, sides averaged by offense usage.
         state.setdefault("shared_defense_credit", False)
         state.setdefault("defense_weighted_team_rating", False)
+        # Saved before the population reversion anchor existed: own history.
+        state.setdefault("rating_reversion_anchor", "history")
         # A fixed start no longer exists: a state that used one must be rebuilt.
         for name in ("start_hardcoded_start_rating", "start_defense_hardcoded_start_rating"):
             if state.pop(name, None) is not None:
@@ -1746,6 +1748,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_reversion_lookback_periods: int = 3,
         rating_reversion_min_periods: int = 2,
         rating_reversion_min_count: float = 0.0,
+        rating_reversion_anchor: str = "history",
         rating_transition_shift_column: str | None = None,
         rating_transition_shifts: dict[str, float] | None = None,
         defense_rating_transition_shifts: dict[str, float] | None = None,
@@ -1874,6 +1877,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self.rating_reversion_lookback_periods = int(rating_reversion_lookback_periods)
         self.rating_reversion_min_periods = int(rating_reversion_min_periods)
         self.rating_reversion_min_count = float(rating_reversion_min_count)
+        # Where a new period's reversion pulls the rating: the entity's own
+        # recent periods ("history") or its start population's active mean
+        # ("population", a mean-reverting level).
+        self.rating_reversion_anchor = str(rating_reversion_anchor)
         self.rating_transition_shift_column = rating_transition_shift_column
         self.rating_transition_shifts = dict(rating_transition_shifts or {})
         self.defense_rating_transition_shifts = dict(defense_rating_transition_shifts or {})
@@ -2361,6 +2368,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise ValueError("rating_reversion_min_periods must be at least 1")
         if self.rating_reversion_min_count < 0.0:
             raise ValueError("rating_reversion_min_count must be non-negative")
+        if self.rating_reversion_anchor not in ("history", "population"):
+            raise ValueError("rating_reversion_anchor must be 'history' or 'population'")
         if self.rating_reversion_configured and not self.rating_reversion_period_column:
             raise ValueError(
                 "rating_reversion_period_column is required when rating reversion is configured"
@@ -2530,6 +2539,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             "rating_reversion_retention": self.rating_reversion_retention,
             "rating_reversion_min_periods": self.rating_reversion_min_periods,
             "rating_reversion_min_count": self.rating_reversion_min_count,
+            "rating_reversion_population_anchor": self.rating_reversion_anchor == "population",
         }
 
     def clear_prediction_samples(self) -> None:
