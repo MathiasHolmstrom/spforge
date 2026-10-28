@@ -926,6 +926,7 @@ def run_weighted_mse_loss_kernel(
     teammate_feature_column: int = -1,
     teammate_population: np.ndarray | None = None,
     teammate_log: bool = True,
+    shared_defense_credit: bool = False,
 ) -> float:
     side_leagues, current_leagues = _league_propagation_arrays(
         side_league_indices, player_current_league, off_ratings.shape[0]
@@ -988,6 +989,7 @@ def run_weighted_mse_loss_kernel(
         rating_reversion_min_periods,
         rating_reversion_min_count,
         use_off_def_split,
+        shared_defense_credit,
         use_projected_participation_weight,
         rating_change_multiplier_offense,
         rating_change_multiplier_defense,
@@ -1118,6 +1120,7 @@ def run_historical_rating_kernel(
     teammate_feature_column: int = -1,
     teammate_population: np.ndarray | None = None,
     teammate_log: bool = True,
+    shared_defense_credit: bool = False,
 ) -> HistoricalRatingKernelResult:
     side_leagues, current_leagues = _league_propagation_arrays(
         side_league_indices, player_current_league, off_ratings.shape[0]
@@ -1203,6 +1206,7 @@ def run_historical_rating_kernel(
         rating_reversion_min_periods,
         rating_reversion_min_count,
         bool(use_off_def_split),
+        bool(shared_defense_credit),
         bool(use_projected_participation_weight),
         float(rating_change_multiplier_offense),
         float(rating_change_multiplier_defense),
@@ -1477,6 +1481,7 @@ def _run_weighted_mse_direct_kernel(
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     use_off_def_split: bool,
+    shared_defense_credit: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
@@ -1937,6 +1942,7 @@ def _run_weighted_mse_direct_kernel(
             side1_def_perf,
             side1_def_mean,
             use_off_def_split,
+            shared_defense_credit,
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
@@ -1997,6 +2003,7 @@ def _run_weighted_mse_direct_kernel(
             side2_def_perf,
             side2_def_mean,
             use_off_def_split,
+            shared_defense_credit,
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
@@ -2127,6 +2134,7 @@ def _accumulate_side_weighted_mse(
     team_defense_performance: float,
     team_mean_defense_performance: float,
     use_off_def_split: bool,
+    shared_defense_credit: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
@@ -2175,10 +2183,12 @@ def _accumulate_side_weighted_mse(
             max_prediction,
             zero_inflated_probability,
         )
+        # Shared credit: every defender on the floor is judged against his
+        # side's defense, so the shots allowed are shared, not his alone.
         pred_def = _predict_compiled_performance(
             feature_ids,
             coefficients,
-            def_pre,
+            team_def_rating if shared_defense_credit else def_pre,
             team_def_rating,
             opponent_off_rating,
             extra_values[occurrence_index],
@@ -2349,6 +2359,7 @@ def _run_weighted_mse_loss_kernel(
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     use_off_def_split: bool,
+    shared_defense_credit: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
@@ -2445,6 +2456,7 @@ def _run_weighted_mse_loss_kernel(
         rating_reversion_min_periods,
         rating_reversion_min_count,
         use_off_def_split,
+        shared_defense_credit,
         use_projected_participation_weight,
         rating_change_multiplier_offense,
         rating_change_multiplier_defense,
@@ -3064,6 +3076,7 @@ def _queue_side_updates(
     team_defense_performance: float,
     team_mean_defense_performance: float,
     use_off_def_split: bool,
+    shared_defense_credit: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
@@ -3115,10 +3128,12 @@ def _queue_side_updates(
             max_prediction,
             zero_inflated_probability,
         )
+        # Shared credit: every defender on the floor is judged against his
+        # side's defense, so the shots allowed are shared, not his alone.
         pred_def = _predict_compiled_performance(
             feature_ids,
             coefficients,
-            def_pre,
+            team_def_rating if shared_defense_credit else def_pre,
             team_def_rating,
             opponent_off_rating,
             extra_values[occurrence_index],
@@ -4354,6 +4369,7 @@ def _run_historical_rating_kernel(
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     use_off_def_split: bool,
+    shared_defense_credit: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
@@ -4833,6 +4849,7 @@ def _run_historical_rating_kernel(
             side1_def_perf,
             side1_def_mean,
             use_off_def_split,
+            shared_defense_credit,
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
@@ -4893,6 +4910,7 @@ def _run_historical_rating_kernel(
             side2_def_perf,
             side2_def_mean,
             use_off_def_split,
+            shared_defense_credit,
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,

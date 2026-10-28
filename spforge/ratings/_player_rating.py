@@ -325,6 +325,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             "difference", "mean", "ignore_opponent", "linear_difference"
         ] = "difference",
         use_off_def_split: bool = True,
+        shared_defense_credit: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
         confidence_days_ago_multiplier: float = 0.06,
@@ -457,6 +458,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         self.extra_granularity: list[str] = list(extra_granularity) if extra_granularity else []
 
         self.use_off_def_split = bool(use_off_def_split)
+        # A defender's on-court outcome is the five defenders' together: with
+        # shared credit his expected outcome is his side's defense rating, so
+        # each is moved by his share of the side's miss, not judged alone.
+        self.shared_defense_credit = bool(shared_defense_credit)
         self.scale_participation_weights = bool(scale_participation_weights)
         self.auto_scale_participation_weights = bool(auto_scale_participation_weights)
         self._participation_weight_max: float | None = None
@@ -590,6 +595,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 "auto_scale_defense_performance": self.auto_scale_defense_performance,
                 "defense_performance_weights": bool(self.defense_performance_weights),
                 "defense_lower_is_better": self.defense_lower_is_better,
+                "shared_defense_credit": self.shared_defense_credit,
                 "start_defense_league_ratings": start_defense_league_ratings is not None,
                 "start_defense_league_quantile": start_defense_league_quantile is not None,
                 "start_defense_newcomer_experience_games": start_defense_newcomer_experience_games
@@ -1666,6 +1672,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             PerformancePredictor | Literal["difference", "mean", "ignore_opponent"] | None
         ) = None,
         use_off_def_split: bool = True,
+        shared_defense_credit: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
         confidence_days_ago_multiplier: float = 0.06,
@@ -1758,6 +1765,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             auto_scale_performance=False,
             performance_predictor="difference",
             use_off_def_split=use_off_def_split,
+            shared_defense_credit=shared_defense_credit,
             rating_change_multiplier_offense=required_update_multiplier(
                 rating_change_multiplier_offense, "rating_change_multiplier_offense"
             ),
@@ -2862,6 +2870,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         owns_state = kwargs["off_ratings"] is self._array_player_state.off_rating
         result = run_historical_rating_kernel(
             **kwargs,
+            shared_defense_credit=self.shared_defense_credit,
             confidence_shock=self._confidence_shock(kwargs["extra_values"]),
             population_anchor=self._kernel_population_anchor(continuing=owns_state),
             teammate_feature_column=self._computed_feature_column(),
@@ -2980,6 +2989,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state = self._new_encoded_rating_state(prepared_input.n_players)
         reversion_state = self._new_period_reversion_state(prepared_input.n_players)
         return run_weighted_mse_loss_kernel(
+            shared_defense_credit=self.shared_defense_credit,
             compiled_predictor=self._compiled_performance_predictor,
             coefficient_values=coefficient_values,
             intercept=intercept,
@@ -5269,6 +5279,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         return super()._encoded_performance_feature_value(feature, value)
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
+        if self.shared_defense_credit:
+            raise ValueError("The staged rating kernel does not support shared_defense_credit")
         self._ensure_compiled_performance_predictor()
         if self._compiled_post_match_performance_predictor is None:
             raise RuntimeError("Post-match performance predictor was not compiled")
