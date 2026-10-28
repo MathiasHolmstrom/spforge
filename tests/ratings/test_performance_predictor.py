@@ -923,7 +923,6 @@ def test_predicted_performance_optimizer__updates_intercept():
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
-        learning_rate=0.1,
         max_iterations=3,
     )
 
@@ -959,7 +958,6 @@ def test_predicted_performance_optimizer__supports_performance_rating_generator(
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
-        learning_rate=0.01,
         max_iterations=1,
     )
 
@@ -1015,10 +1013,7 @@ def test_predicted_performance_optimizer__binomial_uses_prepared_numba_path(
     result = PredictedPerformanceOptimizer(
         gen,
         loss="binomial",
-        learning_rate=0.1,
         max_iterations=2,
-        tolerance=0.0,
-        backtracking_steps=1,
     ).optimize(df)
 
     assert result.loss_history
@@ -1071,10 +1066,7 @@ def test_predicted_performance_optimizer__fit_features_freezes_excluded_coeffici
 
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
-        learning_rate=0.05,
         max_iterations=5,
-        tolerance=0.0,
-        backtracking_steps=1,
         fit_features=["player_rating"],
     )
     result = optimizer.optimize(df)
@@ -1118,7 +1110,6 @@ def test_predicted_performance_optimizer__fit_intercept_false_keeps_intercept():
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
-        learning_rate=0.1,
         max_iterations=3,
         fit_intercept=False,
     )
@@ -1137,10 +1128,7 @@ def test_predicted_performance_optimizer__fit_features_respected_in_prepared_pat
 
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
-        learning_rate=0.01,
         max_iterations=4,
-        tolerance=0.0,
-        backtracking_steps=1,
         fit_features=["player_rating"],
         fit_intercept=False,
     )
@@ -1470,7 +1458,7 @@ def test_predicted_performance_optimizer__uses_encoded_sample_path(monkeypatch):
         "enable_prediction_sample_collection",
         fail_sample_dict_collection,
     )
-    optimizer = PredictedPerformanceOptimizer(gen, learning_rate=0.01, max_iterations=1)
+    optimizer = PredictedPerformanceOptimizer(gen, max_iterations=1)
 
     result = optimizer.optimize(df)
 
@@ -1509,7 +1497,6 @@ def test_predicted_performance_optimizer__uses_target_model_derivative():
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
-        learning_rate=0.05,
         max_iterations=4,
     )
 
@@ -1545,14 +1532,8 @@ def test_predicted_performance_optimizer__uses_loss_specific_defaults():
     weighted_mse = PredictedPerformanceOptimizer(gen)
     binomial = PredictedPerformanceOptimizer(gen, loss="binomial")
 
-    assert weighted_mse.learning_rate == pytest.approx(0.01)
     assert weighted_mse.max_iterations == 25
-    assert weighted_mse.tolerance == pytest.approx(1e-6)
-    assert weighted_mse.backtracking_steps == 3
-    assert binomial.learning_rate == pytest.approx(50.0)
     assert binomial.max_iterations == 50
-    assert binomial.tolerance == pytest.approx(1e-10)
-    assert binomial.backtracking_steps == 8
 
 
 def test_predicted_performance_optimizer__keeps_best_loss_with_aggressive_step():
@@ -1581,9 +1562,7 @@ def test_predicted_performance_optimizer__keeps_best_loss_with_aggressive_step()
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
-        learning_rate=100.0,
         max_iterations=5,
-        backtracking_steps=0,
     )
 
     result = optimizer.optimize(df)
@@ -1662,7 +1641,6 @@ def test_predicted_performance_optimizer__learns_context_feature_coefficient():
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
-        learning_rate=0.2,
         max_iterations=8,
     )
 
@@ -1706,7 +1684,6 @@ def test_predicted_performance_optimizer__refines_prefit_context_coefficient():
     )
     optimizer = PredictedPerformanceOptimizer(
         rating_generator=gen,
-        learning_rate=0.01,
         max_iterations=2,
     )
 

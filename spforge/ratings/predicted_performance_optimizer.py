@@ -22,16 +22,9 @@ from spforge.ratings.player_performance_predictor import (
 _RATING_STATE_TERMS = PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES | COMPUTED_PERFORMANCE_FEATURES
 
 OptimizerLoss = Literal["weighted_mse", "binomial"]
-PredictionSamples = list[PredictedPerformanceSample] | PredictedPerformanceSampleBatch
 _PROBABILITY_EPSILON = 1e-12
-_WEIGHTED_MSE_LEARNING_RATE = 0.01
 _WEIGHTED_MSE_MAX_ITERATIONS = 25
-_WEIGHTED_MSE_TOLERANCE = 1e-6
-_WEIGHTED_MSE_BACKTRACKING_STEPS = 3
-_BINOMIAL_LEARNING_RATE = 50.0
 _BINOMIAL_MAX_ITERATIONS = 50
-_BINOMIAL_TOLERANCE = 1e-10
-_BINOMIAL_BACKTRACKING_STEPS = 8
 
 
 @runtime_checkable
@@ -94,15 +87,9 @@ class PredictedPerformanceOptimizer:
     def __init__(
         self,
         rating_generator: Any,
-        learning_rate: float | None = None,
         l2_penalty: float = 0.0,
         max_iterations: int | None = None,
-        tolerance: float | None = None,
         sample_target: str = "offense",
-        patience: int = 2,
-        max_gradient_norm: float = 1.0,
-        backtracking_steps: int | None = None,
-        backtracking_factor: float = 0.5,
         loss: OptimizerLoss = "weighted_mse",
         fit_features: list[str] | None = None,
         fit_intercept: bool = True,
@@ -113,43 +100,17 @@ class PredictedPerformanceOptimizer:
         self.loss = loss
         self.fit_features = list(fit_features) if fit_features is not None else None
         self.fit_intercept = bool(fit_intercept)
-        self.learning_rate = (
-            float(learning_rate) if learning_rate is not None else self._default_learning_rate(loss)
-        )
         self.l2_penalty = l2_penalty
         self.max_iterations = (
             max_iterations if max_iterations is not None else self._default_max_iterations(loss)
         )
-        self.tolerance = (
-            float(tolerance) if tolerance is not None else self._default_tolerance(loss)
-        )
         self.sample_target = sample_target
-        self.patience = patience
-        self.max_gradient_norm = max_gradient_norm
-        self.backtracking_steps = (
-            backtracking_steps
-            if backtracking_steps is not None
-            else self._default_backtracking_steps(loss)
-        )
-        self.backtracking_factor = backtracking_factor
-        if self.learning_rate <= 0:
-            raise ValueError("learning_rate must be positive")
         if self.l2_penalty < 0:
             raise ValueError("l2_penalty must be non-negative")
         if self.max_iterations < 1:
             raise ValueError("max_iterations must be positive")
-        if self.tolerance < 0:
-            raise ValueError("tolerance must be non-negative")
         if self.sample_target != "offense":
             raise ValueError("Only offense predicted performance optimization is supported")
-        if self.patience < 0:
-            raise ValueError("patience must be non-negative")
-        if self.max_gradient_norm <= 0:
-            raise ValueError("max_gradient_norm must be positive")
-        if self.backtracking_steps < 0:
-            raise ValueError("backtracking_steps must be non-negative")
-        if not 0 < self.backtracking_factor < 1:
-            raise ValueError("backtracking_factor must be between 0 and 1")
 
     def optimize(self, df: IntoFrameT) -> PredictedPerformanceOptimizationResult:
         coefficient_fit_generator = getattr(
@@ -198,7 +159,6 @@ class PredictedPerformanceOptimizer:
                 predictor_state = self._copy_predictor_state(predictor)
             else:
                 loss, _, pass_predictor = self._evaluate(
-                    df=df,
                     working_generator=working_generator,
                     prepared_sample_input=prepared_sample_input,
                     coefficients=coefficients,
@@ -221,102 +181,15 @@ class PredictedPerformanceOptimizer:
                 n_iterations=1,
                 rating_generator=result_generator,
             )
-        if self.loss == "weighted_mse":
-            return self._optimize_prepared_weighted_mse(
-                working_generator=working_generator,
-                prepared_sample_input=prepared_sample_input,
-                coefficients=coefficients,
-                intercept=intercept,
-                predictor=predictor,
-            )
-        loss_history: list[float] = []
-        best_loss = math.inf
-        best_coefficients = dict(coefficients)
-        best_intercept = float(intercept)
-        best_predictor_state: dict[str, Any] | None = None
-        previous_loss: float | None = None
-        no_improvement_count = 0
-
-        for iteration in range(self.max_iterations):
-            loss, samples, pass_predictor = self._evaluate(
-                df=df,
-                working_generator=working_generator,
-                prepared_sample_input=prepared_sample_input,
-                coefficients=coefficients,
-                intercept=intercept,
-            )
-            loss_history.append(loss)
-
-            if loss < best_loss - self.tolerance:
-                best_loss = loss
-                best_coefficients = dict(coefficients)
-                best_intercept = float(intercept)
-                best_predictor_state = self._copy_predictor_state(pass_predictor)
-                no_improvement_count = 0
-            elif iteration > 0:
-                no_improvement_count += 1
-
-            if previous_loss is not None and abs(previous_loss - loss) <= self.tolerance:
-                break
-            previous_loss = loss
-            if self.patience and no_improvement_count >= self.patience:
-                break
-
-            coefficient_gradients, intercept_gradient = self._gradients(
-                samples=samples,
-                coefficients=coefficients,
-                predictor=pass_predictor,
-            )
-            coefficient_gradients, intercept_gradient = self._clip_gradients(
-                coefficient_gradients,
-                intercept_gradient,
-            )
-
-            accepted = False
-            for step in range(self.backtracking_steps + 1):
-                step_learning_rate = self.learning_rate * (self.backtracking_factor**step)
-                candidate_coefficients, candidate_intercept = self._apply_gradients(
-                    coefficients=coefficients,
-                    intercept=intercept,
-                    coefficient_gradients=coefficient_gradients,
-                    intercept_gradient=intercept_gradient,
-                    learning_rate=step_learning_rate,
-                )
-                candidate_loss, _, _ = self._evaluate(
-                    df=df,
-                    working_generator=working_generator,
-                    prepared_sample_input=prepared_sample_input,
-                    coefficients=candidate_coefficients,
-                    intercept=candidate_intercept,
-                )
-                if candidate_loss <= loss - self.tolerance:
-                    coefficients = candidate_coefficients
-                    intercept = candidate_intercept
-                    accepted = True
-                    break
-
-            if not accepted:
-                break
-
-        result_generator = copy.deepcopy(self.rating_generator)
-        result_predictor = self._ensure_performance_predictor(result_generator)
-        result_predictor.coefficients = dict(best_coefficients)
-        result_predictor.intercept = float(best_intercept)
-        if best_predictor_state is not None:
-            self._restore_predictor_state(result_predictor, best_predictor_state)
-        result_predictor.fit_features = []
-        result_predictor._target_model_explicit = False
-        self._retain_learned_calibration(result_generator, working_generator)
-
-        return PredictedPerformanceOptimizationResult(
-            coefficients=best_coefficients,
-            intercept=best_intercept,
-            loss_history=loss_history,
-            n_iterations=len(loss_history),
-            rating_generator=result_generator,
+        return self._optimize_replayed(
+            working_generator=working_generator,
+            prepared_sample_input=prepared_sample_input,
+            coefficients=coefficients,
+            intercept=intercept,
+            predictor=predictor,
         )
 
-    def _optimize_prepared_weighted_mse(
+    def _optimize_replayed(
         self,
         *,
         working_generator: PreparedPredictionSampleBatchCollector,
@@ -394,13 +267,14 @@ class PredictedPerformanceOptimizer:
 
         loss_history: list[float] = []
 
-        # The coefficients also steer every rating update, so the loss is
-        # minimized over the complete chronological replay. Its analytic
-        # gradient holds the ratings fixed and can point uphill (for example
-        # an opponent-defense term the passer and defender updates absorb),
-        # leaving the fit at its start. The finite-difference gradient below
-        # differentiates the true replayed loss instead, and reaches the
-        # optimum of a derivative-free search in a fraction of its replays.
+        # The coefficients also steer every rating update, so the loss (squared
+        # error or binomial) is minimized over the complete chronological
+        # replay. A gradient that holds the ratings fixed can point uphill (for
+        # example an opponent-defense term the passer and defender updates
+        # absorb) and leave the fit at its start. The finite-difference
+        # gradient below differentiates the true replayed loss instead, and
+        # reaches the optimum of a derivative-free search in a fraction of its
+        # replays.
         evaluated: dict[bytes, float] = {}
 
         def objective(values: np.ndarray) -> float:
@@ -408,9 +282,10 @@ class PredictedPerformanceOptimizer:
             if key in evaluated:
                 return evaluated[key]
             resolved_coefficients, resolved_intercept = unpack(values)
-            loss = self._evaluate_prepared_weighted_mse_loss(
+            loss = self._replayed_loss(
                 working_generator=working_generator,
                 prepared_sample_input=prepared_sample_input,
+                feature_names=feature_names,
                 coefficient_values=resolved_coefficients,
                 intercept=resolved_intercept,
             )
@@ -624,6 +499,31 @@ class PredictedPerformanceOptimizer:
             bounds.append((None, None))
         return bounds
 
+    def _replayed_loss(
+        self,
+        *,
+        working_generator: PreparedPredictionSampleBatchCollector,
+        prepared_sample_input: Any,
+        feature_names: tuple[str, ...],
+        coefficient_values: np.ndarray,
+        intercept: float,
+    ) -> float:
+        """The loss of a complete chronological replay with these coefficients steering every update."""
+        if self.loss == "weighted_mse":
+            return self._evaluate_prepared_weighted_mse_loss(
+                working_generator=working_generator,
+                prepared_sample_input=prepared_sample_input,
+                coefficient_values=coefficient_values,
+                intercept=intercept,
+            )
+        loss, _, _ = self._evaluate(
+            working_generator=working_generator,
+            prepared_sample_input=prepared_sample_input,
+            coefficients=dict(zip(feature_names, coefficient_values.tolist(), strict=True)),
+            intercept=intercept,
+        )
+        return loss
+
     def _evaluate_prepared_weighted_mse_loss(
         self,
         *,
@@ -648,55 +548,22 @@ class PredictedPerformanceOptimizer:
             )
         )
 
-    def _clip_gradient_arrays(
-        self,
-        coefficient_gradients: np.ndarray,
-        intercept_gradient: float,
-    ) -> tuple[np.ndarray, float]:
-        norm = math.sqrt(
-            float(np.dot(coefficient_gradients, coefficient_gradients))
-            + (intercept_gradient * intercept_gradient)
-        )
-        if norm <= self.max_gradient_norm:
-            return coefficient_gradients, intercept_gradient
-        scale = self.max_gradient_norm / norm
-        return coefficient_gradients * scale, intercept_gradient * scale
-
-    @staticmethod
-    def _default_learning_rate(loss: OptimizerLoss) -> float:
-        if loss == "binomial":
-            return _BINOMIAL_LEARNING_RATE
-        return _WEIGHTED_MSE_LEARNING_RATE
-
     @staticmethod
     def _default_max_iterations(loss: OptimizerLoss) -> int:
         if loss == "binomial":
             return _BINOMIAL_MAX_ITERATIONS
         return _WEIGHTED_MSE_MAX_ITERATIONS
 
-    @staticmethod
-    def _default_tolerance(loss: OptimizerLoss) -> float:
-        if loss == "binomial":
-            return _BINOMIAL_TOLERANCE
-        return _WEIGHTED_MSE_TOLERANCE
-
-    @staticmethod
-    def _default_backtracking_steps(loss: OptimizerLoss) -> int:
-        if loss == "binomial":
-            return _BINOMIAL_BACKTRACKING_STEPS
-        return _WEIGHTED_MSE_BACKTRACKING_STEPS
-
     def _evaluate(
         self,
         *,
-        df: IntoFrameT,
         working_generator: Any,
         prepared_sample_input: Any,
         coefficients: dict[str, float],
         intercept: float,
     ) -> tuple[
         float,
-        PredictionSamples,
+        PredictedPerformanceSampleBatch,
         PerformancePredictor,
     ]:
         if prepared_sample_input is None or not isinstance(
@@ -753,17 +620,7 @@ class PredictedPerformanceOptimizer:
             )
         )
 
-    def _loss(
-        self,
-        samples: PredictionSamples,
-    ) -> float:
-        if isinstance(samples, PredictedPerformanceSampleBatch):
-            return self._batch_loss(samples)
-        if self.loss == "binomial":
-            return self._binomial_loss(samples)
-        return self._weighted_mse_loss(samples)
-
-    def _batch_loss(self, samples: PredictedPerformanceSampleBatch) -> float:
+    def _loss(self, samples: PredictedPerformanceSampleBatch) -> float:
         if self.loss == "binomial":
             return self._batch_binomial_loss(samples)
         return self._batch_weighted_mse_loss(samples)
@@ -790,200 +647,6 @@ class PredictedPerformanceOptimizer:
         log_likelihood = successes * np.log(predictions) + failures * np.log(1.0 - predictions)
         exposure_sum = float(np.sum(samples.weights))
         return float(-np.sum(log_likelihood) / exposure_sum) if exposure_sum else math.inf
-
-    @staticmethod
-    def _weighted_mse_loss(samples: list[PredictedPerformanceSample]) -> float:
-        weighted_error_sum = 0.0
-        weight_sum = 0.0
-        for sample in samples:
-            error = float(sample.prediction) - float(sample.target)
-            weight = float(sample.weight)
-            weighted_error_sum += weight * error * error
-            weight_sum += weight
-        return weighted_error_sum / weight_sum if weight_sum else math.inf
-
-    @staticmethod
-    def _binomial_loss(samples: list[PredictedPerformanceSample]) -> float:
-        log_likelihood_sum = 0.0
-        exposure_sum = 0.0
-        for sample in samples:
-            exposure = float(sample.weight)
-            target = float(sample.target)
-            if target < 0.0 or target > 1.0:
-                raise ValueError("binomial loss requires target rates between 0 and 1")
-            prediction = float(
-                np.clip(sample.prediction, _PROBABILITY_EPSILON, 1.0 - _PROBABILITY_EPSILON)
-            )
-            successes = exposure * target
-            failures = exposure * (1.0 - target)
-            log_likelihood_sum += successes * math.log(prediction)
-            log_likelihood_sum += failures * math.log(1.0 - prediction)
-            exposure_sum += exposure
-        return -log_likelihood_sum / exposure_sum if exposure_sum else math.inf
-
-    def _gradients(
-        self,
-        *,
-        samples: PredictionSamples,
-        coefficients: dict[str, float],
-        predictor: PerformancePredictor,
-    ) -> tuple[dict[str, float], float]:
-        if isinstance(samples, PredictedPerformanceSampleBatch):
-            return self._batch_gradients(
-                samples=samples,
-                coefficients=coefficients,
-                predictor=predictor,
-            )
-
-        gradients: dict[str, float] = {}
-        intercept_gradient = 0.0
-        weight_sum = 0.0
-
-        for sample in samples:
-            prediction = float(sample.prediction)
-            target = float(sample.target)
-            derivative = predictor._prediction_derivative(sample.features)
-            weight = float(sample.weight)
-            weight_sum += weight
-            sample_gradient = self._sample_gradient(
-                prediction=prediction,
-                target=target,
-                derivative=derivative,
-            )
-            intercept_gradient += weight * sample_gradient
-            for feature, value in sample.features.items():
-                if feature not in coefficients:
-                    continue
-                gradients[feature] = gradients.get(feature, 0.0) + weight * sample_gradient * value
-
-        denom = weight_sum if weight_sum else 1.0
-        intercept_gradient = float(np.clip(intercept_gradient / denom, -1e6, 1e6))
-        for feature in list(gradients):
-            gradient = gradients[feature] / denom
-            gradient += 2.0 * self.l2_penalty * coefficients.get(feature, 0.0)
-            gradients[feature] = float(np.clip(gradient, -1e6, 1e6))
-
-        return gradients, intercept_gradient
-
-    def _batch_gradients(
-        self,
-        *,
-        samples: PredictedPerformanceSampleBatch,
-        coefficients: dict[str, float],
-        predictor: PerformancePredictor,
-    ) -> tuple[dict[str, float], float]:
-        coefficient_values = np.asarray(
-            [coefficients[feature] for feature in samples.feature_names],
-            dtype=np.float64,
-        )
-        scores = predictor.intercept + samples.features @ coefficient_values
-        derivatives = self._batch_prediction_derivatives(
-            predictor=predictor,
-            scores=scores,
-            predictions=samples.predictions,
-        )
-        sample_gradients = self._batch_sample_gradient(
-            predictions=samples.predictions,
-            targets=samples.targets,
-            derivatives=derivatives,
-        )
-        weighted_gradients = samples.weights * sample_gradients
-        denom = float(np.sum(samples.weights)) or 1.0
-        intercept_gradient = float(np.clip(np.sum(weighted_gradients) / denom, -1e6, 1e6))
-        raw_gradients = weighted_gradients @ samples.features / denom
-        gradients = {}
-        for feature, gradient in zip(samples.feature_names, raw_gradients, strict=True):
-            gradient = float(gradient) + 2.0 * self.l2_penalty * coefficients.get(feature, 0.0)
-            gradients[feature] = float(np.clip(gradient, -1e6, 1e6))
-        return gradients, intercept_gradient
-
-    @staticmethod
-    def _batch_prediction_derivatives(
-        *,
-        predictor: PerformancePredictor,
-        scores: np.ndarray,
-        predictions: np.ndarray,
-    ) -> np.ndarray:
-        target_model = getattr(predictor.target_model, "selected_model", predictor.target_model)
-        target_model_name = target_model.name
-        if target_model_name == "linear":
-            return np.ones(scores.shape, dtype=np.float64)
-        if target_model_name == "logistic":
-            return predictions * (1.0 - predictions)
-        if target_model_name == "log":
-            return predictions
-        if target_model_name == "log1p":
-            return np.exp(scores)
-        if target_model_name == "zero_inflated_log1p":
-            return float(target_model.nonzero_probability) * np.exp(scores)
-        return np.asarray(
-            [
-                target_model.derivative(float(score), float(prediction))
-                for score, prediction in zip(scores, predictions, strict=True)
-            ],
-            dtype=np.float64,
-        )
-
-    def _batch_sample_gradient(
-        self,
-        *,
-        predictions: np.ndarray,
-        targets: np.ndarray,
-        derivatives: np.ndarray,
-    ) -> np.ndarray:
-        if self.loss == "weighted_mse":
-            return 2.0 * (predictions - targets) * derivatives
-        if bool(np.any((targets < 0.0) | (targets > 1.0))):
-            raise ValueError("binomial loss requires target rates between 0 and 1")
-        probabilities = np.clip(predictions, _PROBABILITY_EPSILON, 1.0 - _PROBABILITY_EPSILON)
-        return (probabilities - targets) * derivatives / (probabilities * (1.0 - probabilities))
-
-    def _sample_gradient(self, *, prediction: float, target: float, derivative: float) -> float:
-        if self.loss == "weighted_mse":
-            return 2.0 * (prediction - target) * derivative
-        if target < 0.0 or target > 1.0:
-            raise ValueError("binomial loss requires target rates between 0 and 1")
-        probability = float(np.clip(prediction, _PROBABILITY_EPSILON, 1.0 - _PROBABILITY_EPSILON))
-        return (probability - target) * derivative / (probability * (1.0 - probability))
-
-    def _clip_gradients(
-        self,
-        coefficient_gradients: dict[str, float],
-        intercept_gradient: float,
-    ) -> tuple[dict[str, float], float]:
-        squared_norm = intercept_gradient * intercept_gradient
-        for gradient in coefficient_gradients.values():
-            squared_norm += gradient * gradient
-        norm = math.sqrt(squared_norm)
-        if norm <= self.max_gradient_norm:
-            return coefficient_gradients, intercept_gradient
-
-        scale = self.max_gradient_norm / norm
-        return (
-            {feature: gradient * scale for feature, gradient in coefficient_gradients.items()},
-            intercept_gradient * scale,
-        )
-
-    def _apply_gradients(
-        self,
-        *,
-        coefficients: dict[str, float],
-        intercept: float,
-        coefficient_gradients: dict[str, float],
-        intercept_gradient: float,
-        learning_rate: float,
-    ) -> tuple[dict[str, float], float]:
-        updated = dict(coefficients)
-        for feature, gradient in coefficient_gradients.items():
-            if self.fit_features is not None and feature not in self.fit_features:
-                continue
-            updated[feature] = updated.get(feature, 0.0) - learning_rate * gradient
-        new_intercept = (
-            float(intercept - learning_rate * intercept_gradient)
-            if self.fit_intercept
-            else float(intercept)
-        )
-        return updated, new_intercept
 
     @staticmethod
     def _copy_predictor_state(predictor: PerformancePredictor) -> dict[str, Any]:
