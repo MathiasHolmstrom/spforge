@@ -172,6 +172,17 @@ def test_period_derived_from_the_match_date_equals_a_declared_season_column():
     )
     served = _generator(0.5, anchor="population", period_start_month=1)
     _fit(served, history.filter(pl.col("season") < 2022).drop("season"))
+    known_only = _generator(
+        0.5,
+        anchor="population",
+        period_start_month=1,
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+    )
+    _fit(known_only, history.drop("season"))
+    contract = known_only.history_validation_contract
+    assert not {"season", "__spforge_reversion_period__"} & set(
+        contract.future_required_columns + contract.historical_only_columns
+    )
     future = history.filter(pl.col("season") == 2022).drop("perf", "opportunities", "season")
     result = pickle.loads(pickle.dumps(served)).future_transform(future)
     expected = declared.filter(pl.col("season") == 2022).sort("player")["player_off_rating_perf"]

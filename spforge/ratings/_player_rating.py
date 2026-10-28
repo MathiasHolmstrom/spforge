@@ -2095,7 +2095,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 getattr(cn, "start_rating_group", None),
                 self._start_prior_column_name,
                 self.defense_position_group_column,
-                self.rating_reversion_period_column if self.rating_reversion_enabled else None,
+                self.rating_reversion_period_column
+                if self.rating_reversion_enabled
+                and getattr(self, "rating_reversion_period_start_month", None) is None
+                else None,
                 self.rating_transition_shift_column,
             )
             if column
