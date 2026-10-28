@@ -162,6 +162,7 @@ class EncodedPredictionSampleInput:
     rating_transition_code: np.ndarray
     n_players: int
     side_leagues: tuple[Any, ...] = ()
+    projected_defense_weight: np.ndarray | None = None
 
 
 @dataclass(slots=True)
@@ -326,6 +327,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         ] = "difference",
         use_off_def_split: bool = True,
         shared_defense_credit: bool = False,
+        defense_weighted_team_rating: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
         confidence_days_ago_multiplier: float = 0.06,
@@ -462,6 +464,17 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # shared credit his expected outcome is his side's defense rating, so
         # each is moved by his share of the side's miss, not judged alone.
         self.shared_defense_credit = bool(shared_defense_credit)
+        # A side's defense rating averages its defenders by their projected
+        # defensive participation instead of by their projected offense usage.
+        self.defense_weighted_team_rating = bool(defense_weighted_team_rating)
+        if (
+            self.defense_weighted_team_rating
+            and not self.column_names.projected_defense_participation_weight
+        ):
+            raise ValueError(
+                "defense_weighted_team_rating requires "
+                "column_names.projected_defense_participation_weight"
+            )
         self.scale_participation_weights = bool(scale_participation_weights)
         self.auto_scale_participation_weights = bool(auto_scale_participation_weights)
         self._participation_weight_max: float | None = None
@@ -596,6 +609,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 "defense_performance_weights": bool(self.defense_performance_weights),
                 "defense_lower_is_better": self.defense_lower_is_better,
                 "shared_defense_credit": self.shared_defense_credit,
+                "defense_weighted_team_rating": self.defense_weighted_team_rating,
                 "start_defense_league_ratings": start_defense_league_ratings is not None,
                 "start_defense_league_quantile": start_defense_league_quantile is not None,
                 "start_defense_newcomer_experience_games": start_defense_newcomer_experience_games
@@ -1673,6 +1687,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         ) = None,
         use_off_def_split: bool = True,
         shared_defense_credit: bool = False,
+        defense_weighted_team_rating: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
         confidence_days_ago_multiplier: float = 0.06,
@@ -1766,6 +1781,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             performance_predictor="difference",
             use_off_def_split=use_off_def_split,
             shared_defense_credit=shared_defense_credit,
+            defense_weighted_team_rating=defense_weighted_team_rating,
             rating_change_multiplier_offense=required_update_multiplier(
                 rating_change_multiplier_offense, "rating_change_multiplier_offense"
             ),
@@ -2828,6 +2844,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             participation_weight=prepared_input.participation_weight,
             offense_update_prior_strength=prepared_input.offense_update_prior_strength,
             projected_participation_weight=prepared_input.projected_participation_weight,
+            projected_defense_weight=prepared_input.projected_defense_weight,
             defense_weight=prepared_input.defense_weight,
             defense_performance=prepared_input.defense_performance,
             defense_performance_valid=prepared_input.defense_performance_valid,
@@ -2865,6 +2882,18 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             )[0],
         )
         return self._run_historical_rating_kernel(**kwargs)
+
+    def _projected_defense_weight_values(self, work_df: pl.DataFrame) -> np.ndarray | None:
+        """The weights of a side's defense rating, or None when the offense
+        projection weights both sides of it."""
+        if not self.defense_weighted_team_rating:
+            return None
+        column = (
+            _SCALED_PDPW
+            if _SCALED_PDPW in work_df.columns
+            else self.column_names.projected_defense_participation_weight
+        )
+        return work_df[column].to_numpy().astype(np.float64, copy=False)
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
         owns_state = kwargs["off_ratings"] is self._array_player_state.off_rating
@@ -3010,6 +3039,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             participation_weight=prepared_input.participation_weight,
             offense_update_prior_strength=prepared_input.offense_update_prior_strength,
             projected_participation_weight=prepared_input.projected_participation_weight,
+            projected_defense_weight=prepared_input.projected_defense_weight,
             defense_weight=prepared_input.defense_weight,
             defense_performance=prepared_input.defense_performance,
             defense_performance_valid=prepared_input.defense_performance_valid,
@@ -3235,6 +3265,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             if cn.defense_participation_weight
             else None
         )
+        projected_defense_column = (
+            columns.get(_SCALED_PDPW) or columns.get(cn.projected_defense_participation_weight)
+            if self.defense_weighted_team_rating
+            else None
+        )
         defense_performance_column = (
             columns.get(self.defense_performance_column)
             if self.defense_performance_column
@@ -3261,6 +3296,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         participation_values = np.empty(n_rows, dtype=np.float64)
         offense_prior_values = np.full(n_rows, math.nan, dtype=np.float64)
         projected_participation_values = np.empty(n_rows, dtype=np.float64)
+        projected_defense_values = np.empty(n_rows, dtype=np.float64)
         defense_weight_values = np.empty(n_rows, dtype=np.float64)
         defense_performance_values = np.empty(n_rows, dtype=np.float64)
         defense_performance_valid_values = np.empty(n_rows, dtype=np.bool_)
@@ -3350,6 +3386,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                             offense_prior_column[index]
                         )
                     projected_participation_values[occurrence_position] = ppw
+                    projected_defense_values[occurrence_position] = (
+                        ppw
+                        if projected_defense_column is None
+                        or projected_defense_column[index] is None
+                        else float(projected_defense_column[index])
+                    )
                     defense_weight_values[occurrence_position] = dpw
 
                     def_perf = math.nan
@@ -3405,6 +3447,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             participation_weight=participation_values,
             offense_update_prior_strength=offense_prior_values,
             projected_participation_weight=projected_participation_values,
+            projected_defense_weight=projected_defense_values,
             defense_weight=defense_weight_values,
             defense_performance=defense_performance_values,
             defense_performance_valid=defense_performance_valid_values,
@@ -3732,6 +3775,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 spans.side_starts,
                 spans.side_lengths,
             ),
+            projected_defense_weight=self._projected_defense_weight_values(work_df),
         )
 
     def _encoded_player_league_indices(
@@ -4004,6 +4048,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             participation_weight=participation_values,
             offense_update_prior_strength=offense_prior_values,
             projected_participation_weight=projected_participation_values,
+            projected_defense_weight=self._projected_defense_weight_values(work_df),
             defense_weight=defense_weight_values,
             defense_performance=defense_performance_values,
             defense_performance_valid=defense_performance_valid_values,
@@ -4312,6 +4357,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             ),
             projected_participation_weight=np.asarray(
                 projected_participation_values, dtype=np.float64
+            ),
+            projected_defense_weight=(
+                np.asarray(defense_weight_values, dtype=np.float64)
+                if self.defense_weighted_team_rating
+                else None
             ),
             defense_weight=np.asarray(defense_weight_values, dtype=np.float64),
             defense_performance=np.asarray(defense_performance_values, dtype=np.float64),
@@ -5279,8 +5329,11 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         return super()._encoded_performance_feature_value(feature, value)
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
-        if self.shared_defense_credit:
-            raise ValueError("The staged rating kernel does not support shared_defense_credit")
+        if self.shared_defense_credit or self.defense_weighted_team_rating:
+            raise ValueError(
+                "The staged rating kernel does not support shared_defense_credit "
+                "or defense_weighted_team_rating"
+            )
         self._ensure_compiled_performance_predictor()
         if self._compiled_post_match_performance_predictor is None:
             raise RuntimeError("Post-match performance predictor was not compiled")

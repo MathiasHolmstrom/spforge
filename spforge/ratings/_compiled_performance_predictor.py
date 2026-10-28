@@ -927,6 +927,7 @@ def run_weighted_mse_loss_kernel(
     teammate_population: np.ndarray | None = None,
     teammate_log: bool = True,
     shared_defense_credit: bool = False,
+    projected_defense_weight: np.ndarray | None = None,
 ) -> float:
     side_leagues, current_leagues = _league_propagation_arrays(
         side_league_indices, player_current_league, off_ratings.shape[0]
@@ -958,6 +959,11 @@ def run_weighted_mse_loss_kernel(
         participation_weight,
         offense_update_prior_strength,
         projected_participation_weight,
+        (
+            projected_participation_weight
+            if projected_defense_weight is None
+            else projected_defense_weight
+        ),
         defense_weight,
         defense_performance,
         defense_performance_valid,
@@ -1121,6 +1127,7 @@ def run_historical_rating_kernel(
     teammate_population: np.ndarray | None = None,
     teammate_log: bool = True,
     shared_defense_credit: bool = False,
+    projected_defense_weight: np.ndarray | None = None,
 ) -> HistoricalRatingKernelResult:
     side_leagues, current_leagues = _league_propagation_arrays(
         side_league_indices, player_current_league, off_ratings.shape[0]
@@ -1175,6 +1182,11 @@ def run_historical_rating_kernel(
         participation_weight,
         offense_update_prior_strength,
         projected_participation_weight,
+        (
+            projected_participation_weight
+            if projected_defense_weight is None
+            else projected_defense_weight
+        ),
         defense_weight,
         defense_performance,
         defense_performance_valid,
@@ -1450,6 +1462,7 @@ def _run_weighted_mse_direct_kernel(
     participation_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
     projected_participation_weight: np.ndarray,
+    projected_defense_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
@@ -1813,6 +1826,7 @@ def _run_weighted_mse_direct_kernel(
             side_lengths,
             player_indices,
             projected_participation_weight,
+            projected_defense_weight,
             off_ratings,
             def_ratings,
             use_off_def_split,
@@ -1824,6 +1838,7 @@ def _run_weighted_mse_direct_kernel(
             side_lengths,
             player_indices,
             projected_participation_weight,
+            projected_defense_weight,
             off_ratings,
             def_ratings,
             use_off_def_split,
@@ -2328,6 +2343,7 @@ def _run_weighted_mse_loss_kernel(
     participation_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
     projected_participation_weight: np.ndarray,
+    projected_defense_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
@@ -2425,6 +2441,7 @@ def _run_weighted_mse_loss_kernel(
         participation_weight,
         offense_update_prior_strength,
         projected_participation_weight,
+        projected_defense_weight,
         defense_weight,
         defense_performance,
         defense_performance_valid,
@@ -2961,6 +2978,7 @@ def _side_team_rating(
     side_lengths: np.ndarray,
     player_indices: np.ndarray,
     projected_participation_weight: np.ndarray,
+    projected_defense_weight: np.ndarray,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     use_off_def_split: bool,
@@ -2971,21 +2989,26 @@ def _side_team_rating(
     off_sum = 0.0
     def_sum = 0.0
     weight_sum = 0.0
+    def_weight_sum = 0.0
     for item in range(length):
         occurrence_index = start + item
         player_index = player_indices[occurrence_index]
         weight = 1.0
+        def_weight = 1.0
         if use_projected_participation_weight:
             weight = projected_participation_weight[occurrence_index]
+            def_weight = projected_defense_weight[occurrence_index]
         off_sum += off_ratings[player_index] * weight
+        weight_sum += weight
         if use_off_def_split:
-            def_sum += def_ratings[player_index] * weight
+            def_sum += def_ratings[player_index] * def_weight
+            def_weight_sum += def_weight
         else:
             def_sum += off_ratings[player_index] * weight
-        weight_sum += weight
-    if weight_sum <= 0.0:
-        return 0.0, 0.0
-    return off_sum / weight_sum, def_sum / weight_sum
+            def_weight_sum += weight
+    off_rating = off_sum / weight_sum if weight_sum > 0.0 else 0.0
+    def_rating = def_sum / def_weight_sum if def_weight_sum > 0.0 else 0.0
+    return off_rating, def_rating
 
 
 @njit(cache=True)
@@ -3656,6 +3679,7 @@ def _run_staged_historical_rating_kernel(
             side_lengths,
             player_indices,
             projected_participation_weight,
+            projected_participation_weight,
             off_ratings,
             def_ratings,
             use_off_def_split,
@@ -3666,6 +3690,7 @@ def _run_staged_historical_rating_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            projected_participation_weight,
             projected_participation_weight,
             off_ratings,
             def_ratings,
@@ -4081,6 +4106,7 @@ def _run_staged_historical_rating_kernel(
             side_lengths,
             player_indices,
             projected_participation_weight,
+            projected_participation_weight,
             off_ratings,
             def_ratings,
             use_off_def_split,
@@ -4091,6 +4117,7 @@ def _run_staged_historical_rating_kernel(
             side_starts,
             side_lengths,
             player_indices,
+            projected_participation_weight,
             projected_participation_weight,
             off_ratings,
             def_ratings,
@@ -4338,6 +4365,7 @@ def _run_historical_rating_kernel(
     participation_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
     projected_participation_weight: np.ndarray,
+    projected_defense_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
@@ -4724,6 +4752,7 @@ def _run_historical_rating_kernel(
             side_lengths,
             player_indices,
             projected_participation_weight,
+            projected_defense_weight,
             off_ratings,
             def_ratings,
             use_off_def_split,
@@ -4735,6 +4764,7 @@ def _run_historical_rating_kernel(
             side_lengths,
             player_indices,
             projected_participation_weight,
+            projected_defense_weight,
             off_ratings,
             def_ratings,
             use_off_def_split,
