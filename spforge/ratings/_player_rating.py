@@ -101,8 +101,10 @@ _MAX_PRIOR_GAIN_GAMES = 1000
 
 _MIN_CALIBRATION_SAMPLES = 100
 # Output roles for readable rating columns of a non-linear target: offense and
-# defense ratings become expected performance against an average opponent,
-# differences become ratios and means are mapped through the inverse link.
+# defense ratings become expected performance against an average opponent and
+# means are mapped through the inverse link. Differences stay score
+# differences (a log ratio or log-odds difference): antisymmetric, so a
+# pass-through of one side's difference is the other side's negated.
 _OFFENSE_RATING_OUTPUTS = frozenset(
     {
         str(RatingKnownFeatures.PLAYER_RATING),
@@ -124,22 +126,21 @@ _DEFENSE_RATING_OUTPUTS = frozenset(
         str(RatingUnknownFeatures.OPPONENT_RATING),
     }
 )
-_RATIO_RATING_OUTPUTS = frozenset(
-    {
-        str(RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_FROM_TEAM_PROJECTED),
-        str(RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED),
-        str(RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED),
-        str(RatingUnknownFeatures.TEAM_RATING_DIFFERENCE),
-        str(RatingUnknownFeatures.PLAYER_RATING_DIFFERENCE),
-        str(RatingUnknownFeatures.PLAYER_RATING_DIFFERENCE_FROM_TEAM),
-        str(RatingUnknownFeatures.PLAYER_RATING_CHANGE),
-    }
-)
 _MEAN_RATING_OUTPUTS = frozenset(
     {
         str(RatingKnownFeatures.RATING_MEAN_PROJECTED),
         str(RatingKnownFeatures.PLAYER_OPPONENT_MEAN_PROJECTED),
         str(RatingUnknownFeatures.RATING_MEAN),
+    }
+)
+_LOG_RATING_TERMS = frozenset(
+    {
+        "log_player_rating",
+        "log_team_rating",
+        "log_opponent_team_rating",
+        "log_opponent_rating",
+        "log_rating_mean",
+        "log_teammates_rating",
     }
 )
 _BUILT_IN_PERFORMANCE_FEATURES = {
@@ -1561,16 +1562,13 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         for feature in (
             *_OFFENSE_RATING_OUTPUTS,
             *_DEFENSE_RATING_OUTPUTS,
-            *_RATIO_RATING_OUTPUTS,
             *_MEAN_RATING_OUTPUTS,
         ):
             column = self._suffix(feature)
             if column not in columns or column not in df.columns:
                 continue
             values = df[column].cast(pl.Float64).fill_null(float("nan")).to_numpy()
-            if feature in _RATIO_RATING_OUTPUTS:
-                readable = np.exp(values)
-            elif feature in _MEAN_RATING_OUTPUTS:
+            if feature in _MEAN_RATING_OUTPUTS:
                 readable = compiled.inverse(values)
             else:
                 readable = compiled.readable_ratings(
@@ -4867,6 +4865,17 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 f"A {self._performance_predictor.selected_target_model} target with "
                 "use_off_def_split needs a defense_performance_column (the performance "
                 "the defense allows)"
+            )
+        log_rating_terms = sorted(
+            feature for feature in self._performance_features if feature in _LOG_RATING_TERMS
+        )
+        if log_rating_terms and self._performance_predictor.selected_target_model != "linear":
+            # A non-linear target's ratings already live on its score scale and
+            # may be negative; their log is not a rate.
+            raise ValueError(
+                f"{log_rating_terms} take the log of ratings that a "
+                f"{self._performance_predictor.selected_target_model} target learns on "
+                "its score scale; use the plain rating terms"
             )
         if self._performance_predictor.sigmoid and (
             finite_perf.max() > 1.02 or finite_perf.min() < -0.02
