@@ -1504,9 +1504,10 @@ def test_predicted_performance_optimizer__uses_target_model_derivative():
 
     result = optimizer.optimize(df)
 
-    initial_prediction = np.sqrt(5.0 * 9.0) - 1.0
-    assert result.loss_history[0] == pytest.approx(4.0 + (initial_prediction - 6.0) ** 2)
-    assert 4.0 <= result.loss_history[-1] < result.loss_history[0]
+    # The score-scale fit matches the target mean (6), not the geometric mean
+    # a least-squares fit on log1p(target) gives, so it starts at the optimum.
+    assert result.loss_history[0] == pytest.approx(4.0)
+    assert result.loss_history[-1] == pytest.approx(4.0)
 
 
 def test_predicted_performance_optimizer__rejects_non_offense_sample_target():

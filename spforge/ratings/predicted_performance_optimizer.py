@@ -9,6 +9,7 @@ import numpy as np
 from narwhals.typing import IntoFrameT
 from scipy.optimize import minimize
 
+from spforge.ratings._compiled_performance_predictor import NonPositiveLogPredictionError
 from spforge.ratings._player_rating import PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES
 from spforge.ratings.performance_calibration import PerformancePredictorFittedState
 from spforge.ratings.player_performance_predictor import (
@@ -282,13 +283,16 @@ class PredictedPerformanceOptimizer:
             if key in evaluated:
                 return evaluated[key]
             resolved_coefficients, resolved_intercept = unpack(values)
-            loss = self._replayed_loss(
-                working_generator=working_generator,
-                prepared_sample_input=prepared_sample_input,
-                feature_names=feature_names,
-                coefficient_values=resolved_coefficients,
-                intercept=resolved_intercept,
-            )
+            try:
+                loss = self._replayed_loss(
+                    working_generator=working_generator,
+                    prepared_sample_input=prepared_sample_input,
+                    feature_names=feature_names,
+                    coefficient_values=resolved_coefficients,
+                    intercept=resolved_intercept,
+                )
+            except NonPositiveLogPredictionError:
+                loss = math.inf
             if self.l2_penalty:
                 loss += self.l2_penalty * float(
                     np.dot(resolved_coefficients, resolved_coefficients)

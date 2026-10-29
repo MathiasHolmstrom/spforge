@@ -41,6 +41,7 @@ from spforge.ratings._base import (
     resolve_defense_update_multiplier,
 )
 from spforge.ratings._compiled_performance_predictor import (
+    _TARGET_MODEL_IDS,
     CompiledPerformancePredictor,
     HistoricalRatingKernelResult,
     MatchSideSpans,
@@ -99,6 +100,48 @@ _REVERSION_PERIOD = "__spforge_reversion_period__"
 _MAX_PRIOR_GAIN_GAMES = 1000
 
 _MIN_CALIBRATION_SAMPLES = 100
+# Output roles for readable rating columns of a non-linear target: offense and
+# defense ratings become expected performance against an average opponent,
+# differences become ratios and means are mapped through the inverse link.
+_OFFENSE_RATING_OUTPUTS = frozenset(
+    {
+        str(RatingKnownFeatures.PLAYER_RATING),
+        str(RatingKnownFeatures.PLAYER_OFF_RATING),
+        str(RatingKnownFeatures.TEAM_OFF_RATING),
+        str(RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED),
+        str(RatingKnownFeatures.OPPONENT_OFF_RATING_PROJECTED),
+        str(RatingKnownFeatures.TEAM_RATING_PROJECTED),
+        str(RatingUnknownFeatures.TEAM_RATING),
+    }
+)
+_DEFENSE_RATING_OUTPUTS = frozenset(
+    {
+        str(RatingKnownFeatures.PLAYER_DEF_RATING),
+        str(RatingKnownFeatures.TEAM_DEF_RATING),
+        str(RatingKnownFeatures.TEAM_DEF_RATING_PROJECTED),
+        str(RatingKnownFeatures.OPPONENT_DEF_RATING_PROJECTED),
+        str(RatingKnownFeatures.OPPONENT_RATING_PROJECTED),
+        str(RatingUnknownFeatures.OPPONENT_RATING),
+    }
+)
+_RATIO_RATING_OUTPUTS = frozenset(
+    {
+        str(RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_FROM_TEAM_PROJECTED),
+        str(RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED),
+        str(RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED),
+        str(RatingUnknownFeatures.TEAM_RATING_DIFFERENCE),
+        str(RatingUnknownFeatures.PLAYER_RATING_DIFFERENCE),
+        str(RatingUnknownFeatures.PLAYER_RATING_DIFFERENCE_FROM_TEAM),
+        str(RatingUnknownFeatures.PLAYER_RATING_CHANGE),
+    }
+)
+_MEAN_RATING_OUTPUTS = frozenset(
+    {
+        str(RatingKnownFeatures.RATING_MEAN_PROJECTED),
+        str(RatingKnownFeatures.PLAYER_OPPONENT_MEAN_PROJECTED),
+        str(RatingUnknownFeatures.RATING_MEAN),
+    }
+)
 _BUILT_IN_PERFORMANCE_FEATURES = {
     "player_rating",
     "log_player_rating",
@@ -1501,7 +1544,72 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         cols_to_eval = [self._suffix(c) for c in (base_known + base_unknown)]
 
         cols_to_drop = [c for c in cols_to_eval if (c in df.columns and c not in cols_to_add)]
-        return df.drop(cols_to_drop)
+        return self._readable_rating_outputs(df.drop(cols_to_drop), cols_to_add)
+
+    def _readable_rating_outputs(self, df: pl.DataFrame, columns: set[str]) -> pl.DataFrame:
+        """Express rating outputs of a non-linear target on the target scale.
+
+        Ratings are learned on the link scale; consumers read target units.
+        A linear target's link is the identity, so its outputs are unchanged.
+        """
+        compiled = self._compiled_performance_predictor
+        if compiled is None or compiled.target_model_id == _TARGET_MODEL_IDS["linear"]:
+            return df
+        average_offense = float(self.start_rating_generator.default_start_rating)
+        average_defense = float(self.defense_start_rating_generator.default_start_rating)
+        replacements = []
+        for feature in (
+            *_OFFENSE_RATING_OUTPUTS,
+            *_DEFENSE_RATING_OUTPUTS,
+            *_RATIO_RATING_OUTPUTS,
+            *_MEAN_RATING_OUTPUTS,
+        ):
+            column = self._suffix(feature)
+            if column not in columns or column not in df.columns:
+                continue
+            values = df[column].cast(pl.Float64).fill_null(float("nan")).to_numpy()
+            if feature in _RATIO_RATING_OUTPUTS:
+                readable = np.exp(values)
+            elif feature in _MEAN_RATING_OUTPUTS:
+                readable = compiled.inverse(values)
+            else:
+                readable = compiled.readable_ratings(
+                    values,
+                    opponent_rating=average_defense,
+                    as_defense=feature in _DEFENSE_RATING_OUTPUTS,
+                    own_rating=average_offense,
+                )
+            replacements.append(pl.Series(column, readable).fill_nan(None))
+        return df.with_columns(replacements) if replacements else df
+
+    def internal_ratings(self, values: np.ndarray, *, defense: bool) -> np.ndarray:
+        """The learned (link-scale) ratings behind readable rating outputs.
+
+        Exact inverse of the readable offense (``defense=False``) or defense
+        output; a linear target's outputs are already internal. The readable
+        score is affine in the rating, so two probes give its intercept and
+        slope on the link scale.
+        """
+        values = np.asarray(values, dtype=np.float64)
+        compiled = self._compiled_performance_predictor
+        if compiled is None:
+            raise ValueError("internal_ratings requires a fitted rating generator")
+        if compiled.target_model_id == _TARGET_MODEL_IDS["linear"]:
+            return values.copy()
+        if math.isfinite(compiled.min_prediction) or math.isfinite(compiled.max_prediction):
+            raise ValueError("Clamped predictions make readable ratings non-invertible")
+        link = self._performance_predictor.target_model.link
+        probes = compiled.readable_ratings(
+            np.array([0.0, 1.0]),
+            opponent_rating=float(self.defense_start_rating_generator.default_start_rating),
+            as_defense=defense,
+            own_rating=float(self.start_rating_generator.default_start_rating),
+        )
+        score_at_zero = link(float(probes[0]))
+        slope = link(float(probes[1])) - score_at_zero
+        if slope == 0.0:
+            raise ValueError("The rating does not enter its readable output")
+        return np.array([(link(float(value)) - score_at_zero) / slope for value in values])
 
     def _create_match_df(self, df: pl.DataFrame) -> pl.DataFrame:
         if len(df[self.column_names.team_id].unique()) < 2:
@@ -3644,6 +3752,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 off_confidence=off_confidence_out,
             )
             result = df.with_columns(*direct_series) if direct_series else df
+            result = self._readable_rating_outputs(result, direct_feature_cols)
             return self._remove_internal_scaled_columns(result)
 
         result = df.with_columns(
@@ -4235,6 +4344,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 off_confidence=output_arrays.off_confidence,
             )
             result = df.with_columns(*direct_series) if direct_series else df
+            result = self._readable_rating_outputs(result, direct_feature_cols)
             return self._remove_internal_scaled_columns(result)
 
         result = df.with_columns(
@@ -4744,6 +4854,20 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         finite_perf = perf.filter(perf.is_finite())
         if len(finite_perf) == 0:
             return
+        if (
+            self.use_off_def_split
+            and not self.defense_performance_column
+            and self._performance_predictor.selected_target_model
+            in ("log", "log1p", "zero_inflated_log1p")
+        ):
+            # The default defense target mirrors the opponent's performance as
+            # 1 - performance: exact for a unit-interval target (logit(1 - p) =
+            # -logit(p)), meaningless for a count or rate.
+            raise ValueError(
+                f"A {self._performance_predictor.selected_target_model} target with "
+                "use_off_def_split needs a defense_performance_column (the performance "
+                "the defense allows)"
+            )
         if self._performance_predictor.sigmoid and (
             finite_perf.max() > 1.02 or finite_perf.min() < -0.02
         ):
@@ -5016,7 +5140,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise ValueError(
                 f"Cannot fit start ratings without finite {performance_column!r} values"
             )
-        overall_mean = float(valid.select(pl.col(performance_column).mean()).item())
+        # Ratings live on the score scale: a start is the target mean mapped
+        # through the target model's link (identity for a linear target).
+        link = self._performance_predictor.target_model.link
+        overall_mean = link(float(valid.select(pl.col(performance_column).mean()).item()))
         generator.default_start_rating = overall_mean
         start_population = self._start_population_column
         if start_population and start_population in valid.columns:
@@ -5026,7 +5153,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 .iter_rows(named=True)
             )
             generator.league_ratings = {
-                row[start_population]: float(row["__performance_mean"]) for row in league_means
+                row[start_population]: link(float(row["__performance_mean"]))
+                for row in league_means
             }
         else:
             generator.league_ratings = {None: overall_mean}
