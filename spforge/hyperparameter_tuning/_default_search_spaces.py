@@ -168,6 +168,23 @@ def get_default_player_performance_rating_search_space() -> dict[str, ParamSpec]
     }
 
 
+def _non_linear_score_scale_overrides() -> dict[str, ParamSpec]:
+    # A non-linear rating learns on its link's score scale (log, logit), where
+    # one observation's error is a far larger step than in target units: the
+    # linear ranges put the tuned update speed, confidence denominator and
+    # confidence decay at their edges.
+    return {
+        "rating_change_multiplier_offense": ParamSpec(
+            param_type="float", low=0.0002, high=2.0, log=True
+        ),
+        "rating_change_multiplier_defense": ParamSpec(
+            param_type="float", low=0.0002, high=2.0, log=True
+        ),
+        "confidence_value_denom": ParamSpec(param_type="float", low=5.0, high=300.0),
+        "confidence_days_ago_multiplier": ParamSpec(param_type="float", low=0.0, high=1.0),
+    }
+
+
 def get_default_search_space(
     rating_generator: PlayerPerformanceRatingGenerator,
 ) -> dict[str, ParamSpec]:
@@ -185,6 +202,8 @@ def get_default_search_space(
     """
     if isinstance(rating_generator, PlayerPerformanceRatingGenerator):
         result = get_default_player_performance_rating_search_space()
+        if rating_generator._performance_predictor.target_model_name != "linear":
+            result.update(_non_linear_score_scale_overrides())
         if not rating_generator.use_off_def_split:
             del result["rating_change_multiplier_defense"]
         if isinstance(rating_generator, StagedPlayerPerformanceRatingGenerator):
