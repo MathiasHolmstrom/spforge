@@ -14,6 +14,15 @@
   build new data sources or request fields to work around a start problem, and
   never compensate a newcomer bias in a downstream model. A start defect is
   fixed by improving this optimization in spforge.
+- A percentile start takes the quantile of the active ratings. On a coordinate
+  whose updates are slow those ratings are mostly earlier starts, so a
+  quantile away from the median makes each newcomer class enter beyond the
+  last and the population level drifts with no evidence behind it.
+  `start_offense_earned_quantile` / `start_defense_earned_quantile` (default
+  off) take the quantile of what each active entity earned since its own
+  start and place it around the active mean: with nothing earned a newcomer
+  starts at the mean. Each entity's start is kept per side in the generator
+  (`_entity_start_values`), carried across fits; the staged kernel refuses it.
 - The population-mean anchor (`rating_mean_adjustment_enabled`, compiled in
   the historical and tuning kernels) shifts every active entity so the
   participation-weighted mean pre-match rating stays at the level the
