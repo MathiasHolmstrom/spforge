@@ -3,7 +3,11 @@ import polars as pl
 import pytest
 
 from spforge.data_structures import ColumnNames
-from spforge.ratings import PlayerPerformanceRatingGenerator, RatingKnownFeatures
+from spforge.ratings import (
+    PlayerPerformanceRatingGenerator,
+    RatingKnownFeatures,
+    _compiled_performance_predictor as kernel,
+)
 from spforge.ratings.start_rating_generator import StartRatingGenerator
 from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
@@ -350,3 +354,85 @@ def test_an_early_label_lets_a_slow_rating_learn_its_prior_start():
     assert settled == 0.0
     assert labelled >= 3
     assert probe == pytest.approx(0.7, abs=0.07)
+
+
+def _start(ratings, starts, quantile):
+    n = len(ratings)
+    return kernel._league_start_rating_numba.py_func(
+        10,
+        -1,
+        np.zeros(n, dtype=np.int64),
+        np.asarray(ratings, dtype=np.float64),
+        np.full(n, 9, dtype=np.int64),
+        0.0,
+        True,
+        quantile,
+        np.array([0, -1], dtype=np.int64),
+        5,
+        np.asarray(starts, dtype=np.float64),
+    )
+
+
+def test_earned_quantile_start_is_the_active_mean_when_nothing_was_earned():
+    # Entities that never moved from their starts carry no evidence of spread:
+    # a quantile of their ratings is a quantile of earlier starts, and a newcomer
+    # placed there makes every class enter below the last.
+    ratings = [0.0, 0.2, 0.4]
+    assert _start(ratings, [], 0.0) == pytest.approx(0.0)
+    assert _start(ratings, ratings, 0.0) == pytest.approx(0.2)
+
+
+def test_earned_quantile_start_offsets_the_active_mean_by_the_earned_spread():
+    ratings = [0.0, 0.2, 0.4]
+    starts = [0.1, 0.1, 0.1]
+    # Earned -0.1, 0.1, 0.3 (mean 0.1): the lowest earned sits 0.2 below.
+    assert _start(ratings, starts, 0.0) == pytest.approx(0.2 - 0.2)
+    assert _start(ratings, starts, 1.0) == pytest.approx(0.2 + 0.2)
+
+
+def test_earned_quantile_start_refuses_an_active_entity_without_a_start():
+    with pytest.raises(ValueError, match="no recorded start"):
+        _start([0.0, 0.2], [0.0, np.nan], 0.5)
+
+
+def _earned_rows() -> pl.DataFrame:
+    rows = []
+    for day in range(1, 16):
+        players = [("a", "A", "x", 0.9), ("b", "B", "x", 0.1)]
+        if day >= 6:
+            players.append((f"rookie{day}", "A" if day % 2 else "B", "x", 0.5))
+        rows += _daily_rows(day, players)
+    return pl.DataFrame(rows).with_columns(
+        pl.format("2021-01-{}", pl.col("date").str.slice(8, 2)).alias("date")
+    )
+
+
+def _earned_generator() -> PlayerPerformanceRatingGenerator:
+    generator = _percentile_generator()
+    generator.start_offense_earned_quantile = True
+    return generator
+
+
+def test_earned_quantile_start_future_matches_history():
+    history = _earned_rows()
+    last_day = history.filter(pl.col("game") == "g15")
+
+    full = _earned_generator()
+    calibrate_on_earlier_evidence(full, history.filter(pl.col("game") == "g1"))
+    full_rows = full.fit_transform(history).filter(pl.col("game") == "g15")
+
+    prefix = _earned_generator()
+    calibrate_on_earlier_evidence(prefix, history.filter(pl.col("game") == "g1"))
+    prefix.fit_transform(history.filter(pl.col("game") != "g15"))
+    future = prefix.future_transform(last_day.drop("perf"))
+
+    expected = dict(zip(full_rows["player"], full_rows["player_off_rating_perf"], strict=True))
+    served = dict(zip(future["player"], future["player_off_rating_perf"], strict=True))
+    assert served == pytest.approx(expected, abs=1e-12)
+    default = _percentile_generator()
+    calibrate_on_earlier_evidence(default, history.filter(pl.col("game") == "g1"))
+    default_rows = default.fit_transform(history).filter(pl.col("game") == "g15")
+    lowest = dict(zip(default_rows["player"], default_rows["player_off_rating_perf"], strict=True))
+    # The default starts the rookie at the lowest active rating; the earned
+    # start places the lowest earned change around the active mean instead.
+    assert abs(expected["rookie15"] - lowest["rookie15"]) > 0.01

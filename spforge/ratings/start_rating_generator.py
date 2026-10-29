@@ -30,11 +30,15 @@ class StartRatingGenerator:
         max_days_ago_league_entities: int = 600,
         min_match_count_team_rating: int = 2,
         newcomer_experience_games: int = 0,
+        earned_quantile: bool = False,
     ):
         self.league_ratings = league_ratings or {}
         self.default_start_rating = float(default_start_rating)
         self.use_league_quantile = bool(use_league_quantile)
         self.league_quantile = league_quantile
+        # The quantile is of what active entities earned since their own start,
+        # placed around the active mean (see the rating kernel), not of their ratings.
+        self.earned_quantile = bool(earned_quantile)
         # First day each start population was observed; percentile starts begin
         # one active window later (see _calculate_start_rating_value).
         self.population_first_days: dict[Any, int] = {}
@@ -87,6 +91,7 @@ class StartRatingGenerator:
         if state.pop("harcoded_start_rating", None) is not None:
             raise RuntimeError("Obsolete start rating state with a fixed start; rebuild the rating")
         state.setdefault("newcomer_experience_games", 0)
+        state.setdefault("earned_quantile", False)
         state.setdefault("experience_offsets", {})
         state.setdefault("prior_values", {})
         state.setdefault("prior_stats", {})

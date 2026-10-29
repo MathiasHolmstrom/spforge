@@ -80,6 +80,8 @@ def test_initialize_side_start_ratings_caches_each_side_quantile_once(monkeypatc
         np.full(5, np.nan, dtype=np.float64),
         np.full(5, np.nan, dtype=np.float64),
         True,
+        np.empty(0, dtype=np.float64),
+        np.empty(0, dtype=np.float64),
     )
 
     assert quantile_calls == 2

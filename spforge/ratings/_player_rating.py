@@ -1732,6 +1732,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         start_offense_league_quantile: float = 0.2,
         start_defense_use_league_quantile: bool | None = None,
         start_defense_league_quantile: float | None = None,
+        start_offense_earned_quantile: bool = False,
+        start_defense_earned_quantile: bool = False,
         column_names: ColumnNames | None = None,
         output_suffix: str | None = None,
         scale_participation_weights: bool = False,
@@ -1940,6 +1942,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             if start_defense_use_league_quantile is None
             else start_defense_use_league_quantile
         )
+        if start_defense_earned_quantile and not self.use_off_def_split:
+            raise ValueError(
+                "A rating without the offense/defense split has no defense start; "
+                "remove start_defense_earned_quantile"
+            )
+        self.start_offense_earned_quantile = bool(start_offense_earned_quantile)
+        self.start_defense_earned_quantile = bool(start_defense_earned_quantile)
         self._set_explicit_default_start_reference()
         self._refresh_compiled_performance_predictor()
         if calibration_state is not None:
@@ -2940,8 +2949,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
         owns_state = kwargs["off_ratings"] is self._array_player_state.off_rating
+        off_start_values, def_start_values = self._kernel_start_values(
+            kwargs["off_ratings"].shape[0], continuing=owns_state
+        )
         result = run_historical_rating_kernel(
             **kwargs,
+            off_start_values=off_start_values,
+            def_start_values=def_start_values,
             shared_defense_credit=self.shared_defense_credit,
             confidence_shock=self._confidence_shock(kwargs["extra_values"]),
             population_anchor=self._kernel_population_anchor(continuing=owns_state),
@@ -3013,9 +3027,34 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             self._performance_predictor.reference_rating, log_form=self._teammate_log_form()
         )
 
+    def _kernel_start_values(
+        self, n_players: int, *, continuing: bool
+    ) -> tuple[np.ndarray | None, np.ndarray | None]:
+        """Each entity's own start on the coordinates whose start quantile is of
+        earned ratings (None when off): the generator's own across fits, fresh
+        for scratch states. Entities not yet started hold NaN."""
+        enabled = (self.start_offense_earned_quantile, self.start_defense_earned_quantile)
+        if not any(enabled):
+            return None, None
+        saved = getattr(self, "_entity_start_values", None) if continuing else None
+        arrays: list[np.ndarray | None] = []
+        for side, on in enumerate(enabled):
+            if not on:
+                arrays.append(None)
+                continue
+            values = np.full(n_players, np.nan, dtype=np.float64)
+            if saved is not None and saved[side] is not None:
+                known = min(n_players, saved[side].shape[0])
+                values[:known] = saved[side][:known]
+            arrays.append(values)
+        if continuing:
+            self._entity_start_values = (arrays[0], arrays[1])
+        return arrays[0], arrays[1]
+
     def _reset_kernel_population_state(self) -> None:
         self._teammate_population = None
         self._population_anchor = None
+        self._entity_start_values = None
 
     def _confidence_shock(self, extra_values: np.ndarray) -> np.ndarray | None:
         """Per-row confidence reduction: each declared shock's size times its column."""
@@ -3123,6 +3162,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             teammate_feature_column=self._computed_feature_column(),
             teammate_population=self._kernel_teammate_population(continuing=False),
             teammate_log=self._teammate_log_form(),
+            **dict(
+                zip(
+                    ("off_start_values", "def_start_values"),
+                    self._kernel_start_values(state.off_ratings.shape[0], continuing=False),
+                    strict=True,
+                )
+            ),
         )
 
     def _reset_rating_state(self) -> None:
@@ -3201,6 +3247,22 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._start_use_league_quantile = enabled
         if hasattr(self, "start_rating_generator"):
             self.start_rating_generator.use_league_quantile = enabled
+
+    @property
+    def start_offense_earned_quantile(self) -> bool:
+        return bool(self.start_rating_generator.earned_quantile)
+
+    @start_offense_earned_quantile.setter
+    def start_offense_earned_quantile(self, value: bool) -> None:
+        self.start_rating_generator.earned_quantile = bool(value)
+
+    @property
+    def start_defense_earned_quantile(self) -> bool:
+        return bool(self.defense_start_rating_generator.earned_quantile)
+
+    @start_defense_earned_quantile.setter
+    def start_defense_earned_quantile(self, value: bool) -> None:
+        self.defense_start_rating_generator.earned_quantile = bool(value)
 
     @property
     def start_defense_use_league_quantile(self) -> bool:
@@ -5377,6 +5439,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
                 "The staged rating kernel does not support shared_defense_credit "
                 "or defense_weighted_team_rating"
             )
+        if self.start_offense_earned_quantile or self.start_defense_earned_quantile:
+            raise ValueError("The staged rating kernel does not support earned-quantile starts")
         self._ensure_compiled_performance_predictor()
         if self._compiled_post_match_performance_predictor is None:
             raise RuntimeError("Post-match performance predictor was not compiled")

@@ -431,6 +431,17 @@ class HistoricalRatingKernelResult:
     pre_off_confidence: np.ndarray
 
 
+def _start_value_arrays(
+    off_start_values: np.ndarray | None, def_start_values: np.ndarray | None
+) -> tuple[np.ndarray, np.ndarray]:
+    """The kernels' per-entity start values; empty arrays switch the earned-quantile start off."""
+    empty = np.empty(0, dtype=np.float64)
+    return (
+        empty if off_start_values is None else off_start_values,
+        empty if def_start_values is None else def_start_values,
+    )
+
+
 def run_staged_historical_rating_kernel(
     *,
     compiled_predictor: CompiledPerformancePredictor,
@@ -676,6 +687,7 @@ def run_staged_historical_rating_kernel(
         pool.prior_stats,
         pool.experience_offsets,
         pool.defense_experience_offsets,
+        *_start_value_arrays(kwargs.get("off_start_values"), kwargs.get("def_start_values")),
     )
     return HistoricalRatingKernelResult(
         player_indices=result[0],
@@ -929,6 +941,8 @@ def run_weighted_mse_loss_kernel(
     teammate_log: bool = True,
     shared_defense_credit: bool = False,
     projected_defense_weight: np.ndarray | None = None,
+    off_start_values: np.ndarray | None = None,
+    def_start_values: np.ndarray | None = None,
 ) -> float:
     side_leagues, current_leagues = _league_propagation_arrays(
         side_league_indices, player_current_league, off_ratings.shape[0]
@@ -1035,6 +1049,7 @@ def run_weighted_mse_loss_kernel(
         int(teammate_feature_column),
         _teammate_population_array(teammate_population, teammate_feature_column),
         bool(teammate_log),
+        *_start_value_arrays(off_start_values, def_start_values),
     )
 
 
@@ -1131,6 +1146,8 @@ def run_historical_rating_kernel(
     teammate_log: bool = True,
     shared_defense_credit: bool = False,
     projected_defense_weight: np.ndarray | None = None,
+    off_start_values: np.ndarray | None = None,
+    def_start_values: np.ndarray | None = None,
 ) -> HistoricalRatingKernelResult:
     side_leagues, current_leagues = _league_propagation_arrays(
         side_league_indices, player_current_league, off_ratings.shape[0]
@@ -1268,6 +1285,7 @@ def run_historical_rating_kernel(
         int(teammate_feature_column),
         _teammate_population_array(teammate_population, teammate_feature_column),
         bool(teammate_log),
+        *_start_value_arrays(off_start_values, def_start_values),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -1538,6 +1556,8 @@ def _run_weighted_mse_direct_kernel(
     teammate_feature_column: int,
     teammate_population: np.ndarray,
     teammate_log: bool,
+    off_start_values: np.ndarray,
+    def_start_values: np.ndarray,
 ) -> tuple[float, np.ndarray, float]:
     n_occurrences = player_indices.shape[0]
     n_matches = match_day_numbers.shape[0]
@@ -1719,6 +1739,8 @@ def _run_weighted_mse_direct_kernel(
             cached_offense_start_ratings,
             cached_defense_start_ratings,
             use_off_def_split,
+            off_start_values,
+            def_start_values,
         )
         _initialize_side_start_ratings(
             side2,
@@ -1754,6 +1776,8 @@ def _run_weighted_mse_direct_kernel(
             cached_offense_start_ratings,
             cached_defense_start_ratings,
             use_off_def_split,
+            off_start_values,
+            def_start_values,
         )
         _apply_period_reversion_for_side(
             side1,
@@ -2441,6 +2465,8 @@ def _run_weighted_mse_loss_kernel(
     teammate_feature_column: int,
     teammate_population: np.ndarray,
     teammate_log: bool,
+    off_start_values: np.ndarray,
+    def_start_values: np.ndarray,
 ) -> float:
     loss, _, _ = _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -2541,6 +2567,8 @@ def _run_weighted_mse_loss_kernel(
         teammate_feature_column,
         teammate_population,
         teammate_log,
+        off_start_values,
+        def_start_values,
     )
     return loss
 
@@ -2712,6 +2740,7 @@ def _league_start_rating_numba(
     start_league_quantile: float,
     population_first_days: np.ndarray,
     start_max_days_ago_league_entities: int,
+    start_values: np.ndarray,
 ) -> float:
     """Where a new entity of a population starts.
 
@@ -2719,6 +2748,12 @@ def _league_start_rating_numba(
     appearing in it are genuine newcomers and start at the population quantile.
     Before that, entities appear only because the history begins, so they start
     at the active mean.
+
+    With ``start_values`` (each entity's own start; empty when off) the
+    quantile is of what the active entities earned since they started, placed
+    around the active mean. Quantiles of the ratings themselves are mostly
+    earlier starts when updates are slow, so each newcomer class would enter
+    above (or below) the last and the population would drift without evidence.
     """
     count = 0
     total = 0.0
@@ -2755,14 +2790,36 @@ def _league_start_rating_numba(
         ):
             values[value_index] = off_ratings[index]
             value_index += 1
+    earned = start_values.shape[0] > 0
+    earned_total = 0.0
+    if earned:
+        value_index = 0
+        for index in range(off_last_day.shape[0]):
+            last_day = off_last_day[index]
+            in_league = league_index < 0 or player_league_indices[index] == league_index
+            if (
+                in_league
+                and last_day >= 0
+                and current_day - last_day <= start_max_days_ago_league_entities
+            ):
+                entity_start = start_values[index]
+                if not math.isfinite(entity_start):
+                    raise ValueError("An active rating entity has no recorded start rating")
+                values[value_index] -= entity_start
+                earned_total += values[value_index]
+                value_index += 1
     values.sort()
     position = start_league_quantile * (count - 1)
     lower_index = int(math.floor(position))
     upper_index = int(math.ceil(position))
     if lower_index == upper_index:
-        return values[lower_index]
-    upper_weight = position - lower_index
-    return values[lower_index] * (1.0 - upper_weight) + values[upper_index] * upper_weight
+        quantile = values[lower_index]
+    else:
+        upper_weight = position - lower_index
+        quantile = values[lower_index] * (1.0 - upper_weight) + values[upper_index] * upper_weight
+    if earned:
+        return total / count + quantile - earned_total / count
+    return quantile
 
 
 @njit(cache=True)
@@ -2828,10 +2885,13 @@ def _initialize_side_start_ratings(
     cached_offense_start_ratings: np.ndarray,
     cached_defense_start_ratings: np.ndarray,
     has_defense_state: bool,
+    off_start_values: np.ndarray,
+    def_start_values: np.ndarray,
 ) -> None:
     """Start the side's new entities. Starts read the pool arrays, the
     population state as of the start of the day, so every newcomer of a day
-    starts where a future prediction for that day would."""
+    starts where a future prediction for that day would. A side's start
+    values (empty when off) record where each entity started."""
     start = side_starts[side_index]
     length = side_lengths[side_index]
     for item in range(length):
@@ -2865,6 +2925,7 @@ def _initialize_side_start_ratings(
                     start_league_quantile,
                     start_population_first_days,
                     start_max_days_ago_league_entities,
+                    off_start_values,
                 )
             offense_start_rating = cached_offense_start_ratings[cache_index]
             prior_start = _learned_prior_start(
@@ -2875,6 +2936,8 @@ def _initialize_side_start_ratings(
             if start_experience_offsets.shape[1] > 0:
                 offense_start_rating += start_experience_offsets[cache_index, 0]
             off_ratings[player_index] = offense_start_rating
+            if off_start_values.shape[0] > 0:
+                off_start_values[player_index] = offense_start_rating
         if initialize_defense:
             if start_defense_population_first_days[cache_index] < 0:
                 start_defense_population_first_days[cache_index] = current_day
@@ -2896,11 +2959,14 @@ def _initialize_side_start_ratings(
                     start_defense_league_quantile,
                     start_defense_population_first_days,
                     start_defense_max_days_ago_league_entities,
+                    def_start_values,
                 )
             defense_start_rating = cached_defense_start_ratings[cache_index]
             if start_defense_experience_offsets.shape[1] > 0:
                 defense_start_rating += start_defense_experience_offsets[cache_index, 0]
             def_ratings[player_index] = defense_start_rating
+            if def_start_values.shape[0] > 0:
+                def_start_values[player_index] = defense_start_rating
 
 
 @njit(cache=True)
@@ -3607,6 +3673,8 @@ def _run_staged_historical_rating_kernel(
     persisted_pool_prior_stats: np.ndarray,
     persisted_pool_experience_offsets: np.ndarray,
     persisted_pool_defense_experience_offsets: np.ndarray,
+    off_start_values: np.ndarray,
+    def_start_values: np.ndarray,
 ) -> tuple[
     np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
 ]:
@@ -3775,6 +3843,8 @@ def _run_staged_historical_rating_kernel(
                 cached_offense_start_ratings,
                 cached_defense_start_ratings,
                 use_off_def_split,
+                off_start_values,
+                def_start_values,
             )
 
         side1_rating, side1_def_rating = _side_team_rating(
@@ -4548,6 +4618,8 @@ def _run_historical_rating_kernel(
     teammate_feature_column: int,
     teammate_population: np.ndarray,
     teammate_log: bool,
+    off_start_values: np.ndarray,
+    def_start_values: np.ndarray,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -4744,6 +4816,8 @@ def _run_historical_rating_kernel(
             cached_offense_start_ratings,
             cached_defense_start_ratings,
             use_off_def_split,
+            off_start_values,
+            def_start_values,
         )
         _initialize_side_start_ratings(
             side2,
@@ -4779,6 +4853,8 @@ def _run_historical_rating_kernel(
             cached_offense_start_ratings,
             cached_defense_start_ratings,
             use_off_def_split,
+            off_start_values,
+            def_start_values,
         )
 
         _apply_period_reversion_for_side(
