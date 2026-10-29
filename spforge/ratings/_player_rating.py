@@ -5151,23 +5151,44 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             )
         # Ratings live on the score scale: a start is the target mean mapped
         # through the target model's link (identity for a linear target).
-        link = self._performance_predictor.target_model.link
-        overall_mean = link(float(valid.select(pl.col(performance_column).mean()).item()))
+        overall_mean = self._start_score(
+            float(valid.select(pl.col(performance_column).mean()).item()), valid.height
+        )
         generator.default_start_rating = overall_mean
         start_population = self._start_population_column
         if start_population and start_population in valid.columns:
             league_means = (
                 valid.group_by(start_population)
-                .agg(pl.col(performance_column).mean().alias("__performance_mean"))
+                .agg(
+                    pl.col(performance_column).mean().alias("__performance_mean"),
+                    pl.len().alias("__performance_rows"),
+                )
                 .iter_rows(named=True)
             )
             generator.league_ratings = {
-                row[start_population]: link(float(row["__performance_mean"]))
+                row[start_population]: self._start_score(
+                    float(row["__performance_mean"]), int(row["__performance_rows"])
+                )
                 for row in league_means
             }
         else:
             generator.league_ratings = {None: overall_mean}
         return overall_mean
+
+    def _start_score(self, mean: float, rows: int) -> float:
+        """The link of a population's target mean.
+
+        A logit or log of a mean on the boundary (a population that never
+        scores) is infinite; the mean is held half an observation inside it
+        (the continuity correction 1 / (2 * rows)).
+        """
+        target_model = self._performance_predictor.selected_target_model
+        half_observation = 0.5 / max(rows, 1)
+        if target_model == "logistic":
+            mean = min(max(mean, half_observation), 1.0 - half_observation)
+        elif target_model == "log":
+            mean = max(mean, half_observation)
+        return self._performance_predictor.target_model.link(mean)
 
     def _set_explicit_default_start_reference(self) -> None:
         default_start = None
