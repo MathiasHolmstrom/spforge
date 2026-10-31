@@ -11,6 +11,7 @@ from narwhals.stable.v1.typing import IntoFrameT
 
 from spforge.data_structures import ColumnNames
 from spforge.feature_fit import (
+    FeatureEvidenceCutoffError,
     FeatureFitExecution,
     FeatureFitReceipt,
     FeatureFutureExecution,
@@ -340,7 +341,7 @@ class FeatureGenerator(FeatureState):
                 and self._feature_history_end is not None
                 and first_date <= self._feature_history_end
             ):
-                raise ValueError(
+                raise FeatureEvidenceCutoffError(
                     f"{type(self).__name__}: future requests must be strictly after fitted history "
                     f"({first_date!r} <= {self._feature_history_end!r}); load a cutoff-correct snapshot"
                 )
