@@ -201,9 +201,10 @@ def add_opp_team_rating(
         )
     )
 
-    # Ensure we don't create duplicate columns - use coalesce to handle existing columns
-    result = df.join(opp_map, on=group_cols, how="left", coalesce=True)
-    return result
+    # An existing output column is replaced, as the row-wise path above does.
+    return df.drop(opp_team_rating_out, strict=False).join(
+        opp_map, on=group_cols, how="left", coalesce=True
+    )
 
 
 def add_opponent_rating_projected(
