@@ -372,6 +372,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         ] = "difference",
         use_off_def_split: bool = True,
         shared_defense_credit: bool = False,
+        defense_prediction_uses_opponent_role: bool = False,
         defense_weighted_team_rating: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
@@ -509,6 +510,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # shared credit his expected outcome is his side's defense rating, so
         # each is moved by his share of the side's miss, not judged alone.
         self.shared_defense_credit = bool(shared_defense_credit)
+        self.defense_prediction_uses_opponent_role = bool(defense_prediction_uses_opponent_role)
         # A side's defense rating averages its defenders by their projected
         # defensive participation instead of by their projected offense usage.
         self.defense_weighted_team_rating = bool(defense_weighted_team_rating)
@@ -654,6 +656,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 "defense_performance_weights": bool(self.defense_performance_weights),
                 "defense_lower_is_better": self.defense_lower_is_better,
                 "shared_defense_credit": self.shared_defense_credit,
+                "defense_prediction_uses_opponent_role": self.defense_prediction_uses_opponent_role,
                 "defense_weighted_team_rating": self.defense_weighted_team_rating,
                 "start_defense_league_ratings": start_defense_league_ratings is not None,
                 "start_defense_league_quantile": start_defense_league_quantile is not None,
@@ -761,6 +764,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # Saved before shared defense credit and defense-weighted side ratings
         # existed: each defender judged alone, sides averaged by offense usage.
         state.setdefault("shared_defense_credit", False)
+        state.setdefault("defense_prediction_uses_opponent_role", False)
         state.setdefault("defense_weighted_team_rating", False)
         # Saved before the population reversion anchor existed: own history.
         state.setdefault("rating_reversion_anchor", "history")
@@ -1812,6 +1816,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         ) = None,
         use_off_def_split: bool = True,
         shared_defense_credit: bool = False,
+        defense_prediction_uses_opponent_role: bool = False,
         defense_weighted_team_rating: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
@@ -1910,6 +1915,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             performance_predictor="difference",
             use_off_def_split=use_off_def_split,
             shared_defense_credit=shared_defense_credit,
+            defense_prediction_uses_opponent_role=defense_prediction_uses_opponent_role,
             defense_weighted_team_rating=defense_weighted_team_rating,
             rating_change_multiplier_offense=required_update_multiplier(
                 rating_change_multiplier_offense, "rating_change_multiplier_offense"
@@ -3063,6 +3069,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             off_start_values=off_start_values,
             def_start_values=def_start_values,
             shared_defense_credit=self.shared_defense_credit,
+            defense_prediction_uses_opponent_role=self.defense_prediction_uses_opponent_role,
             confidence_shock=self._confidence_shock(kwargs["extra_values"]),
             population_anchor=self._kernel_population_anchor(continuing=owns_state),
             teammate_feature_column=self._computed_feature_column(),
@@ -3207,6 +3214,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         reversion_state = self._new_period_reversion_state(prepared_input.n_players)
         return run_weighted_mse_loss_kernel(
             shared_defense_credit=self.shared_defense_credit,
+            defense_prediction_uses_opponent_role=self.defense_prediction_uses_opponent_role,
             compiled_predictor=self._compiled_performance_predictor,
             coefficient_values=coefficient_values,
             intercept=intercept,
@@ -5592,10 +5600,14 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         return super()._encoded_performance_feature_value(feature, value)
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
-        if self.shared_defense_credit or self.defense_weighted_team_rating:
+        if (
+            self.shared_defense_credit
+            or self.defense_weighted_team_rating
+            or self.defense_prediction_uses_opponent_role
+        ):
             raise ValueError(
                 "The staged rating kernel does not support shared_defense_credit "
-                "or defense_weighted_team_rating"
+                "or defense_weighted_team_rating or defense_prediction_uses_opponent_role"
             )
         if self.start_offense_earned_quantile or self.start_defense_earned_quantile:
             raise ValueError("The staged rating kernel does not support earned-quantile starts")

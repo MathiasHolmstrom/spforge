@@ -989,6 +989,7 @@ def run_weighted_mse_loss_kernel(
     teammate_population: np.ndarray | None = None,
     teammate_log: bool = True,
     shared_defense_credit: bool = False,
+    defense_prediction_uses_opponent_role: bool = False,
     projected_defense_weight: np.ndarray | None = None,
     off_start_values: np.ndarray | None = None,
     def_start_values: np.ndarray | None = None,
@@ -1061,6 +1062,7 @@ def run_weighted_mse_loss_kernel(
         rating_reversion_population_anchor,
         use_off_def_split,
         shared_defense_credit,
+        defense_prediction_uses_opponent_role,
         use_projected_participation_weight,
         rating_change_multiplier_offense,
         rating_change_multiplier_defense,
@@ -1194,6 +1196,7 @@ def run_historical_rating_kernel(
     teammate_population: np.ndarray | None = None,
     teammate_log: bool = True,
     shared_defense_credit: bool = False,
+    defense_prediction_uses_opponent_role: bool = False,
     projected_defense_weight: np.ndarray | None = None,
     off_start_values: np.ndarray | None = None,
     def_start_values: np.ndarray | None = None,
@@ -1289,6 +1292,7 @@ def run_historical_rating_kernel(
         rating_reversion_population_anchor,
         bool(use_off_def_split),
         bool(shared_defense_credit),
+        bool(defense_prediction_uses_opponent_role),
         bool(use_projected_participation_weight),
         float(rating_change_multiplier_offense),
         float(rating_change_multiplier_defense),
@@ -1372,6 +1376,7 @@ def predict_match_player_changes(
     team_defense_performance: float,
     team_mean_defense_performance: float,
     use_off_def_split: bool,
+    defense_prediction_uses_opponent_role: bool = False,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
@@ -1407,6 +1412,7 @@ def predict_match_player_changes(
         float(team_defense_performance),
         float(team_mean_defense_performance),
         bool(use_off_def_split),
+        bool(defense_prediction_uses_opponent_role),
         float(rating_change_multiplier_offense),
         float(rating_change_multiplier_defense),
         float(min_rating_change_multiplier_ratio),
@@ -1567,6 +1573,7 @@ def _run_weighted_mse_direct_kernel(
     rating_reversion_population_anchor: bool,
     use_off_def_split: bool,
     shared_defense_credit: bool,
+    defense_prediction_uses_opponent_role: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
@@ -2058,6 +2065,7 @@ def _run_weighted_mse_direct_kernel(
             side1_def_mean,
             use_off_def_split,
             shared_defense_credit,
+            defense_prediction_uses_opponent_role,
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
@@ -2119,6 +2127,7 @@ def _run_weighted_mse_direct_kernel(
             side2_def_mean,
             use_off_def_split,
             shared_defense_credit,
+            defense_prediction_uses_opponent_role,
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
@@ -2250,6 +2259,7 @@ def _accumulate_side_weighted_mse(
     team_mean_defense_performance: float,
     use_off_def_split: bool,
     shared_defense_credit: bool,
+    defense_prediction_uses_opponent_role: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
@@ -2303,9 +2313,13 @@ def _accumulate_side_weighted_mse(
         pred_def = _predict_compiled_performance(
             feature_ids,
             coefficients,
-            team_def_rating if shared_defense_credit else def_pre,
-            team_def_rating,
-            opponent_off_rating,
+            opponent_off_rating
+            if defense_prediction_uses_opponent_role
+            else (team_def_rating if shared_defense_credit else def_pre),
+            opponent_off_rating if defense_prediction_uses_opponent_role else team_def_rating,
+            (team_def_rating if shared_defense_credit else def_pre)
+            if defense_prediction_uses_opponent_role
+            else opponent_off_rating,
             extra_values[occurrence_index],
             intercept,
             reference_rating,
@@ -2485,6 +2499,7 @@ def _run_weighted_mse_loss_kernel(
     rating_reversion_population_anchor: bool,
     use_off_def_split: bool,
     shared_defense_credit: bool,
+    defense_prediction_uses_opponent_role: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
@@ -2586,6 +2601,7 @@ def _run_weighted_mse_loss_kernel(
         rating_reversion_population_anchor,
         use_off_def_split,
         shared_defense_credit,
+        defense_prediction_uses_opponent_role,
         use_projected_participation_weight,
         rating_change_multiplier_offense,
         rating_change_multiplier_defense,
@@ -3327,6 +3343,7 @@ def _queue_side_updates(
     team_mean_defense_performance: float,
     use_off_def_split: bool,
     shared_defense_credit: bool,
+    defense_prediction_uses_opponent_role: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
@@ -3383,9 +3400,13 @@ def _queue_side_updates(
         pred_def = _predict_compiled_performance(
             feature_ids,
             coefficients,
-            team_def_rating if shared_defense_credit else def_pre,
-            team_def_rating,
-            opponent_off_rating,
+            opponent_off_rating
+            if defense_prediction_uses_opponent_role
+            else (team_def_rating if shared_defense_credit else def_pre),
+            opponent_off_rating if defense_prediction_uses_opponent_role else team_def_rating,
+            (team_def_rating if shared_defense_credit else def_pre)
+            if defense_prediction_uses_opponent_role
+            else opponent_off_rating,
             extra_values[occurrence_index],
             intercept,
             reference_rating,
@@ -4743,6 +4764,7 @@ def _run_historical_rating_kernel(
     rating_reversion_population_anchor: bool,
     use_off_def_split: bool,
     shared_defense_credit: bool,
+    defense_prediction_uses_opponent_role: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
@@ -5253,6 +5275,7 @@ def _run_historical_rating_kernel(
             side1_def_mean,
             use_off_def_split,
             shared_defense_credit,
+            defense_prediction_uses_opponent_role,
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
@@ -5314,6 +5337,7 @@ def _run_historical_rating_kernel(
             side2_def_mean,
             use_off_def_split,
             shared_defense_credit,
+            defense_prediction_uses_opponent_role,
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
@@ -6658,6 +6682,7 @@ def _predict_match_player_changes(
     team_defense_performance: float,
     team_mean_defense_performance: float,
     use_off_def_split: bool,
+    defense_prediction_uses_opponent_role: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
@@ -6691,9 +6716,15 @@ def _predict_match_player_changes(
         pred_def = _predict_compiled_performance(
             feature_ids,
             coefficients,
-            def_ratings[index],
-            def_team_rating[index],
-            def_opponent_rating[index],
+            def_opponent_rating[index]
+            if defense_prediction_uses_opponent_role
+            else def_ratings[index],
+            def_opponent_rating[index]
+            if defense_prediction_uses_opponent_role
+            else def_team_rating[index],
+            def_ratings[index]
+            if defense_prediction_uses_opponent_role
+            else def_opponent_rating[index],
             extra_values[index],
             intercept,
             reference_rating,
