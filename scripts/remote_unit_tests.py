@@ -1,6 +1,7 @@
 """Run the normal full pre-push pytest gate through the admitted remote service."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -17,6 +18,15 @@ def main():
     ):
         raise ValueError("admitted dependency check command required; no heavy local fallback")
     repository = Path(__file__).resolve().parents[1]
+    local_git_variables = subprocess.check_output(
+        ["git", "rev-parse", "--local-env-vars"],
+        cwd=repository,
+        text=True,
+        timeout=5,
+    ).splitlines()
+    environment = {
+        name: value for name, value in os.environ.items() if name not in local_git_variables
+    }
     return subprocess.run(
         [
             *command,
@@ -27,6 +37,7 @@ def main():
             *sys.argv[1:],
         ],
         check=False,
+        env=environment,
         timeout=1200,
     ).returncode
 
