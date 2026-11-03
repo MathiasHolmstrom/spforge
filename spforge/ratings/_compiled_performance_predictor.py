@@ -304,7 +304,12 @@ class CompiledPerformancePredictor:
         )
 
     def readable_ratings(
-        self, ratings: np.ndarray, *, opponent_rating: float, as_defense: bool, own_rating: float
+        self,
+        ratings: np.ndarray,
+        *,
+        opponent_rating: float,
+        as_defense: bool,
+        own_rating: float,
     ) -> np.ndarray:
         """Expected performance on the target scale against an average opponent.
 
@@ -636,7 +641,10 @@ def run_staged_historical_rating_kernel(
         )
     if anchor_projection_mode == _STAGED_ANCHOR_GOAL_MARKET_OFFENSE_DEFENSE_PAIR:
         market_values = np.asarray(anchor_market_values, dtype=np.float64)
-        if market_values.ndim != 2 or market_values.shape != (anchor_performance.shape[0], 8):
+        if market_values.ndim != 2 or market_values.shape != (
+            anchor_performance.shape[0],
+            8,
+        ):
             raise ValueError("Goal-market staged anchors require eight market values per row")
 
     pool = (
@@ -990,10 +998,15 @@ def run_weighted_mse_loss_kernel(
     teammate_log: bool = True,
     shared_defense_credit: bool = False,
     defense_prediction_uses_opponent_role: bool = False,
+    defense_prediction_uses_team_mixture: bool = False,
     projected_defense_weight: np.ndarray | None = None,
     off_start_values: np.ndarray | None = None,
     def_start_values: np.ndarray | None = None,
 ) -> float:
+    if defense_prediction_uses_team_mixture and not (
+        use_off_def_split and shared_defense_credit and defense_prediction_uses_opponent_role
+    ):
+        raise ValueError("Team-mixture prediction requires shared opponent-role defense")
     side_leagues, current_leagues = _league_propagation_arrays(
         side_league_indices, player_current_league, off_ratings.shape[0]
     )
@@ -1063,6 +1076,7 @@ def run_weighted_mse_loss_kernel(
         use_off_def_split,
         shared_defense_credit,
         defense_prediction_uses_opponent_role,
+        defense_prediction_uses_team_mixture,
         use_projected_participation_weight,
         rating_change_multiplier_offense,
         rating_change_multiplier_defense,
@@ -1197,10 +1211,15 @@ def run_historical_rating_kernel(
     teammate_log: bool = True,
     shared_defense_credit: bool = False,
     defense_prediction_uses_opponent_role: bool = False,
+    defense_prediction_uses_team_mixture: bool = False,
     projected_defense_weight: np.ndarray | None = None,
     off_start_values: np.ndarray | None = None,
     def_start_values: np.ndarray | None = None,
 ) -> HistoricalRatingKernelResult:
+    if defense_prediction_uses_team_mixture and not (
+        use_off_def_split and shared_defense_credit and defense_prediction_uses_opponent_role
+    ):
+        raise ValueError("Team-mixture prediction requires shared opponent-role defense")
     side_leagues, current_leagues = _league_propagation_arrays(
         side_league_indices, player_current_league, off_ratings.shape[0]
     )
@@ -1293,6 +1312,7 @@ def run_historical_rating_kernel(
         bool(use_off_def_split),
         bool(shared_defense_credit),
         bool(defense_prediction_uses_opponent_role),
+        bool(defense_prediction_uses_team_mixture),
         bool(use_projected_participation_weight),
         float(rating_change_multiplier_offense),
         float(rating_change_multiplier_defense),
@@ -1377,12 +1397,18 @@ def predict_match_player_changes(
     team_mean_defense_performance: float,
     use_off_def_split: bool,
     defense_prediction_uses_opponent_role: bool = False,
+    defense_prediction_uses_team_mixture: bool = False,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
     confidence_value_denom: float,
     confidence_weight: float,
 ) -> MatchPredictionResult:
+    if defense_prediction_uses_team_mixture:
+        raise ValueError(
+            "Team-mixture defense prediction requires the paired opponent roster; "
+            "use the historical rating kernel"
+        )
     pred_off, pred_def, off_changes, def_changes = _predict_match_player_changes(
         compiled_predictor.feature_ids,
         compiled_predictor.coefficients,
@@ -1413,6 +1439,7 @@ def predict_match_player_changes(
         float(team_mean_defense_performance),
         bool(use_off_def_split),
         bool(defense_prediction_uses_opponent_role),
+        bool(defense_prediction_uses_team_mixture),
         float(rating_change_multiplier_offense),
         float(rating_change_multiplier_defense),
         float(min_rating_change_multiplier_ratio),
@@ -1574,6 +1601,7 @@ def _run_weighted_mse_direct_kernel(
     use_off_def_split: bool,
     shared_defense_credit: bool,
     defense_prediction_uses_opponent_role: bool,
+    defense_prediction_uses_team_mixture: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
@@ -2066,6 +2094,7 @@ def _run_weighted_mse_direct_kernel(
             use_off_def_split,
             shared_defense_credit,
             defense_prediction_uses_opponent_role,
+            defense_prediction_uses_team_mixture,
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
@@ -2128,6 +2157,7 @@ def _run_weighted_mse_direct_kernel(
             use_off_def_split,
             shared_defense_credit,
             defense_prediction_uses_opponent_role,
+            defense_prediction_uses_team_mixture,
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
@@ -2219,7 +2249,73 @@ def _run_weighted_mse_direct_kernel(
 
     for feature_index in range(gradient.shape[0]):
         gradient[feature_index] /= weight_sum
-    return weighted_error_sum / weight_sum, gradient, intercept_gradient_sum / weight_sum
+    return (
+        weighted_error_sum / weight_sum,
+        gradient,
+        intercept_gradient_sum / weight_sum,
+    )
+
+
+@njit(cache=True)
+def _opponent_side_prediction_mixture(
+    side_index: int,
+    feature_ids: np.ndarray,
+    coefficients: np.ndarray,
+    intercept: float,
+    reference_rating: float,
+    target_model_id: int,
+    min_prediction: float,
+    max_prediction: float,
+    zero_inflated_probability: float,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    player_indices: np.ndarray,
+    projected_participation_weight: np.ndarray,
+    extra_values: np.ndarray,
+    off_ratings: np.ndarray,
+    opponent_off_rating: float,
+    team_def_rating: float,
+) -> float:
+    """Shared allowed outcome: mean opposing forecast, on the outcome scale."""
+    if (
+        side_starts.shape[0] % 2 != 0
+        or side_lengths.shape[0] != side_starts.shape[0]
+        or side_index < 0
+        or side_index >= side_starts.shape[0]
+    ):
+        raise ValueError("Team-mixture defense prediction requires paired sides")
+    opponent_side = side_index ^ 1
+    start = side_starts[opponent_side]
+    weighted_prediction = 0.0
+    total_weight = 0.0
+    for item in range(side_lengths[opponent_side]):
+        occurrence = start + item
+        weight = projected_participation_weight[occurrence]
+        if not math.isfinite(weight) or weight < 0.0:
+            raise ValueError("Team-mixture projection weights must be finite and non-negative")
+        if weight == 0.0:
+            continue
+        prediction = _predict_compiled_performance(
+            feature_ids,
+            coefficients,
+            off_ratings[player_indices[occurrence]],
+            opponent_off_rating,
+            team_def_rating,
+            extra_values[occurrence],
+            intercept,
+            reference_rating,
+            target_model_id,
+            min_prediction,
+            max_prediction,
+            zero_inflated_probability,
+        )
+        if not math.isfinite(prediction):
+            raise ValueError("Team-mixture forecast must be finite")
+        weighted_prediction += weight * prediction
+        total_weight += weight
+    if total_weight <= 0.0:
+        raise ValueError("Team-mixture opponent must have positive projected exposure")
+    return weighted_prediction / total_weight
 
 
 @njit(cache=True)
@@ -2260,6 +2356,7 @@ def _accumulate_side_weighted_mse(
     use_off_def_split: bool,
     shared_defense_credit: bool,
     defense_prediction_uses_opponent_role: bool,
+    defense_prediction_uses_team_mixture: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
@@ -2282,6 +2379,27 @@ def _accumulate_side_weighted_mse(
     start = side_starts[side_index]
     length = side_lengths[side_index]
     feature_values = np.empty(feature_ids.shape[0], dtype=np.float64)
+    shared_prediction = math.nan
+    if defense_prediction_uses_team_mixture:
+        shared_prediction = _opponent_side_prediction_mixture(
+            side_index,
+            feature_ids,
+            coefficients,
+            intercept,
+            reference_rating,
+            target_model_id,
+            min_prediction,
+            max_prediction,
+            zero_inflated_probability,
+            side_starts,
+            side_lengths,
+            player_indices,
+            projected_participation_weight,
+            extra_values,
+            off_ratings,
+            opponent_off_rating,
+            team_def_rating,
+        )
     for item in range(length):
         occurrence_index = start + item
         player_index = player_indices[occurrence_index]
@@ -2310,24 +2428,27 @@ def _accumulate_side_weighted_mse(
         )
         # Shared credit: every defender on the floor is judged against his
         # side's defense, so the shots allowed are shared, not his alone.
-        pred_def = _predict_compiled_performance(
-            feature_ids,
-            coefficients,
-            opponent_off_rating
-            if defense_prediction_uses_opponent_role
-            else (team_def_rating if shared_defense_credit else def_pre),
-            opponent_off_rating if defense_prediction_uses_opponent_role else team_def_rating,
-            (team_def_rating if shared_defense_credit else def_pre)
-            if defense_prediction_uses_opponent_role
-            else opponent_off_rating,
-            extra_values[occurrence_index],
-            intercept,
-            reference_rating,
-            target_model_id,
-            min_prediction,
-            max_prediction,
-            zero_inflated_probability,
-        )
+        if defense_prediction_uses_team_mixture:
+            pred_def = shared_prediction
+        else:
+            pred_def = _predict_compiled_performance(
+                feature_ids,
+                coefficients,
+                opponent_off_rating
+                if defense_prediction_uses_opponent_role
+                else (team_def_rating if shared_defense_credit else def_pre),
+                opponent_off_rating if defense_prediction_uses_opponent_role else team_def_rating,
+                (team_def_rating if shared_defense_credit else def_pre)
+                if defense_prediction_uses_opponent_role
+                else opponent_off_rating,
+                extra_values[occurrence_index],
+                intercept,
+                reference_rating,
+                target_model_id,
+                min_prediction,
+                max_prediction,
+                zero_inflated_probability,
+            )
 
         if (
             performance_valid[occurrence_index]
@@ -2500,6 +2621,7 @@ def _run_weighted_mse_loss_kernel(
     use_off_def_split: bool,
     shared_defense_credit: bool,
     defense_prediction_uses_opponent_role: bool,
+    defense_prediction_uses_team_mixture: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
@@ -2602,6 +2724,7 @@ def _run_weighted_mse_loss_kernel(
         use_off_def_split,
         shared_defense_credit,
         defense_prediction_uses_opponent_role,
+        defense_prediction_uses_team_mixture,
         use_projected_participation_weight,
         rating_change_multiplier_offense,
         rating_change_multiplier_defense,
@@ -3344,6 +3467,7 @@ def _queue_side_updates(
     use_off_def_split: bool,
     shared_defense_credit: bool,
     defense_prediction_uses_opponent_role: bool,
+    defense_prediction_uses_team_mixture: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
@@ -3369,6 +3493,27 @@ def _queue_side_updates(
 ) -> tuple[int, int]:
     start = side_starts[side_index]
     length = side_lengths[side_index]
+    shared_prediction = math.nan
+    if defense_prediction_uses_team_mixture:
+        shared_prediction = _opponent_side_prediction_mixture(
+            side_index,
+            feature_ids,
+            coefficients,
+            intercept,
+            reference_rating,
+            target_model_id,
+            min_prediction,
+            max_prediction,
+            zero_inflated_probability,
+            side_starts,
+            side_lengths,
+            player_indices,
+            projected_participation_weight,
+            extra_values,
+            off_ratings,
+            opponent_off_rating,
+            team_def_rating,
+        )
     for item in range(length):
         occurrence_index = start + item
         player_index = player_indices[occurrence_index]
@@ -3397,24 +3542,27 @@ def _queue_side_updates(
         )
         # Shared credit: every defender on the floor is judged against his
         # side's defense, so the shots allowed are shared, not his alone.
-        pred_def = _predict_compiled_performance(
-            feature_ids,
-            coefficients,
-            opponent_off_rating
-            if defense_prediction_uses_opponent_role
-            else (team_def_rating if shared_defense_credit else def_pre),
-            opponent_off_rating if defense_prediction_uses_opponent_role else team_def_rating,
-            (team_def_rating if shared_defense_credit else def_pre)
-            if defense_prediction_uses_opponent_role
-            else opponent_off_rating,
-            extra_values[occurrence_index],
-            intercept,
-            reference_rating,
-            target_model_id,
-            min_prediction,
-            max_prediction,
-            zero_inflated_probability,
-        )
+        if defense_prediction_uses_team_mixture:
+            pred_def = shared_prediction
+        else:
+            pred_def = _predict_compiled_performance(
+                feature_ids,
+                coefficients,
+                opponent_off_rating
+                if defense_prediction_uses_opponent_role
+                else (team_def_rating if shared_defense_credit else def_pre),
+                opponent_off_rating if defense_prediction_uses_opponent_role else team_def_rating,
+                (team_def_rating if shared_defense_credit else def_pre)
+                if defense_prediction_uses_opponent_role
+                else opponent_off_rating,
+                extra_values[occurrence_index],
+                intercept,
+                reference_rating,
+                target_model_id,
+                min_prediction,
+                max_prediction,
+                zero_inflated_probability,
+            )
 
         off_change = 0.0
         off_confidence_weight = 0.0
@@ -3839,7 +3987,14 @@ def _run_staged_historical_rating_kernel(
     off_start_values: np.ndarray,
     def_start_values: np.ndarray,
 ) -> tuple[
-    np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
 ]:
     n_occurrences = player_indices.shape[0]
     n_matches = match_day_numbers.shape[0]
@@ -4765,6 +4920,7 @@ def _run_historical_rating_kernel(
     use_off_def_split: bool,
     shared_defense_credit: bool,
     defense_prediction_uses_opponent_role: bool,
+    defense_prediction_uses_team_mixture: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
@@ -5276,6 +5432,7 @@ def _run_historical_rating_kernel(
             use_off_def_split,
             shared_defense_credit,
             defense_prediction_uses_opponent_role,
+            defense_prediction_uses_team_mixture,
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
@@ -5338,6 +5495,7 @@ def _run_historical_rating_kernel(
             use_off_def_split,
             shared_defense_credit,
             defense_prediction_uses_opponent_role,
+            defense_prediction_uses_team_mixture,
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
@@ -6416,7 +6574,10 @@ def _apply_population_anchor(
         return
     active_days = population_anchor[_ANCHOR_ACTIVE_DAYS]
     shift = _anchor_window_shift(
-        population_anchor, _ANCHOR_TARGET, _ANCHOR_WEIGHTED_RATING_SUM, _ANCHOR_WEIGHT_SUM
+        population_anchor,
+        _ANCHOR_TARGET,
+        _ANCHOR_WEIGHTED_RATING_SUM,
+        _ANCHOR_WEIGHT_SUM,
     )
     _shift_active_ratings(off_ratings, off_last_day, day_number, active_days, shift)
     if population_anchor[_ANCHOR_DEFENSE] > 0.0:
@@ -6683,6 +6844,7 @@ def _predict_match_player_changes(
     team_mean_defense_performance: float,
     use_off_def_split: bool,
     defense_prediction_uses_opponent_role: bool,
+    defense_prediction_uses_team_mixture: bool,
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
@@ -6697,7 +6859,11 @@ def _predict_match_player_changes(
 
     for index in range(n_players):
         _apply_confidence_shock_numba(
-            off_confidence, def_confidence, index, confidence_shock[index], use_off_def_split
+            off_confidence,
+            def_confidence,
+            index,
+            confidence_shock[index],
+            use_off_def_split,
         )
         pred_off = _predict_compiled_performance(
             feature_ids,

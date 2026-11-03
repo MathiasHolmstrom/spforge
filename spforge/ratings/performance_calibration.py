@@ -65,6 +65,8 @@ def calibration_source_recipe(owner: Any) -> tuple[tuple[str, Any], ...]:
         result.append(("calibrate_offset_residual", True))
     if getattr(owner, "defense_prediction_uses_opponent_role", False):
         result.append(("defense_prediction_uses_opponent_role", True))
+    if getattr(owner, "defense_prediction_uses_team_mixture", False):
+        result.append(("defense_prediction_uses_team_mixture", True))
     return tuple(sorted(result))
 
 
@@ -289,12 +291,15 @@ class PerformanceRatingCalibration:
             expected_recipe.add("calibrate_offset_residual")
         if recipe.get("defense_prediction_uses_opponent_role") is True:
             expected_recipe.add("defense_prediction_uses_opponent_role")
+        if recipe.get("defense_prediction_uses_team_mixture") is True:
+            expected_recipe.add("defense_prediction_uses_team_mixture")
         if set(recipe) != expected_recipe or len(recipe) != len(self.source_recipe):
             raise ValueError("Calibration lacks complete source transformation recipe")
         for name in expected_recipe - {
             "defense_position_group_column",
             "calibrate_offset_residual",
             "defense_prediction_uses_opponent_role",
+            "defense_prediction_uses_team_mixture",
         }:
             values = recipe[name]
             if values is not None and any(

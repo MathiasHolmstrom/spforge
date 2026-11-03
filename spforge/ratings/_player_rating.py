@@ -373,6 +373,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         use_off_def_split: bool = True,
         shared_defense_credit: bool = False,
         defense_prediction_uses_opponent_role: bool = False,
+        defense_prediction_uses_team_mixture: bool = False,
         defense_weighted_team_rating: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
@@ -511,6 +512,23 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # each is moved by his share of the side's miss, not judged alone.
         self.shared_defense_credit = bool(shared_defense_credit)
         self.defense_prediction_uses_opponent_role = bool(defense_prediction_uses_opponent_role)
+        self.defense_prediction_uses_team_mixture = bool(defense_prediction_uses_team_mixture)
+        if self.defense_prediction_uses_team_mixture and not (
+            self.use_off_def_split
+            and self.shared_defense_credit
+            and self.defense_prediction_uses_opponent_role
+            and defense_performance_column is not None
+            and self.column_names is not None
+            and self.column_names.projected_participation_weight is not None
+            and not defense_lower_is_better
+            and not auto_scale_defense_performance
+        ):
+            raise ValueError(
+                "Team-mixture defense prediction requires an explicit allowed-outcome "
+                "defense target on the offense scale, shared defense credit, "
+                "opponent-role semantics and an offense/defense split"
+            )
+
         # A side's defense rating averages its defenders by their projected
         # defensive participation instead of by their projected offense usage.
         self.defense_weighted_team_rating = bool(defense_weighted_team_rating)
@@ -657,6 +675,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 "defense_lower_is_better": self.defense_lower_is_better,
                 "shared_defense_credit": self.shared_defense_credit,
                 "defense_prediction_uses_opponent_role": self.defense_prediction_uses_opponent_role,
+                "defense_prediction_uses_team_mixture": self.defense_prediction_uses_team_mixture,
                 "defense_weighted_team_rating": self.defense_weighted_team_rating,
                 "start_defense_league_ratings": start_defense_league_ratings is not None,
                 "start_defense_league_quantile": start_defense_league_quantile is not None,
@@ -765,12 +784,16 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # existed: each defender judged alone, sides averaged by offense usage.
         state.setdefault("shared_defense_credit", False)
         state.setdefault("defense_prediction_uses_opponent_role", False)
+        state.setdefault("defense_prediction_uses_team_mixture", False)
         state.setdefault("defense_weighted_team_rating", False)
         # Saved before the population reversion anchor existed: own history.
         state.setdefault("rating_reversion_anchor", "history")
         state.setdefault("rating_reversion_period_start_month", None)
         # A fixed start no longer exists: a state that used one must be rebuilt.
-        for name in ("start_hardcoded_start_rating", "start_defense_hardcoded_start_rating"):
+        for name in (
+            "start_hardcoded_start_rating",
+            "start_defense_hardcoded_start_rating",
+        ):
             if state.pop(name, None) is not None:
                 raise RuntimeError(
                     f"{type(self).__name__}: obsolete fitted rating state with a fixed start; rebuild"
@@ -1817,6 +1840,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         use_off_def_split: bool = True,
         shared_defense_credit: bool = False,
         defense_prediction_uses_opponent_role: bool = False,
+        defense_prediction_uses_team_mixture: bool = False,
         defense_weighted_team_rating: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
@@ -1903,7 +1927,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if unsupported_transform_args:
             unsupported = ", ".join(sorted(unsupported_transform_args))
             raise TypeError(f"{unsupported} is not supported for PlayerPerformanceRatingGenerator")
-        if performance_coefficients is None and performance_predictor in (None, "difference"):
+        if performance_coefficients is None and performance_predictor in (
+            None,
+            "difference",
+        ):
             performance_coefficients = {"player_rating": 1.0}
             performance_predictor = None
 
@@ -1916,6 +1943,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             use_off_def_split=use_off_def_split,
             shared_defense_credit=shared_defense_credit,
             defense_prediction_uses_opponent_role=defense_prediction_uses_opponent_role,
+            defense_prediction_uses_team_mixture=defense_prediction_uses_team_mixture,
             defense_weighted_team_rating=defense_weighted_team_rating,
             rating_change_multiplier_offense=required_update_multiplier(
                 rating_change_multiplier_offense, "rating_change_multiplier_offense"
@@ -2377,7 +2405,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise ValueError(
                 "Calibration resolved source ColumnNames differ from this rating owner"
             )
-        if (self.performance_column, self.defense_performance_column, self.use_off_def_split) != (
+        if (
+            self.performance_column,
+            self.defense_performance_column,
+            self.use_off_def_split,
+        ) != (
             state.performance_column,
             state.defense_performance_column,
             state.use_off_def_split,
@@ -2438,7 +2470,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             self._selection_evidence.validate()
         if column_bindings(self.column_names) != bound_columns(state.column_names):
             raise ValueError("Rating column identity changed after calibration")
-        if (self.performance_column, self.defense_performance_column, self.use_off_def_split) != (
+        if (
+            self.performance_column,
+            self.defense_performance_column,
+            self.use_off_def_split,
+        ) != (
             state.performance_column,
             state.defense_performance_column,
             state.use_off_def_split,
@@ -2454,8 +2490,14 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             ),
             ("scale_participation_weights", self.scale_participation_weights),
             ("participation_weight_max", self._participation_weight_max),
-            ("projected_participation_weight_max", self._projected_participation_weight_max),
-            ("defense_participation_weight_max", self._defense_participation_weight_max),
+            (
+                "projected_participation_weight_max",
+                self._projected_participation_weight_max,
+            ),
+            (
+                "defense_participation_weight_max",
+                self._defense_participation_weight_max,
+            ),
             (
                 "projected_defense_participation_weight_max",
                 self._projected_defense_participation_weight_max,
@@ -2467,7 +2509,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 )
         for name, actual in (
             ("league_ratings", self.start_rating_generator.league_ratings),
-            ("defense_league_ratings", self.defense_start_rating_generator.league_ratings),
+            (
+                "defense_league_ratings",
+                self.defense_start_rating_generator.league_ratings,
+            ),
         ):
             if dict(actual) != dict(getattr(state, name)):
                 raise ValueError(
@@ -2536,7 +2581,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             self.rating_transition_shifts or self.defense_rating_transition_shifts
         ):
             raise ValueError("rating transition shifts require rating_transition_shift_column")
-        for shifts in (self.rating_transition_shifts, self.defense_rating_transition_shifts):
+        for shifts in (
+            self.rating_transition_shifts,
+            self.defense_rating_transition_shifts,
+        ):
             if any(not math.isfinite(float(value)) for value in shifts.values()):
                 raise ValueError("rating transition shifts must be finite")
 
@@ -2562,7 +2610,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if unknown:
             raise ValueError(f"rating transition buckets without a declared shift: {unknown}")
         return np.asarray(
-            [-1 if value is None else index[str(value)] for value in values], dtype=np.int64
+            [-1 if value is None else index[str(value)] for value in values],
+            dtype=np.int64,
         )
 
     def _encoded_rating_transition_codes(self, df: pl.DataFrame) -> np.ndarray:
@@ -2819,7 +2868,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         newcomer experience curves it learned."""
         for generator, key in (
             (self.start_rating_generator, "start_population_first_days"),
-            (self.defense_start_rating_generator, "start_defense_population_first_days"),
+            (
+                self.defense_start_rating_generator,
+                "start_defense_population_first_days",
+            ),
         ):
             for slot, league in enumerate((None, *league_names)):
                 if start_kwargs[key][slot] >= 0:
@@ -3001,7 +3053,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_start_ratings=prepared_input.player_start_ratings,
             player_defense_start_ratings=prepared_input.player_defense_start_ratings,
             **self._start_prior_kwargs(
-                prepared_input.player_start_priors, prepared_input.league_names, fresh=True
+                prepared_input.player_start_priors,
+                prepared_input.league_names,
+                fresh=True,
             ),
             performance=prepared_input.performance,
             performance_valid=prepared_input.performance_valid,
@@ -3070,6 +3124,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             def_start_values=def_start_values,
             shared_defense_credit=self.shared_defense_credit,
             defense_prediction_uses_opponent_role=self.defense_prediction_uses_opponent_role,
+            defense_prediction_uses_team_mixture=self.defense_prediction_uses_team_mixture,
             confidence_shock=self._confidence_shock(kwargs["extra_values"]),
             population_anchor=self._kernel_population_anchor(continuing=owns_state),
             teammate_feature_column=self._computed_feature_column(),
@@ -3080,7 +3135,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
     @property
     def _publishes_expected_performance(self) -> bool:
-        requested = {*(self._features_out or []), *(self.non_predictor_features_out or [])}
+        requested = {
+            *(self._features_out or []),
+            *(self.non_predictor_features_out or []),
+        }
         return self.PLAYER_EXPECTED_PERF_COL in requested
 
     def _kernel_population_anchor(self, *, continuing: bool) -> np.ndarray | None:
@@ -3133,11 +3191,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if continuing:
             if getattr(self, "_teammate_population", None) is None:
                 self._teammate_population = new_teammate_population(
-                    self._performance_predictor.reference_rating, log_form=self._teammate_log_form()
+                    self._performance_predictor.reference_rating,
+                    log_form=self._teammate_log_form(),
                 )
             return self._teammate_population
         return new_teammate_population(
-            self._performance_predictor.reference_rating, log_form=self._teammate_log_form()
+            self._performance_predictor.reference_rating,
+            log_form=self._teammate_log_form(),
         )
 
     def _kernel_start_values(
@@ -3146,7 +3206,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         """Each entity's own start on the coordinates whose start quantile is of
         earned ratings (None when off): the generator's own across fits, fresh
         for scratch states. Entities not yet started hold NaN."""
-        enabled = (self.start_offense_earned_quantile, self.start_defense_earned_quantile)
+        enabled = (
+            self.start_offense_earned_quantile,
+            self.start_defense_earned_quantile,
+        )
         if not any(enabled):
             return None, None
         saved = getattr(self, "_entity_start_values", None) if continuing else None
@@ -3215,6 +3278,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         return run_weighted_mse_loss_kernel(
             shared_defense_credit=self.shared_defense_credit,
             defense_prediction_uses_opponent_role=self.defense_prediction_uses_opponent_role,
+            defense_prediction_uses_team_mixture=self.defense_prediction_uses_team_mixture,
             compiled_predictor=self._compiled_performance_predictor,
             coefficient_values=coefficient_values,
             intercept=intercept,
@@ -3228,7 +3292,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_start_ratings=prepared_input.player_start_ratings,
             player_defense_start_ratings=prepared_input.player_defense_start_ratings,
             **self._start_prior_kwargs(
-                prepared_input.player_start_priors, prepared_input.league_names, fresh=True
+                prepared_input.player_start_priors,
+                prepared_input.league_names,
+                fresh=True,
             ),
             performance=prepared_input.performance,
             performance_valid=prepared_input.performance_valid,
@@ -3300,7 +3366,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
 
     def _side_leagues(
-        self, row_leagues: Sequence[Any], side_starts: Sequence[int], side_lengths: Sequence[int]
+        self,
+        row_leagues: Sequence[Any],
+        side_starts: Sequence[int],
+        side_lengths: Sequence[int],
     ) -> tuple[Any, ...]:
         """Each match side's league, for league relation mode (else empty)."""
         if not self._league_propagation_active:
@@ -3333,9 +3402,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             if league is not None:
                 player_current[index] = codes[league]
         side_codes = np.asarray(
-            [-1 if value is None else codes[value] for value in side_leagues], dtype=np.int64
+            [-1 if value is None else codes[value] for value in side_leagues],
+            dtype=np.int64,
         )
-        return {"side_league_indices": side_codes, "player_current_league": player_current}, names
+        return {
+            "side_league_indices": side_codes,
+            "player_current_league": player_current,
+        }, names
 
     def _store_player_current_leagues(
         self,
@@ -4717,7 +4790,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         same-day newcomers identically to history."""
         return tuple(
             float(generator.league_ratings.get(league, generator.default_start_rating))
-            for generator in (self.start_rating_generator, self.defense_start_rating_generator)
+            for generator in (
+                self.start_rating_generator,
+                self.defense_start_rating_generator,
+            )
         )
 
     def _sync_array_ratings_to_public(self) -> None:
@@ -4851,7 +4927,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 "calibrate_offset_residual is defined for the linear target model only"
             )
         offset = sum(
-            (pl.col(feature) * coefficient for feature, coefficient in terms.items()), pl.lit(0.0)
+            (pl.col(feature) * coefficient for feature, coefficient in terms.items()),
+            pl.lit(0.0),
         )
         return frame.with_columns(pl.col(self.performance_column) - offset)
 
@@ -5604,10 +5681,12 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             self.shared_defense_credit
             or self.defense_weighted_team_rating
             or self.defense_prediction_uses_opponent_role
+            or self.defense_prediction_uses_team_mixture
         ):
             raise ValueError(
                 "The staged rating kernel does not support shared_defense_credit "
-                "or defense_weighted_team_rating or defense_prediction_uses_opponent_role"
+                "or defense_weighted_team_rating or defense_prediction_uses_opponent_role "
+                "or defense_prediction_uses_team_mixture"
             )
         if self.start_offense_earned_quantile or self.start_defense_earned_quantile:
             raise ValueError("The staged rating kernel does not support earned-quantile starts")
