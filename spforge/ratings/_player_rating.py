@@ -208,6 +208,7 @@ class EncodedPredictionSampleInput:
     n_players: int
     side_leagues: tuple[Any, ...] = ()
     projected_defense_weight: np.ndarray | None = None
+    defense_context_weight: np.ndarray | None = None
 
 
 @dataclass(slots=True)
@@ -374,6 +375,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         shared_defense_credit: bool = False,
         defense_prediction_uses_opponent_role: bool = False,
         defense_prediction_uses_team_mixture: bool = False,
+        defense_context_side: str = "own",
         defense_weighted_team_rating: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
@@ -529,6 +531,15 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 "opponent-role semantics and an offense/defense split"
             )
 
+        if defense_context_side not in {"own", "opponent"}:
+            raise ValueError("Defense context side must be own or opponent")
+        if defense_context_side == "opponent" and (
+            not use_off_def_split or defense_performance_column is None
+        ):
+            raise ValueError("Opponent context requires explicit split defensive observations")
+        self.defense_context_side = defense_context_side
+        if defense_context_side == "opponent" and self.defense_prediction_uses_team_mixture:
+            raise ValueError("Raw observed context and projected team mixture are distinct modes")
         # A side's defense rating averages its defenders by their projected
         # defensive participation instead of by their projected offense usage.
         self.defense_weighted_team_rating = bool(defense_weighted_team_rating)
@@ -785,6 +796,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         state.setdefault("shared_defense_credit", False)
         state.setdefault("defense_prediction_uses_opponent_role", False)
         state.setdefault("defense_prediction_uses_team_mixture", False)
+        state.setdefault("defense_context_side", "own")
         state.setdefault("defense_weighted_team_rating", False)
         # Saved before the population reversion anchor existed: own history.
         state.setdefault("rating_reversion_anchor", "history")
@@ -1841,6 +1853,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         shared_defense_credit: bool = False,
         defense_prediction_uses_opponent_role: bool = False,
         defense_prediction_uses_team_mixture: bool = False,
+        defense_context_side: str = "own",
         defense_weighted_team_rating: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
@@ -1944,6 +1957,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             shared_defense_credit=shared_defense_credit,
             defense_prediction_uses_opponent_role=defense_prediction_uses_opponent_role,
             defense_prediction_uses_team_mixture=defense_prediction_uses_team_mixture,
+            defense_context_side=defense_context_side,
             defense_weighted_team_rating=defense_weighted_team_rating,
             rating_change_multiplier_offense=required_update_multiplier(
                 rating_change_multiplier_offense, "rating_change_multiplier_offense"
@@ -3098,8 +3112,37 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **self._league_propagation_inputs(
                 prepared_input.side_leagues, (), state.off_ratings.shape[0]
             )[0],
+            **self._defense_context_kernel_kwargs(prepared_input=prepared_input),
         )
         return self._run_historical_rating_kernel(**kwargs)
+
+    def _unscaled_defense_context_weights(self, frame: pl.DataFrame) -> np.ndarray | None:
+        if self.defense_context_side == "own":
+            return None
+        column = self.column_names.participation_weight
+        if not column or column not in frame.columns:
+            raise ValueError("Opponent context requires its declared observation exposure")
+        values = frame[column].to_numpy().astype(np.float64, copy=False)
+        if not np.isfinite(values).all() or (values < 0).any():
+            raise ValueError("Opponent context exposure must be observed, finite and nonnegative")
+        return values
+
+    def _defense_context_kernel_kwargs(
+        self,
+        *,
+        frame: pl.DataFrame | None = None,
+        prepared_input: EncodedPredictionSampleInput | None = None,
+    ) -> dict[str, Any]:
+        if self.defense_context_side == "own":
+            return {}
+        if (frame is None) == (prepared_input is None):
+            raise ValueError("Bind exactly one native defensive context source")
+        values = (
+            self._unscaled_defense_context_weights(frame)
+            if frame is not None
+            else prepared_input.defense_context_weight
+        )
+        return {"defense_opponent_context": True, "defense_context_weight": values}
 
     def _projected_defense_weight_values(self, work_df: pl.DataFrame) -> np.ndarray | None:
         """The weights of a side's defense rating, or None when the offense
@@ -3349,6 +3392,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     strict=True,
                 )
             ),
+            **self._defense_context_kernel_kwargs(prepared_input=prepared_input),
         )
 
     def _reset_rating_state(self) -> None:
@@ -3771,6 +3815,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **start_kwargs,
             **self._rating_update_propagation_kwargs(),
             **league_kwargs,
+            **self._defense_context_kernel_kwargs(frame=work_df),
         )
         self._store_player_current_leagues(state.ids, league_kwargs, league_names_current)
         self._store_population_first_days(state_league_names, start_kwargs)
@@ -4069,6 +4114,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 spans.side_lengths,
             ),
             projected_defense_weight=self._projected_defense_weight_values(work_df),
+            defense_context_weight=self._unscaled_defense_context_weights(work_df),
         )
 
     def _encoded_player_league_indices(
@@ -4373,6 +4419,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **start_kwargs,
             **self._rating_update_propagation_kwargs(),
             **league_kwargs,
+            **self._defense_context_kernel_kwargs(frame=work_df),
         )
         self._store_player_current_leagues(state.ids, league_kwargs, league_names_current)
         self._store_population_first_days(league_names, start_kwargs)
@@ -5682,11 +5729,13 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             or self.defense_weighted_team_rating
             or self.defense_prediction_uses_opponent_role
             or self.defense_prediction_uses_team_mixture
+            or self.defense_context_side != "own"
         ):
             raise ValueError(
                 "The staged rating kernel does not support shared_defense_credit "
                 "or defense_weighted_team_rating or defense_prediction_uses_opponent_role "
-                "or defense_prediction_uses_team_mixture"
+                "or defense_prediction_uses_team_mixture "
+                "or opponent defensive context"
             )
         if self.start_offense_earned_quantile or self.start_defense_earned_quantile:
             raise ValueError("The staged rating kernel does not support earned-quantile starts")
