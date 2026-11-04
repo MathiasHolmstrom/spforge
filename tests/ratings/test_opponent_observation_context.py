@@ -230,6 +230,7 @@ def _lifecycle_generator(mode="opponent", **kwargs):
             coefficients={"rating_difference": 1.0, "context": 0.1},
             target_model="logistic",
             fit_intercept=False,
+            requires_centered_target_mean=False,
         ),
         performance_coefficients=None,
         features_out=[
