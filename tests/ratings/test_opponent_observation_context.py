@@ -356,10 +356,19 @@ def test_coefficient_replay_loss_matches_historical_response_path(role):
     assert loss == pytest.approx(expected, rel=1e-12, abs=1e-15)
 
 
-def test_positive_exposure_with_nonfinite_context_response_is_rejected():
-    compiled = _compiled("linear")
+@pytest.mark.parametrize("context", [np.nan, np.inf, -np.inf])
+def test_positive_exposure_with_nonfinite_context_response_is_rejected(context):
+    # The ordinary bounds can clamp a nonfinite score to a finite response.
+    # Disable only this fixture's bounds to exercise an actual invalid response.
+    compiled = replace(_compiled("linear"), min_prediction=np.nan, max_prediction=np.nan)
     with pytest.raises(ValueError, match="response must be finite"):
-        _average(compiled, np.array([[np.nan], [0.3]]), np.array([1.0, 1.0]))
+        _average(compiled, np.array([[context], [0.3]]), np.array([1.0, 1.0]))
+
+
+def test_finite_context_responses_with_overflowing_total_exposure_are_rejected():
+    compiled = _compiled("linear")
+    with pytest.raises(ValueError, match="weighted response must be finite"):
+        _average(compiled, np.array([[0.3], [0.4]]), np.array([1e308, 1e308]))
 
 
 @pytest.mark.parametrize("role", [False, True])
@@ -386,17 +395,36 @@ def test_zero_opposing_exposure_skips_only_unavailable_defensive_learning(role):
     assert np.isnan(result.predicted_defense[missing]).all()
     assert np.isfinite(result.predicted_defense[~missing]).all()
     assert np.isfinite(result.predicted_offense).all()
-    for player in ["A0", "A1"]:
-        mask = ordered["player"].to_numpy() == player
-        assert np.ptp(result.pre_def_ratings[mask]) == 0.0
+    # A has no earned defensive observations, so the existing start rule
+    # reinitializes it from the active B population each day. Its rating need
+    # not stay constant when B learns. Compare with an explicit zero-step
+    # control, without changing exposures, population starts or B's learning.
+    control_weights = prepared.defense_weight.copy()
+    control_weights[missing] = 0.0
+    control_input = replace(prepared, defense_weight=control_weights)
+    control = owner._run_prepared_historical_rating_kernel(control_input)
+    for name in ["pre_off_ratings", "pre_def_ratings", "predicted_offense", "predicted_defense"]:
+        np.testing.assert_array_equal(getattr(result, name), getattr(control, name))
+    control_loss = owner._evaluate_weighted_mse_loss_with_fixed_performance_predictor(
+        control_input, compiled.coefficients.copy(), compiled.intercept
+    )
+    assert loss == pytest.approx(control_loss, rel=1e-12, abs=1e-15)
+    for game in ordered["game"].unique():
+        in_game = ordered["game"].to_numpy() == game
+        expected_start = np.mean(result.pre_def_ratings[in_game & ~missing])
+        np.testing.assert_allclose(
+            result.pre_def_ratings[in_game & missing], expected_start, rtol=1e-14, atol=1e-15
+        )
     saved = _lifecycle_generator(defense_prediction_uses_opponent_role=role)
     saved.install_calibration_state(owner.calibration_state)
     saved.fit_transform(history)
     state = saved._array_player_state
     for player in ["A0", "A1"]:
         assert state.def_confidence[state.id_to_index[player]] == 0.0
+        assert state.def_last_day[state.id_to_index[player]] == -1
     for player in ["B0", "B1"]:
         assert state.def_confidence[state.id_to_index[player]] > 0.0
+        assert state.def_last_day[state.id_to_index[player]] >= 0
     valid = prepared.performance_valid & np.isfinite(prepared.participation_weight)
     weights = prepared.participation_weight[valid]
     expected_loss = np.average(
