@@ -69,6 +69,8 @@ def calibration_source_recipe(owner: Any) -> tuple[tuple[str, Any], ...]:
         result.append(("defense_prediction_uses_team_mixture", True))
     if getattr(owner, "defense_context_side", "own") != "own":
         result.append(("defense_context_side", owner.defense_context_side))
+    if getattr(owner, "defense_prediction_uses_observed_team_mixture", False):
+        result.append(("defense_prediction_uses_observed_team_mixture", True))
     return tuple(sorted(result))
 
 
@@ -295,6 +297,10 @@ class PerformanceRatingCalibration:
             expected_recipe.add("defense_prediction_uses_opponent_role")
         if recipe.get("defense_prediction_uses_team_mixture") is True:
             expected_recipe.add("defense_prediction_uses_team_mixture")
+        if recipe.get("defense_prediction_uses_observed_team_mixture") is True:
+            if recipe.get("defense_context_side") != "opponent":
+                raise ValueError("Observed team mixture requires opponent observation context")
+            expected_recipe.add("defense_prediction_uses_observed_team_mixture")
         if recipe.get("defense_context_side") == "opponent":
             expected_recipe.add("defense_context_side")
         if set(recipe) != expected_recipe or len(recipe) != len(self.source_recipe):
@@ -305,6 +311,7 @@ class PerformanceRatingCalibration:
             "defense_prediction_uses_opponent_role",
             "defense_prediction_uses_team_mixture",
             "defense_context_side",
+            "defense_prediction_uses_observed_team_mixture",
         }:
             values = recipe[name]
             if values is not None and any(

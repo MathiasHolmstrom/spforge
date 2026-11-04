@@ -967,6 +967,56 @@ def _opponent_context_performance(
     return numerator / denominator
 
 
+@njit(cache=True)
+def _opponent_observed_response_performance(
+    feature_ids,
+    coefficients,
+    off_ratings,
+    player_indices,
+    attacking_team_rating,
+    defending_rating,
+    extra_values,
+    weights,
+    start,
+    length,
+    intercept,
+    reference_rating,
+    target_model_id,
+    min_prediction,
+    max_prediction,
+    zero_inflated_probability,
+):
+    """The forward attacking response at a defender's state, on observed exposure."""
+    numerator = 0.0
+    denominator = 0.0
+    for row in range(start, start + length):
+        weight = weights[row]
+        if weight > 0.0:
+            prediction = _predict_compiled_performance(
+                feature_ids,
+                coefficients,
+                off_ratings[player_indices[row]],
+                attacking_team_rating,
+                defending_rating,
+                extra_values[row],
+                intercept,
+                reference_rating,
+                target_model_id,
+                min_prediction,
+                max_prediction,
+                zero_inflated_probability,
+            )
+            if not math.isfinite(prediction):
+                raise ValueError("Observed attacking response must be finite for positive exposure")
+            numerator += weight * prediction
+            denominator += weight
+    if denominator <= 0.0:
+        return math.nan
+    if not math.isfinite(numerator) or not math.isfinite(denominator):
+        raise ValueError("Observed attacking weighted response must be finite")
+    return numerator / denominator
+
+
 def run_weighted_mse_loss_kernel(
     *,
     compiled_predictor: CompiledPerformancePredictor,
@@ -1067,7 +1117,18 @@ def run_weighted_mse_loss_kernel(
     def_start_values: np.ndarray | None = None,
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
+    defense_prediction_uses_observed_team_mixture: bool = False,
 ) -> float:
+    if defense_prediction_uses_observed_team_mixture and (
+        not defense_opponent_context
+        or not use_off_def_split
+        or defense_prediction_uses_opponent_role
+        or defense_prediction_uses_team_mixture
+    ):
+        raise ValueError(
+            "Observed team mixture requires split opponent observation context "
+            "and is distinct from legacy role and projected mixture modes"
+        )
     if defense_opponent_context and defense_prediction_uses_team_mixture:
         raise ValueError("Raw observed context and projected team mixture are distinct modes")
     if defense_prediction_uses_team_mixture and not (
@@ -1186,6 +1247,7 @@ def run_weighted_mse_loss_kernel(
         _defense_context_weight_array(
             defense_context_weight, defense_opponent_context, extra_values.shape[0]
         ),
+        bool(defense_prediction_uses_observed_team_mixture),
     )
 
 
@@ -1288,7 +1350,18 @@ def run_historical_rating_kernel(
     def_start_values: np.ndarray | None = None,
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
+    defense_prediction_uses_observed_team_mixture: bool = False,
 ) -> HistoricalRatingKernelResult:
+    if defense_prediction_uses_observed_team_mixture and (
+        not defense_opponent_context
+        or not use_off_def_split
+        or defense_prediction_uses_opponent_role
+        or defense_prediction_uses_team_mixture
+    ):
+        raise ValueError(
+            "Observed team mixture requires split opponent observation context "
+            "and is distinct from legacy role and projected mixture modes"
+        )
     if defense_opponent_context and defense_prediction_uses_team_mixture:
         raise ValueError("Raw observed context and projected team mixture are distinct modes")
     if defense_prediction_uses_team_mixture and not (
@@ -1438,6 +1511,7 @@ def run_historical_rating_kernel(
         _defense_context_weight_array(
             defense_context_weight, defense_opponent_context, extra_values.shape[0]
         ),
+        bool(defense_prediction_uses_observed_team_mixture),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -1723,6 +1797,7 @@ def _run_weighted_mse_direct_kernel(
     def_start_values: np.ndarray,
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
+    defense_prediction_uses_observed_team_mixture: bool = False,
 ) -> tuple[float, np.ndarray, float]:
     n_occurrences = player_indices.shape[0]
     n_matches = match_day_numbers.shape[0]
@@ -2197,6 +2272,7 @@ def _run_weighted_mse_direct_kernel(
             defense_opponent_context,
             defense_context_weight,
             side2,
+            defense_prediction_uses_observed_team_mixture,
         )
         side2_pending_start = pending_position
         (
@@ -2263,6 +2339,7 @@ def _run_weighted_mse_direct_kernel(
             defense_opponent_context,
             defense_context_weight,
             side1,
+            defense_prediction_uses_observed_team_mixture,
         )
         pending_side_indices[side1_pending_start:side2_pending_start] = side1
         pending_side_indices[side2_pending_start:pending_position] = side2
@@ -2465,6 +2542,7 @@ def _accumulate_side_weighted_mse(
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
     defense_context_side_index: int = -1,
+    defense_prediction_uses_observed_team_mixture: bool = False,
 ) -> tuple[int, float, float, float]:
     start = side_starts[side_index]
     length = side_lengths[side_index]
@@ -2518,7 +2596,28 @@ def _accumulate_side_weighted_mse(
         )
         # Shared credit: every defender on the floor is judged against his
         # side's defense, so the shots allowed are shared, not his alone.
-        if defense_opponent_context:
+        if defense_prediction_uses_observed_team_mixture:
+            if defense_context_weight is None or defense_context_side_index < 0:
+                raise ValueError("Observed team mixture requires its source population")
+            pred_def = _opponent_observed_response_performance(
+                feature_ids,
+                coefficients,
+                off_ratings,
+                player_indices,
+                opponent_off_rating,
+                team_def_rating if shared_defense_credit else def_pre,
+                extra_values,
+                defense_context_weight,
+                side_starts[defense_context_side_index],
+                side_lengths[defense_context_side_index],
+                intercept,
+                reference_rating,
+                target_model_id,
+                min_prediction,
+                max_prediction,
+                zero_inflated_probability,
+            )
+        elif defense_opponent_context:
             if defense_context_weight is None or defense_context_side_index < 0:
                 raise ValueError("Opponent defense context requires its source population")
             pred_def = _opponent_context_performance(
@@ -2779,6 +2878,7 @@ def _run_weighted_mse_loss_kernel(
     def_start_values: np.ndarray,
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
+    defense_prediction_uses_observed_team_mixture: bool = False,
 ) -> float:
     loss, _, _ = _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -2885,6 +2985,7 @@ def _run_weighted_mse_loss_kernel(
         def_start_values,
         defense_opponent_context,
         defense_context_weight,
+        defense_prediction_uses_observed_team_mixture,
     )
     return loss
 
@@ -3613,6 +3714,7 @@ def _queue_side_updates(
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
     defense_context_side_index: int = -1,
+    defense_prediction_uses_observed_team_mixture: bool = False,
 ) -> tuple[int, int]:
     start = side_starts[side_index]
     length = side_lengths[side_index]
@@ -3665,7 +3767,28 @@ def _queue_side_updates(
         )
         # Shared credit: every defender on the floor is judged against his
         # side's defense, so the shots allowed are shared, not his alone.
-        if defense_opponent_context:
+        if defense_prediction_uses_observed_team_mixture:
+            if defense_context_weight is None or defense_context_side_index < 0:
+                raise ValueError("Observed team mixture requires its source population")
+            pred_def = _opponent_observed_response_performance(
+                feature_ids,
+                coefficients,
+                off_ratings,
+                player_indices,
+                opponent_off_rating,
+                team_def_rating if shared_defense_credit else def_pre,
+                extra_values,
+                defense_context_weight,
+                side_starts[defense_context_side_index],
+                side_lengths[defense_context_side_index],
+                intercept,
+                reference_rating,
+                target_model_id,
+                min_prediction,
+                max_prediction,
+                zero_inflated_probability,
+            )
+        elif defense_opponent_context:
             if defense_context_weight is None or defense_context_side_index < 0:
                 raise ValueError("Opponent defense context requires its source population")
             pred_def = _opponent_context_performance(
@@ -5119,6 +5242,7 @@ def _run_historical_rating_kernel(
     def_start_values: np.ndarray,
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
+    defense_prediction_uses_observed_team_mixture: bool = False,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -5609,6 +5733,7 @@ def _run_historical_rating_kernel(
             defense_opponent_context,
             defense_context_weight,
             side2,
+            defense_prediction_uses_observed_team_mixture,
         )
         side2_pending_start = pending_position
         output_position, pending_position = _queue_side_updates(
@@ -5675,6 +5800,7 @@ def _run_historical_rating_kernel(
             defense_opponent_context,
             defense_context_weight,
             side1,
+            defense_prediction_uses_observed_team_mixture,
         )
         pending_side_indices[side1_pending_start:side2_pending_start] = side1
         pending_side_indices[side2_pending_start:pending_position] = side2

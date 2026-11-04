@@ -376,6 +376,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         defense_prediction_uses_opponent_role: bool = False,
         defense_prediction_uses_team_mixture: bool = False,
         defense_context_side: str = "own",
+        defense_prediction_uses_observed_team_mixture: bool = False,
         defense_weighted_team_rating: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
@@ -531,6 +532,23 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 "opponent-role semantics and an offense/defense split"
             )
 
+        self.defense_prediction_uses_observed_team_mixture = bool(
+            defense_prediction_uses_observed_team_mixture
+        )
+        if self.defense_prediction_uses_observed_team_mixture and (
+            defense_context_side != "opponent"
+            or not self.use_off_def_split
+            or defense_performance_column is None
+            or defense_lower_is_better
+            or auto_scale_defense_performance
+            or self.defense_prediction_uses_opponent_role
+            or self.defense_prediction_uses_team_mixture
+        ):
+            raise ValueError(
+                "Observed team mixture requires an explicit allowed-outcome target "
+                "on the offense scale, split opponent observation context, "
+                "and is distinct from legacy role and projected mixture modes"
+            )
         if defense_context_side not in {"own", "opponent"}:
             raise ValueError("Defense context side must be own or opponent")
         if defense_context_side == "opponent" and (
@@ -797,6 +815,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         state.setdefault("defense_prediction_uses_opponent_role", False)
         state.setdefault("defense_prediction_uses_team_mixture", False)
         state.setdefault("defense_context_side", "own")
+        state.setdefault("defense_prediction_uses_observed_team_mixture", False)
         state.setdefault("defense_weighted_team_rating", False)
         # Saved before the population reversion anchor existed: own history.
         state.setdefault("rating_reversion_anchor", "history")
@@ -1854,6 +1873,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         defense_prediction_uses_opponent_role: bool = False,
         defense_prediction_uses_team_mixture: bool = False,
         defense_context_side: str = "own",
+        defense_prediction_uses_observed_team_mixture: bool = False,
         defense_weighted_team_rating: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
@@ -1958,6 +1978,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             defense_prediction_uses_opponent_role=defense_prediction_uses_opponent_role,
             defense_prediction_uses_team_mixture=defense_prediction_uses_team_mixture,
             defense_context_side=defense_context_side,
+            defense_prediction_uses_observed_team_mixture=defense_prediction_uses_observed_team_mixture,
             defense_weighted_team_rating=defense_weighted_team_rating,
             rating_change_multiplier_offense=required_update_multiplier(
                 rating_change_multiplier_offense, "rating_change_multiplier_offense"
@@ -3142,7 +3163,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             if frame is not None
             else prepared_input.defense_context_weight
         )
-        return {"defense_opponent_context": True, "defense_context_weight": values}
+        result = {"defense_opponent_context": True, "defense_context_weight": values}
+        if self.defense_prediction_uses_observed_team_mixture:
+            result["defense_prediction_uses_observed_team_mixture"] = True
+        return result
 
     def _projected_defense_weight_values(self, work_df: pl.DataFrame) -> np.ndarray | None:
         """The weights of a side's defense rating, or None when the offense
