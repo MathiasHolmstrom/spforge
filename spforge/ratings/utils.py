@@ -79,6 +79,7 @@ def add_team_rating_projected(
     player_rating_col: str,
     team_rating_out: str,
     extra_granularity: list[str] | None = None,
+    projected_weight_col: str | None = None,
 ) -> pl.DataFrame:
     mid = column_names.match_id
     tid = column_names.team_id
@@ -87,7 +88,9 @@ def add_team_rating_projected(
     group_cols = [mid, tid, *extra_cols]
 
     # Use scaled column if available (clipped to [0, 1]), otherwise raw column
-    weight_col = _SCALED_PPW if _SCALED_PPW in df.columns else ppw
+    if projected_weight_col is not None and projected_weight_col not in df.columns:
+        raise ValueError(f"Projected rating weight column {projected_weight_col!r} is missing")
+    weight_col = projected_weight_col or (_SCALED_PPW if _SCALED_PPW in df.columns else ppw)
 
     if weight_col and weight_col in df.columns:
         if len(df) < _NUMPY_THRESHOLD:

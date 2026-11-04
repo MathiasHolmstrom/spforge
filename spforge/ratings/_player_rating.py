@@ -1470,6 +1470,13 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 player_rating_col=self.PLAYER_DEF_RATING_COL,
                 team_rating_out=self.TEAM_DEF_RATING_PROJ_COL,
                 extra_granularity=extra_granularity,
+                projected_weight_col=(
+                    _SCALED_PDPW
+                    if _SCALED_PDPW in df.columns
+                    else cn.projected_defense_participation_weight
+                )
+                if self.defense_weighted_team_rating
+                else None,
             )
 
         if self.OPP_OFF_RATING_PROJ_COL in cols_to_add:
