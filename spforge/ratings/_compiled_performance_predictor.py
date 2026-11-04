@@ -953,10 +953,17 @@ def _opponent_context_performance(
                 max_prediction,
                 zero_inflated_probability,
             )
+            if not math.isfinite(prediction):
+                raise ValueError("Opponent context response must be finite for positive exposure")
             numerator += weight * prediction
             denominator += weight
     if denominator <= 0.0:
-        raise ValueError("Opponent context has no observed positive exposure")
+        # No observed opposing population: no defensive response or learning.
+        # This is unavailable evidence, never a fabricated zero or a different
+        # context population. Historical zero-exposure counterfactuals are valid.
+        return math.nan
+    if not math.isfinite(numerator) or not math.isfinite(denominator):
+        raise ValueError("Opponent context weighted response must be finite")
     return numerator / denominator
 
 
@@ -2620,8 +2627,10 @@ def _accumulate_side_weighted_mse(
 
         def_change = 0.0
         def_confidence_weight = 0.0
-        if not math.isnan(team_defense_performance) and (
-            use_off_def_split or performance_valid[occurrence_index]
+        if (
+            not math.isnan(team_defense_performance)
+            and (use_off_def_split or performance_valid[occurrence_index])
+            and (not defense_opponent_context or math.isfinite(pred_def))
         ):
             if use_off_def_split:
                 def_perf = team_defense_performance
@@ -3728,8 +3737,10 @@ def _queue_side_updates(
 
         def_change = 0.0
         def_confidence_weight = 0.0
-        if not math.isnan(team_defense_performance) and (
-            use_off_def_split or performance_valid[occurrence_index]
+        if (
+            not math.isnan(team_defense_performance)
+            and (use_off_def_split or performance_valid[occurrence_index])
+            and (not defense_opponent_context or math.isfinite(pred_def))
         ):
             if use_off_def_split:
                 def_perf = team_defense_performance

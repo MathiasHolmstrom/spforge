@@ -107,8 +107,9 @@ def test_only_opposing_side_slice_and_positive_exposure_are_consumed():
     actual = _average(compiled, contexts, weights, start=1, length=3)
     expected = _average(compiled, contexts[1:3], weights[1:3])
     assert actual == expected
-    with pytest.raises(ValueError, match="no observed positive exposure"):
-        _average(compiled, contexts, np.zeros(5), start=1, length=3)
+    # An empty observed population is unavailable, not a zero-valued outcome
+    # or a reason to substitute own/projected context.
+    assert np.isnan(_average(compiled, contexts, np.zeros(5), start=1, length=3))
 
 
 @pytest.mark.parametrize("weights", [None, [-1.0, 1.0], [np.nan, 1.0], [np.inf, 1.0], [1.0]])
@@ -353,3 +354,75 @@ def test_coefficient_replay_loss_matches_historical_response_path(role):
         weights=weights,
     )
     assert loss == pytest.approx(expected, rel=1e-12, abs=1e-15)
+
+
+def test_positive_exposure_with_nonfinite_context_response_is_rejected():
+    compiled = _compiled("linear")
+    with pytest.raises(ValueError, match="response must be finite"):
+        _average(compiled, np.array([[np.nan], [0.3]]), np.array([1.0, 1.0]))
+
+
+@pytest.mark.parametrize("role", [False, True])
+def test_zero_opposing_exposure_skips_only_unavailable_defensive_learning(role):
+    owner = _lifecycle_generator(defense_prediction_uses_opponent_role=role)
+    owner.fit_calibration(_algorithm_history("c", datetime(2020, 1, 1)))
+    history = _algorithm_history("h", datetime(2021, 1, 1)).with_columns(
+        pl.when(pl.col("team") == "B").then(0.0).otherwise(pl.col("raw_usage")).alias("raw_usage"),
+        pl.when(pl.col("team") == "A")
+        .then(None)
+        .otherwise(pl.col("opponent_rate"))
+        .alias("opponent_rate"),
+    )
+    prepared = owner._prepare_prediction_sample_batch_input(history)
+    assert prepared is not None
+    owner._ensure_compiled_performance_predictor()
+    compiled = owner._compiled_performance_predictor
+    loss = owner._evaluate_weighted_mse_loss_with_fixed_performance_predictor(
+        prepared, compiled.coefficients.copy(), compiled.intercept
+    )
+    result = owner._run_prepared_historical_rating_kernel(prepared)
+    ordered = history[prepared.row_indices.tolist()]
+    missing = ordered["team"].to_numpy() == "A"
+    assert np.isnan(result.predicted_defense[missing]).all()
+    assert np.isfinite(result.predicted_defense[~missing]).all()
+    assert np.isfinite(result.predicted_offense).all()
+    for player in ["A0", "A1"]:
+        mask = ordered["player"].to_numpy() == player
+        assert np.ptp(result.pre_def_ratings[mask]) == 0.0
+    saved = _lifecycle_generator(defense_prediction_uses_opponent_role=role)
+    saved.install_calibration_state(owner.calibration_state)
+    saved.fit_transform(history)
+    state = saved._array_player_state
+    for player in ["A0", "A1"]:
+        assert state.def_confidence[state.id_to_index[player]] == 0.0
+    for player in ["B0", "B1"]:
+        assert state.def_confidence[state.id_to_index[player]] > 0.0
+    valid = prepared.performance_valid & np.isfinite(prepared.participation_weight)
+    weights = prepared.participation_weight[valid]
+    expected_loss = np.average(
+        (result.predicted_offense[valid] - prepared.performance[valid]) ** 2,
+        weights=weights,
+    )
+    assert loss == pytest.approx(expected_loss, rel=1e-12, abs=1e-15)
+
+
+def test_zero_observation_counterfactual_keeps_current_pregame_predictions():
+    history = _algorithm_history("h", datetime(2021, 1, 1))
+    actual = _lifecycle_generator()
+    calibration = actual.fit_calibration(_algorithm_history("c", datetime(2020, 1, 1)))
+    expected = actual.fit_transform(history)
+    altered = _lifecycle_generator()
+    altered.install_calibration_state(calibration)
+    counterfactual = history.with_columns(
+        pl.lit(0.0).alias(name)
+        for name in ["raw_usage", "minutes", "observed_rate", "opponent_rate"]
+    )
+    observed = altered.fit_transform(counterfactual)
+    outputs = list(altered.features_out)
+    assert (
+        expected.filter(pl.col("game") == "h0")
+        .select(outputs)
+        .equals(observed.filter(pl.col("game") == "h0").select(outputs))
+    )
+    for output in outputs:
+        assert observed[output].is_finite().all()
