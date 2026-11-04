@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 import numpy as np
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from spforge.data_structures import ColumnNames
 from spforge.ratings import PlayerPerformanceRatingGenerator, RatingKnownFeatures
@@ -79,7 +80,10 @@ def _lifecycle_generator(enabled=True, mode="opponent", **kwargs):
         defense_context_side=mode,
         defense_prediction_uses_observed_team_mixture=enabled,
         performance_predictor=PerformancePredictor(
-            coefficients={"player_rating": 1.0, "opponent_team_rating": 0.6, "context": 0.1},
+            # The calibration serializer sorts coefficient names. Keep this fixture
+            # in that same order so bitwise mode/resume tests do not also vary
+            # the native floating-point reduction order.
+            coefficients={"context": 0.1, "opponent_team_rating": 0.6, "player_rating": 1.0},
             target_model="log",
             intercept=-2.0,
             fit_intercept=False,
@@ -210,8 +214,6 @@ def test_conflicting_or_different_scale_defensive_modes_are_rejected():
             shared_defense_credit=True,
             defense_prediction_uses_opponent_role=True,
         ),
-        dict(defense_lower_is_better=True),
-        dict(auto_scale_defense_performance=True),
     ]:
         with pytest.raises(ValueError):
             _generator(
@@ -226,6 +228,18 @@ def test_conflicting_or_different_scale_defensive_modes_are_rejected():
         }
         with pytest.raises(ValueError, match="Observed team mixture"):
             kernel(**required, defense_prediction_uses_observed_team_mixture=True)
+
+
+@pytest.mark.parametrize("argument", ["defense_lower_is_better", "auto_scale_defense_performance"])
+def test_public_generator_rejects_unsupported_defensive_target_transforms(argument):
+    # These are forbidden by the public generator for every configuration,
+    # before its base-class observed-response validation is reached.
+    with pytest.raises(TypeError, match=argument + " is not supported"):
+        _generator(
+            defense_context_side="opponent",
+            defense_prediction_uses_observed_team_mixture=True,
+            **{argument: True},
+        )
 
 
 @pytest.mark.parametrize(
@@ -253,8 +267,21 @@ def test_default_off_and_pre_option_pickle_preserve_existing_outputs(mode, role,
     calibration = default.fit_calibration(_algorithm_history("c", datetime(2020, 1, 1)))
     explicit = _lifecycle_generator(enabled=False, **kwargs)
     explicit.install_calibration_state(calibration)
+    assert tuple(default.performance_predictor.coefficients) == tuple(
+        explicit.performance_predictor.coefficients
+    )
+    np.testing.assert_array_equal(
+        default._compiled_performance_predictor.feature_ids,
+        explicit._compiled_performance_predictor.feature_ids,
+    )
+    np.testing.assert_array_equal(
+        default._compiled_performance_predictor.coefficients,
+        explicit._compiled_performance_predictor.coefficients,
+    )
     history = _algorithm_history("h", datetime(2021, 1, 1))
-    assert default.fit_transform(history).equals(explicit.fit_transform(history))
+    assert_frame_equal(
+        default.fit_transform(history), explicit.fit_transform(history), check_exact=True
+    )
 
 
 def test_enabled_calibration_identity_roundtrip_and_legacy_mismatch():
@@ -322,15 +349,26 @@ def test_incremental_serialized_history_matches_fresh_whole_history():
     history = _algorithm_history("h", datetime(2021, 1, 1))
     full = _lifecycle_generator()
     calibration = full.fit_calibration(calibration_rows)
-    expected = full.fit_transform(history)
     incremental = _lifecycle_generator()
     incremental.install_calibration_state(calibration)
+    assert tuple(full.performance_predictor.coefficients) == tuple(
+        incremental.performance_predictor.coefficients
+    )
+    np.testing.assert_array_equal(
+        full._compiled_performance_predictor.feature_ids,
+        incremental._compiled_performance_predictor.feature_ids,
+    )
+    np.testing.assert_array_equal(
+        full._compiled_performance_predictor.coefficients,
+        incremental._compiled_performance_predictor.coefficients,
+    )
+    expected = full.fit_transform(history)
     first = history.filter(pl.col("date") < datetime(2021, 1, 3))
     second = history.filter(pl.col("date") >= datetime(2021, 1, 3))
     initial = incremental.fit_transform(first)
     restored = pickle.loads(pickle.dumps(incremental))
     resumed = restored.fit_transform(second)
-    assert expected.equals(pl.concat([initial, resumed]))
+    assert_frame_equal(expected, pl.concat([initial, resumed]), check_exact=True)
 
 
 def test_zero_opposing_exposure_skips_only_unavailable_defensive_learning():
