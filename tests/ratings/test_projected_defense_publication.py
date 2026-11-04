@@ -7,7 +7,11 @@ import polars as pl
 import pytest
 
 from spforge.ratings import utils
-from spforge.ratings._player_rating import _SCALED_PDPW, _PlayerPerformanceRatingCore
+from spforge.ratings._player_rating import (
+    _SCALED_PDPW,
+    PlayerPerformanceRatingGenerator,
+    _PlayerPerformanceRatingCore,
+)
 
 
 class OutputOwner(SimpleNamespace):
@@ -19,7 +23,7 @@ class OutputOwner(SimpleNamespace):
     def _suffix(self, value):
         return value
 
-    def _readable_rating_outputs(self, df, columns):
+    def _readable_rating_outputs(self, df, _columns):
         return df
 
 
@@ -66,7 +70,7 @@ def test_published_defense_matches_native_weight_selection(
     monkeypatch.setattr(utils, "_NUMPY_THRESHOLD", 1000 if numpy_path else 0)
     rating = owner(defense_weighted)
     df = fixture(scaled)
-    native_weights = _PlayerPerformanceRatingCore._projected_defense_weight_values(rating, df)
+    native_weights = PlayerPerformanceRatingGenerator._projected_defense_weight_values(rating, df)
     if native_weights is None:
         col = utils._SCALED_PPW if scaled else "usage"
         native_weights = df[col].to_numpy()
