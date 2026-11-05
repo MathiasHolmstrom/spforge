@@ -708,6 +708,7 @@ def run_staged_historical_rating_kernel(
         np.asarray(kwargs["off_confidence"], dtype=np.float64),
         np.asarray(kwargs["def_confidence"], dtype=np.float64),
         np.asarray(kwargs["off_games"], dtype=np.float64),
+        np.zeros(np.asarray(kwargs["off_games"]).shape[0], dtype=np.float64),
         np.asarray(kwargs["def_games"], dtype=np.float64),
         np.asarray(kwargs["off_last_day"], dtype=np.int64),
         np.asarray(kwargs["def_last_day"], dtype=np.int64),
@@ -1017,6 +1018,28 @@ def _opponent_observed_response_performance(
     return numerator / denominator
 
 
+def _arithmetic_log_step(enabled: object, compiled_predictor: object) -> bool:
+    """Whether log-target updates take the rate-space step (log targets only)."""
+    if not enabled:
+        return False
+    if compiled_predictor.target_model_id != _TARGET_MODEL_IDS["log"]:
+        raise ValueError("arithmetic_log_step requires the log target model")
+    return True
+
+
+def _newcomer_uncertainty(value: object, off_entry_weight: np.ndarray) -> float:
+    """Initial excess uncertainty of a new entity's offense rating (0: off)."""
+    value = float(value)
+    if not math.isfinite(value) or value < 0.0:
+        raise ValueError("start_newcomer_uncertainty must be finite and nonnegative")
+    if value > 0.0 and np.isnan(np.asarray(off_entry_weight, dtype=np.float64)).any():
+        raise ValueError(
+            "start_newcomer_uncertainty needs each entity's entry evidence, which this "
+            "rating state was saved without; refit the history"
+        )
+    return value
+
+
 def run_weighted_mse_loss_kernel(
     *,
     compiled_predictor: CompiledPerformancePredictor,
@@ -1050,6 +1073,7 @@ def run_weighted_mse_loss_kernel(
     off_confidence: np.ndarray,
     def_confidence: np.ndarray,
     off_games: np.ndarray,
+    off_entry_weight: np.ndarray,
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
@@ -1076,6 +1100,8 @@ def run_weighted_mse_loss_kernel(
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
+    arithmetic_log_step: bool,
+    start_newcomer_uncertainty: float,
     confidence_value_denom: float,
     confidence_weight: float,
     confidence_max_days: float,
@@ -1180,6 +1206,7 @@ def run_weighted_mse_loss_kernel(
         off_confidence,
         def_confidence,
         off_games,
+        off_entry_weight,
         def_games,
         off_last_day,
         def_last_day,
@@ -1209,6 +1236,8 @@ def run_weighted_mse_loss_kernel(
         rating_change_multiplier_offense,
         rating_change_multiplier_defense,
         min_rating_change_multiplier_ratio,
+        _arithmetic_log_step(arithmetic_log_step, compiled_predictor),
+        _newcomer_uncertainty(start_newcomer_uncertainty, off_entry_weight),
         confidence_value_denom,
         confidence_weight,
         confidence_max_days,
@@ -1282,6 +1311,7 @@ def run_historical_rating_kernel(
     off_confidence: np.ndarray,
     def_confidence: np.ndarray,
     off_games: np.ndarray,
+    off_entry_weight: np.ndarray,
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
@@ -1308,6 +1338,8 @@ def run_historical_rating_kernel(
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
+    arithmetic_log_step: bool,
+    start_newcomer_uncertainty: float,
     confidence_value_denom: float,
     confidence_weight: float,
     confidence_max_days: float,
@@ -1436,6 +1468,7 @@ def run_historical_rating_kernel(
         off_confidence,
         def_confidence,
         off_games,
+        off_entry_weight,
         def_games,
         off_last_day,
         def_last_day,
@@ -1465,6 +1498,8 @@ def run_historical_rating_kernel(
         float(rating_change_multiplier_offense),
         float(rating_change_multiplier_defense),
         float(min_rating_change_multiplier_ratio),
+        _arithmetic_log_step(arithmetic_log_step, compiled_predictor),
+        _newcomer_uncertainty(start_newcomer_uncertainty, off_entry_weight),
         float(confidence_value_denom),
         float(confidence_weight),
         float(confidence_max_days),
@@ -1554,6 +1589,7 @@ def predict_match_player_changes(
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
+    arithmetic_log_step: bool,
     confidence_value_denom: float,
     confidence_weight: float,
 ) -> MatchPredictionResult:
@@ -1596,6 +1632,7 @@ def predict_match_player_changes(
         float(rating_change_multiplier_offense),
         float(rating_change_multiplier_defense),
         float(min_rating_change_multiplier_ratio),
+        _arithmetic_log_step(arithmetic_log_step, compiled_predictor),
         float(confidence_value_denom),
         float(confidence_weight),
     )
@@ -1730,6 +1767,7 @@ def _run_weighted_mse_direct_kernel(
     off_confidence: np.ndarray,
     def_confidence: np.ndarray,
     off_games: np.ndarray,
+    off_entry_weight: np.ndarray,
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
@@ -1759,6 +1797,8 @@ def _run_weighted_mse_direct_kernel(
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
+    arithmetic_log_step: bool,
+    start_newcomer_uncertainty: float,
     confidence_value_denom: float,
     confidence_weight: float,
     confidence_max_days: float,
@@ -1876,6 +1916,7 @@ def _run_weighted_mse_direct_kernel(
                 off_confidence,
                 def_confidence,
                 off_games,
+                off_entry_weight,
                 def_games,
                 off_last_day,
                 def_last_day,
@@ -2254,6 +2295,9 @@ def _run_weighted_mse_direct_kernel(
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
+            arithmetic_log_step,
+            start_newcomer_uncertainty,
+            off_entry_weight,
             confidence_value_denom,
             confidence_weight,
             pending_player_indices,
@@ -2321,6 +2365,9 @@ def _run_weighted_mse_direct_kernel(
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
+            arithmetic_log_step,
+            start_newcomer_uncertainty,
+            off_entry_weight,
             confidence_value_denom,
             confidence_weight,
             pending_player_indices,
@@ -2366,6 +2413,7 @@ def _run_weighted_mse_direct_kernel(
             off_confidence,
             def_confidence,
             off_games,
+            off_entry_weight,
             def_games,
             off_last_day,
             def_last_day,
@@ -2524,6 +2572,9 @@ def _accumulate_side_weighted_mse(
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
+    arithmetic_log_step: bool,
+    start_newcomer_uncertainty: float,
+    off_entry_weight: np.ndarray,
     confidence_value_denom: float,
     confidence_weight: float,
     pending_player_indices: np.ndarray,
@@ -2716,7 +2767,12 @@ def _accumulate_side_weighted_mse(
                 pred_off,
                 target_model_id,
                 zero_inflated_probability,
-                _bounded_step_numba(mult_off, participation_weight[occurrence_index]),
+                _newcomer_step(
+                    _bounded_step_numba(mult_off, participation_weight[occurrence_index]),
+                    start_newcomer_uncertainty,
+                    rating_change_multiplier_offense * off_entry_weight[player_index],
+                ),
+                arithmetic_log_step,
             )
             if (
                 math.isfinite(participation_weight[occurrence_index])
@@ -2757,6 +2813,7 @@ def _accumulate_side_weighted_mse(
                     target_model_id,
                     zero_inflated_probability,
                     _bounded_step_numba(mult_def, defense_weight[occurrence_index]),
+                    arithmetic_log_step,
                 )
                 if defense_weight[occurrence_index] > 0.0:
                     def_confidence_weight = defense_weight[occurrence_index]
@@ -2812,6 +2869,7 @@ def _run_weighted_mse_loss_kernel(
     off_confidence: np.ndarray,
     def_confidence: np.ndarray,
     off_games: np.ndarray,
+    off_entry_weight: np.ndarray,
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
@@ -2841,6 +2899,8 @@ def _run_weighted_mse_loss_kernel(
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
+    arithmetic_log_step: bool,
+    start_newcomer_uncertainty: float,
     confidence_value_denom: float,
     confidence_weight: float,
     confidence_max_days: float,
@@ -2918,6 +2978,7 @@ def _run_weighted_mse_loss_kernel(
         off_confidence,
         def_confidence,
         off_games,
+        off_entry_weight,
         def_games,
         off_last_day,
         def_last_day,
@@ -2947,6 +3008,8 @@ def _run_weighted_mse_loss_kernel(
         rating_change_multiplier_offense,
         rating_change_multiplier_defense,
         min_rating_change_multiplier_ratio,
+        arithmetic_log_step,
+        start_newcomer_uncertainty,
         confidence_value_denom,
         confidence_weight,
         confidence_max_days,
@@ -3692,6 +3755,9 @@ def _queue_side_updates(
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
+    arithmetic_log_step: bool,
+    start_newcomer_uncertainty: float,
+    off_entry_weight: np.ndarray,
     confidence_value_denom: float,
     confidence_weight: float,
     pending_player_indices: np.ndarray,
@@ -3850,7 +3916,12 @@ def _queue_side_updates(
                 pred_off,
                 target_model_id,
                 zero_inflated_probability,
-                _bounded_step_numba(mult_off, participation_weight[occurrence_index]),
+                _newcomer_step(
+                    _bounded_step_numba(mult_off, participation_weight[occurrence_index]),
+                    start_newcomer_uncertainty,
+                    rating_change_multiplier_offense * off_entry_weight[player_index],
+                ),
+                arithmetic_log_step,
             )
             if (
                 math.isfinite(participation_weight[occurrence_index])
@@ -3891,6 +3962,7 @@ def _queue_side_updates(
                     target_model_id,
                     zero_inflated_probability,
                     _bounded_step_numba(mult_def, defense_weight[occurrence_index]),
+                    arithmetic_log_step,
                 )
                 if defense_weight[occurrence_index] > 0.0:
                     def_confidence_weight = defense_weight[occurrence_index]
@@ -4118,6 +4190,7 @@ def _rating_step(
     target_model_id: int,
     zero_probability: float,
     step: float,
+    arithmetic_log_step: bool,
 ) -> float:
     """One update's move on the score scale.
 
@@ -4126,7 +4199,23 @@ def _rating_step(
     prediction stops at the target's score (the working residual overshoots
     it, without bound as the prediction shrinks). Below the prediction the
     working residual never passes the target's score.
+
+    ``arithmetic_log_step`` (log target only) moves the expected rate a share
+    ``step`` of the way to the observed rate, ``log(1 + step * (y - p) / p)``,
+    instead of the working-residual step ``step * (y - p) / p``. The working
+    step's fixed point calibrates ``y / p`` on average (a harmonic mean), so
+    every noisy rating's expectation sits above the mean outcome by about
+    its own state variance; the rate-space step's fixed point is the mean
+    outcome. Both agree to first order in ``step``; at ``step`` 1 the
+    rate-space step lands on the observation, as the upward cap does.
     """
+    if arithmetic_log_step and target_model_id == 2:
+        scaled = _working_residual(target, prediction, target_model_id, zero_probability) * step
+        if not scaled > -1.0:
+            raise NonPositiveLogPredictionError(
+                "An arithmetic log-rate step of 1 cannot move a rating to a zero observation"
+            )
+        return math.log1p(scaled)
     move = _working_residual(target, prediction, target_model_id, zero_probability) * step
     if target > prediction:
         if target_model_id == 2:
@@ -4139,6 +4228,25 @@ def _rating_step(
                 math.log((target + zero_probability) / (prediction + zero_probability)),
             )
     return move
+
+
+@njit(cache=True)
+def _newcomer_step(step: float, initial_uncertainty: float, information: float) -> float:
+    """A new entity's offense step under its remaining entry uncertainty.
+
+    The rating's steady step ``a`` is the Kalman gain of a state whose
+    uncertainty has settled. A new entity starts with ``initial_uncertainty``
+    times that settled uncertainty in excess; each step's worth of evidence
+    shrinks the excess r as dr/dA = -(2r + r^2) (the continuous Riccati
+    recursion whose fixed point is the steady step), so after accumulated
+    evidence A (its offense multiplier times its participation weight since
+    entry) r = 1 / ((1/r0 + 1/2) exp(2A) - 1/2), and the step is a (1 + r),
+    at most 1. With ``initial_uncertainty`` 0 the steady step is unchanged.
+    """
+    if initial_uncertainty == 0.0:
+        return step
+    excess = 1.0 / ((1.0 / initial_uncertainty + 0.5) * math.exp(2.0 * information) - 0.5)
+    return min(1.0, step * (1.0 + excess))
 
 
 @njit(cache=True)
@@ -4220,6 +4328,7 @@ def _run_staged_historical_rating_kernel(
     off_confidence: np.ndarray,
     def_confidence: np.ndarray,
     off_games: np.ndarray,
+    off_entry_weight: np.ndarray,
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
@@ -4353,6 +4462,7 @@ def _run_staged_historical_rating_kernel(
                 off_confidence,
                 def_confidence,
                 off_games,
+                off_entry_weight,
                 def_games,
                 off_last_day,
                 def_last_day,
@@ -5028,6 +5138,7 @@ def _run_staged_historical_rating_kernel(
                         post_target_model_id,
                         post_zero_inflated_probability,
                         _bounded_step_numba(multiplier, off_confidence_value),
+                        False,
                     )
                     if use_off_def_split and math.isfinite(defense_target):
                         defense_multiplier = _applied_multiplier_numba(
@@ -5044,6 +5155,7 @@ def _run_staged_historical_rating_kernel(
                             post_target_model_id,
                             post_zero_inflated_probability,
                             _bounded_step_numba(defense_multiplier, def_confidence_value),
+                            False,
                         )
                 pending_indices[pending_position] = player_index
                 pending_pre_off[pending_position] = off_ratings[player_index]
@@ -5081,6 +5193,7 @@ def _run_staged_historical_rating_kernel(
             off_confidence,
             def_confidence,
             off_games,
+            off_entry_weight,
             def_games,
             off_last_day,
             def_last_day,
@@ -5168,6 +5281,7 @@ def _run_historical_rating_kernel(
     off_confidence: np.ndarray,
     def_confidence: np.ndarray,
     off_games: np.ndarray,
+    off_entry_weight: np.ndarray,
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
@@ -5197,6 +5311,8 @@ def _run_historical_rating_kernel(
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
+    arithmetic_log_step: bool,
+    start_newcomer_uncertainty: float,
     confidence_value_denom: float,
     confidence_weight: float,
     confidence_max_days: float,
@@ -5336,6 +5452,7 @@ def _run_historical_rating_kernel(
                 off_confidence,
                 def_confidence,
                 off_games,
+                off_entry_weight,
                 def_games,
                 off_last_day,
                 def_last_day,
@@ -5711,6 +5828,9 @@ def _run_historical_rating_kernel(
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
+            arithmetic_log_step,
+            start_newcomer_uncertainty,
+            off_entry_weight,
             confidence_value_denom,
             confidence_weight,
             pending_player_indices,
@@ -5778,6 +5898,9 @@ def _run_historical_rating_kernel(
             rating_change_multiplier_offense,
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
+            arithmetic_log_step,
+            start_newcomer_uncertainty,
+            off_entry_weight,
             confidence_value_denom,
             confidence_weight,
             pending_player_indices,
@@ -5847,6 +5970,7 @@ def _run_historical_rating_kernel(
             off_confidence,
             def_confidence,
             off_games,
+            off_entry_weight,
             def_games,
             off_last_day,
             def_last_day,
@@ -6881,6 +7005,7 @@ def _apply_player_rating_updates(
     off_confidence: np.ndarray,
     def_confidence: np.ndarray,
     off_games: np.ndarray,
+    off_entry_weight: np.ndarray,
     def_games: np.ndarray,
     off_last_day: np.ndarray,
     def_last_day: np.ndarray,
@@ -6993,6 +7118,8 @@ def _apply_player_rating_updates(
             off_last_day[state_index] = day_number
         off_ratings[state_index] += off_changes[update_index]
         off_games[state_index] += 1.0
+        if off_confidence_weight > 0.0:
+            off_entry_weight[state_index] += off_confidence_weight
 
         if not has_defense_state:
             continue
@@ -7131,6 +7258,7 @@ def _predict_match_player_changes(
     rating_change_multiplier_offense: float,
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
+    arithmetic_log_step: bool,
     confidence_value_denom: float,
     confidence_weight: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -7199,6 +7327,7 @@ def _predict_match_player_changes(
                 target_model_id,
                 zero_inflated_probability,
                 _bounded_step_numba(mult_off, participation_weight[index]),
+                arithmetic_log_step,
             )
 
         def_change = 0.0
@@ -7231,6 +7360,7 @@ def _predict_match_player_changes(
                     target_model_id,
                     zero_inflated_probability,
                     _bounded_step_numba(mult_def, defense_weight[index]),
+                    arithmetic_log_step,
                 )
 
         predicted_offense[index] = pred_off

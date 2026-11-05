@@ -228,6 +228,7 @@ class EncodedRatingState:
     def_games: np.ndarray
     off_last_day: np.ndarray
     def_last_day: np.ndarray
+    off_entry_weight: np.ndarray
 
 
 @dataclass(slots=True)
@@ -399,6 +400,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         start_prior_column: str | None = None,
         start_prior_games: float = 0.0,
         start_prior_label_games: int | None = None,
+        arithmetic_log_step: bool = False,
+        start_newcomer_uncertainty: float = 0.0,
         start_min_match_count_team_rating: int = 2,
         start_defense_league_ratings: dict[str, float] | None = None,
         start_defense_league_quantile: float | None = None,
@@ -467,6 +470,19 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         self.start_prior_column = start_prior_column
         # How many games of evidence the prior is worth (0: no prior gain).
         self.start_prior_games = float(start_prior_games)
+        # Log target only: move the expected rate a share of the way to the
+        # observed rate (an unbiased mean) instead of the working-residual
+        # step, whose fixed point overpredicts by each rating's state variance.
+        self.arithmetic_log_step = bool(arithmetic_log_step)
+        # Initial excess uncertainty of a new entity's offense rating, relative
+        # to the settled uncertainty its steady step implies (0: off). Its
+        # step is then the Kalman gain, faster while its evidence is thin.
+        self.start_newcomer_uncertainty = float(start_newcomer_uncertainty)
+        if (
+            not math.isfinite(self.start_newcomer_uncertainty)
+            or self.start_newcomer_uncertainty < 0
+        ):
+            raise ValueError("start_newcomer_uncertainty must be finite and nonnegative")
         # After how many games a prior-started entity labels the prior map
         # (None: once the start has washed out at the steady speed, ~2/speed
         # games). Entities that leave before the label game never teach the
@@ -803,6 +819,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # Saved before newcomer start priors existed: no prior.
         state.setdefault("start_prior_column", None)
         state.setdefault("start_prior_games", 0.0)
+        state.setdefault("arithmetic_log_step", False)
+        state.setdefault("start_newcomer_uncertainty", 0.0)
         state.setdefault("start_prior_label_games", None)
         # Saved before per-position precision updates existed: none.
         state.setdefault("offense_update_prior_strength", None)
@@ -1902,6 +1920,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         start_prior_column: str | None = None,
         start_prior_games: float = 0.0,
         start_prior_label_games: int | None = None,
+        arithmetic_log_step: bool = False,
+        start_newcomer_uncertainty: float = 0.0,
         start_min_match_count_team_rating: int = 2,
         start_offense_use_league_quantile: bool = False,
         start_offense_league_quantile: float = 0.2,
@@ -2012,6 +2032,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             start_prior_column=start_prior_column,
             start_prior_games=start_prior_games,
             start_prior_label_games=start_prior_label_games,
+            arithmetic_log_step=arithmetic_log_step,
+            start_newcomer_uncertainty=start_newcomer_uncertainty,
             start_min_match_count_team_rating=start_min_match_count_team_rating,
             start_defense_league_quantile=start_defense_league_quantile,
             column_names=column_names,
@@ -2839,6 +2861,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 def_games=off_games,
                 off_last_day=off_last_day,
                 def_last_day=off_last_day,
+                off_entry_weight=np.zeros(state_size, dtype=np.float64),
             )
         defense_start_rating = float(self.defense_start_rating_generator.default_start_rating)
         return EncodedRatingState(
@@ -2850,6 +2873,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             def_games=np.zeros(state_size, dtype=np.float64),
             off_last_day=off_last_day,
             def_last_day=np.full(state_size, -1, dtype=np.int64),
+            off_entry_weight=np.zeros(state_size, dtype=np.float64),
         )
 
     def _encoded_kernel_start_rating_kwargs(
@@ -3114,6 +3138,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             off_confidence=state.off_confidence,
             def_confidence=state.def_confidence,
             off_games=state.off_games,
+            off_entry_weight=state.off_entry_weight,
             def_games=state.def_games,
             off_last_day=state.off_last_day,
             def_last_day=state.def_last_day,
@@ -3124,6 +3149,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             rating_change_multiplier_offense=self.rating_change_multiplier_offense,
             rating_change_multiplier_defense=self._defense_update_multiplier,
             min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
+            arithmetic_log_step=self.arithmetic_log_step,
+            start_newcomer_uncertainty=self.start_newcomer_uncertainty,
             confidence_value_denom=self.confidence_value_denom,
             confidence_weight=self.confidence_weight,
             confidence_max_days=float(self.confidence_max_days),
@@ -3386,6 +3413,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             off_confidence=state.off_confidence,
             def_confidence=state.def_confidence,
             off_games=state.off_games,
+            off_entry_weight=state.off_entry_weight,
             def_games=state.def_games,
             off_last_day=state.off_last_day,
             def_last_day=state.def_last_day,
@@ -3396,6 +3424,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             rating_change_multiplier_offense=self.rating_change_multiplier_offense,
             rating_change_multiplier_defense=self._defense_update_multiplier,
             min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
+            arithmetic_log_step=self.arithmetic_log_step,
+            start_newcomer_uncertainty=self.start_newcomer_uncertainty,
             confidence_value_denom=self.confidence_value_denom,
             confidence_weight=self.confidence_weight,
             confidence_max_days=float(self.confidence_max_days),
@@ -3824,6 +3854,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             off_confidence=state.off_confidence,
             def_confidence=state.def_confidence,
             off_games=state.off_games,
+            off_entry_weight=state.off_entry_weight,
             def_games=state.def_games,
             off_last_day=state.off_last_day,
             def_last_day=state.def_last_day,
@@ -3832,6 +3863,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             rating_change_multiplier_offense=self.rating_change_multiplier_offense,
             rating_change_multiplier_defense=self._defense_update_multiplier,
             min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
+            arithmetic_log_step=self.arithmetic_log_step,
+            start_newcomer_uncertainty=self.start_newcomer_uncertainty,
             confidence_value_denom=self.confidence_value_denom,
             confidence_weight=self.confidence_weight,
             confidence_max_days=float(self.confidence_max_days),
@@ -4276,6 +4309,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state.def_games[:n_players] = 0.0
         state.off_last_day[:n_players] = -1
         state.def_last_day[:n_players] = -1
+        state.off_entry_weight[:n_players] = 0.0
 
         team_id_by_code = [""] * n_teams
         for row in (
@@ -4428,6 +4462,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             off_confidence=state.off_confidence,
             def_confidence=state.def_confidence,
             off_games=state.off_games,
+            off_entry_weight=state.off_entry_weight,
             def_games=state.def_games,
             off_last_day=state.off_last_day,
             def_last_day=state.def_last_day,
@@ -4436,6 +4471,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             rating_change_multiplier_offense=self.rating_change_multiplier_offense,
             rating_change_multiplier_defense=self._defense_update_multiplier,
             min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
+            arithmetic_log_step=self.arithmetic_log_step,
+            start_newcomer_uncertainty=self.start_newcomer_uncertainty,
             confidence_value_denom=self.confidence_value_denom,
             confidence_weight=self.confidence_weight,
             confidence_max_days=float(self.confidence_max_days),
@@ -4744,6 +4781,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             off_confidence=state.off_confidence,
             def_confidence=state.def_confidence,
             off_games=state.off_games,
+            off_entry_weight=state.off_entry_weight,
             def_games=state.def_games,
             off_last_day=state.off_last_day,
             def_last_day=state.def_last_day,
@@ -4752,6 +4790,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             rating_change_multiplier_offense=self.rating_change_multiplier_offense,
             rating_change_multiplier_defense=self._defense_update_multiplier,
             min_rating_change_multiplier_ratio=self.min_rating_change_multiplier_ratio,
+            arithmetic_log_step=self.arithmetic_log_step,
+            start_newcomer_uncertainty=self.start_newcomer_uncertainty,
             confidence_value_denom=self.confidence_value_denom,
             confidence_weight=self.confidence_weight,
             confidence_max_days=float(self.confidence_max_days),
@@ -5477,6 +5517,11 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         post_match_share_primary_predictor: bool = False,
         **kwargs: Any,
     ):
+        if kwargs.get("arithmetic_log_step") or kwargs.get("start_newcomer_uncertainty"):
+            raise ValueError(
+                "The staged rating kernel does not support arithmetic_log_step "
+                "or start_newcomer_uncertainty"
+            )
         if not anchor_performance_column:
             raise ValueError("anchor_performance_column is required")
         if not anchor_update_weight_column:

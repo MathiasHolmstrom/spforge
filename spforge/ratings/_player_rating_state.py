@@ -49,6 +49,22 @@ class ArrayPlayerRatingState:
     def_games: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
     off_last_day: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
     def_last_day: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
+    # Offense participation weight accumulated since the entity entered.
+    off_entry_weight: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
+
+    def __getstate__(self) -> dict[str, object]:
+        return {name: getattr(self, name) for name in self.__slots__}
+
+    def __setstate__(self, state: object) -> None:
+        if not isinstance(state, dict):
+            # Saved positionally, in field order, before named state.
+            state = dict(zip(self.__slots__, state, strict=False))
+        for name, value in state.items():
+            object.__setattr__(self, name, value)
+        if "off_entry_weight" not in state:
+            # Saved before entry evidence was tracked: unknown, which only the
+            # default-off newcomer step could read; it refuses such a state.
+            object.__setattr__(self, "off_entry_weight", np.full(self.off_games.shape[0], np.nan))
 
     @property
     def has_defense_state(self) -> bool:
@@ -81,6 +97,7 @@ class ArrayPlayerRatingState:
         self.def_games = np.empty(0, dtype=np.float64)
         self.off_last_day = np.empty(0, dtype=np.int64)
         self.def_last_day = np.empty(0, dtype=np.int64)
+        self.off_entry_weight = np.empty(0, dtype=np.float64)
         if not defense_state:
             self.share_defense_with_offense()
 
@@ -109,6 +126,7 @@ class ArrayPlayerRatingState:
         self.off_confidence[index] = 0.0
         self.off_games[index] = 0.0
         self.off_last_day[index] = -1
+        self.off_entry_weight[index] = 0.0
         if self.has_defense_state:
             self.def_rating[index] = float(
                 start_rating if defense_start_rating is None else defense_start_rating
@@ -160,6 +178,7 @@ class ArrayPlayerRatingState:
             self.def_games,
             self.off_last_day,
             self.def_last_day,
+            self.off_entry_weight,
         )
         if any(values.shape[0] < player_count for values in arrays):
             raise ValueError("Rating state array capacity is smaller than its player population")
@@ -171,6 +190,9 @@ class ArrayPlayerRatingState:
         self.off_rating = self._grow_float_array(self.off_rating, old_size, self.capacity)
         self.off_confidence = self._grow_float_array(self.off_confidence, old_size, self.capacity)
         self.off_games = self._grow_float_array(self.off_games, old_size, self.capacity)
+        self.off_entry_weight = self._grow_float_array(
+            self.off_entry_weight, old_size, self.capacity
+        )
         self.off_last_day = self._grow_int_array(
             self.off_last_day,
             old_size,
