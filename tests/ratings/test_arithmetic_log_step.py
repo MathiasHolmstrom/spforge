@@ -40,6 +40,12 @@ def test_rate_space_step_is_log1p_of_the_working_step_and_off_is_unchanged():
     assert _rating_step(0.3, 0.1, LINEAR, 1.0, 0.5, True) == pytest.approx(0.1)
 
 
+def test_entry_uncertainty_never_makes_the_rate_space_step_full():
+    step = _newcomer_step(0.6, 30.0, 0.0)
+    assert step < 1.0
+    assert math.isfinite(_rating_step(0.0, 0.1, LOG, 1.0, step, True))
+
+
 def test_a_full_rate_space_step_to_a_zero_observation_fails_explicitly():
     with pytest.raises(NonPositiveLogPredictionError):
         _rating_step(0.0, 0.1, LOG, 1.0, 1.0, True)
@@ -158,18 +164,21 @@ def test_staged_rating_refuses_the_option():
 def test_newcomer_step_is_the_steady_step_when_off_and_decays_to_it():
     assert _newcomer_step(0.03, 0.0, 0.0) == 0.03
     first = _newcomer_step(0.03, 8.0, 0.0)
-    assert first == pytest.approx(0.03 * 9.0)
+    assert first == pytest.approx(0.03 * 9.0 / (1.0 + 0.03 * 8.0))
     later = [_newcomer_step(0.03, 8.0, a) for a in (0.1, 0.5, 2.0, 6.0)]
     assert all(x > y for x, y in zip([first, *later], later, strict=False))
     assert later[-1] == pytest.approx(0.03, rel=1e-4)
-    assert _newcomer_step(0.5, 8.0, 0.0) == 1.0
+    # The Kalman gain of a larger uncertainty stays below a full step.
+    assert _newcomer_step(0.5, 8.0, 0.0) == pytest.approx(0.9)
+    assert _newcomer_step(0.99, 1e6, 0.0) < 1.0
 
 
 def test_closed_form_tracks_the_discrete_riccati_recursion():
     a, r0 = 0.002, 6.0
     r, evidence = r0, 0.0
     for _ in range(400):
-        closed = _newcomer_step(a, r0, evidence) / a - 1.0
+        gain = _newcomer_step(a, r0, evidence)
+        closed = (gain - a) / (a * (1.0 - gain))
         assert closed == pytest.approx(r, rel=0.02, abs=1e-3)
         r = (1 - a) ** 2 / (1 / r + a * (1 - a))
         evidence += a

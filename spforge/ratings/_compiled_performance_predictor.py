@@ -4240,13 +4240,15 @@ def _newcomer_step(step: float, initial_uncertainty: float, information: float) 
     shrinks the excess r as dr/dA = -(2r + r^2) (the continuous Riccati
     recursion whose fixed point is the steady step), so after accumulated
     evidence A (its offense multiplier times its participation weight since
-    entry) r = 1 / ((1/r0 + 1/2) exp(2A) - 1/2), and the step is a (1 + r),
-    at most 1. With ``initial_uncertainty`` 0 the steady step is unchanged.
+    entry) r = 1 / ((1/r0 + 1/2) exp(2A) - 1/2). The step is the Kalman gain
+    of uncertainty (1 + r) times the settled one, a (1 + r) / (1 + a r): it is
+    a at r = 0 and stays below 1 while a < 1, so the excess never makes a full
+    step. With ``initial_uncertainty`` 0 the steady step is unchanged.
     """
     if initial_uncertainty == 0.0:
         return step
     excess = 1.0 / ((1.0 / initial_uncertainty + 0.5) * math.exp(2.0 * information) - 0.5)
-    return min(1.0, step * (1.0 + excess))
+    return step * (1.0 + excess) / (1.0 + step * excess)
 
 
 @njit(cache=True)
