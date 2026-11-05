@@ -15,9 +15,12 @@ repos:
         additional_dependencies: [vulture==2.11]
         types: [python]
 
+      # Runs on this machine, in the primary checkout's .venv (the parent of
+      # git's common directory), so it works from any worktree; `python -m`
+      # and pytest's `pythonpath` import the checkout being pushed.
       - id: unit-tests-pre-push
         name: unit tests (pre-push)
-        entry: .venv/bin/python scripts/remote_unit_tests.py -- .venv/bin/python -m pytest -q tests --ignore=tests/end_to_end
+        entry: bash -c 'exec "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.venv/bin/python" -m pytest -q tests --ignore=tests/end_to_end'
         language: system
         pass_filenames: false
         stages: [pre-push]
