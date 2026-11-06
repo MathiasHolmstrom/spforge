@@ -367,6 +367,7 @@ def _start(ratings, starts, quantile):
         0.0,
         True,
         quantile,
+        0.0,
         np.array([0, -1], dtype=np.int64),
         5,
         np.asarray(starts, dtype=np.float64),

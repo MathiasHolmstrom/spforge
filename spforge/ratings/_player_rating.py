@@ -42,6 +42,7 @@ from spforge.ratings._base import (
 )
 from spforge.ratings._compiled_performance_predictor import (
     _TARGET_MODEL_IDS,
+    _start_mean_scale,
     CompiledPerformancePredictor,
     HistoricalRatingKernelResult,
     MatchSideSpans,
@@ -1929,6 +1930,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         start_defense_league_quantile: float | None = None,
         start_offense_earned_quantile: bool = False,
         start_defense_earned_quantile: bool = False,
+        start_offense_target_scale_mean: bool = False,
         column_names: ColumnNames | None = None,
         output_suffix: str | None = None,
         scale_participation_weights: bool = False,
@@ -2153,6 +2155,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             )
         self.start_offense_earned_quantile = bool(start_offense_earned_quantile)
         self.start_defense_earned_quantile = bool(start_defense_earned_quantile)
+        # Log target only: the offense start's population mean is taken on the
+        # target scale (the mean expectation), not as the link-scale
+        # (geometric) mean, which sits below it by about half the pool's
+        # rating variance.
+        self.start_offense_target_scale_mean = bool(start_offense_target_scale_mean)
         self._set_explicit_default_start_reference()
         self._refresh_compiled_performance_predictor()
         if calibration_state is not None:
@@ -2887,6 +2894,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             "default_start_rating": float(offense.default_start_rating),
             "start_use_league_quantile": bool(offense.use_league_quantile),
             "start_league_quantile": float(offense.league_quantile),
+            "start_mean_scale": _start_mean_scale(
+                getattr(self, "start_offense_target_scale_mean", False),
+                self._compiled_performance_predictor,
+            ),
             "start_population_first_days": self._population_first_day_array(
                 offense, league_names, fresh
             ),
@@ -2895,6 +2906,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             "default_defense_start_rating": float(defense.default_start_rating),
             "start_defense_use_league_quantile": bool(defense.use_league_quantile),
             "start_defense_league_quantile": float(defense.league_quantile),
+            "start_defense_mean_scale": 0.0,
             "start_defense_population_first_days": self._population_first_day_array(
                 defense, league_names, fresh
             ),
@@ -5815,6 +5827,10 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             )
         if self.start_offense_earned_quantile or self.start_defense_earned_quantile:
             raise ValueError("The staged rating kernel does not support earned-quantile starts")
+        if getattr(self, "start_offense_target_scale_mean", False):
+            raise ValueError(
+                "The staged rating kernel does not support start_offense_target_scale_mean"
+            )
         self._ensure_compiled_performance_predictor()
         if self._compiled_post_match_performance_predictor is None:
             raise RuntimeError("Post-match performance predictor was not compiled")

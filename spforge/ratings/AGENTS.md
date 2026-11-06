@@ -23,6 +23,13 @@
   start and place it around the active mean: with nothing earned a newcomer
   starts at the mean. Each entity's start is kept per side in the generator
   (`_entity_start_values`), carried across fits; the staged kernel refuses it.
+- On a log target the population mean behind a start is by default the mean
+  of the link-scale ratings: the geometric mean expectation, below the mean
+  expectation by about half the pool's rating variance.
+  `start_offense_target_scale_mean` (default off) takes it on the target
+  scale instead, log(mean(exp(c * rating))) / c with c the player-rating
+  coefficient. It moves the mean and earned-quantile starts, not a plain
+  quantile start; the staged kernel refuses it.
 - The population-mean anchor (`rating_mean_adjustment_enabled`, compiled in
   the historical and tuning kernels) shifts every active entity so the
   participation-weighted mean pre-match rating stays at the level the
