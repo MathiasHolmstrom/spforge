@@ -56,7 +56,16 @@ class ArrayPlayerRatingState:
         return {name: getattr(self, name) for name in self.__slots__}
 
     def __setstate__(self, state: object) -> None:
-        if not isinstance(state, dict):
+        if (
+            isinstance(state, tuple)
+            and len(state) == 2
+            and isinstance(state[1], dict)
+            and (state[0] is None or isinstance(state[0], dict))
+        ):
+            # Saved by the default slots protocol before named state:
+            # (instance __dict__ or None, {slot: value}).
+            state = {**(state[0] or {}), **state[1]}
+        elif not isinstance(state, dict):
             # Saved positionally, in field order, before named state.
             state = dict(zip(self.__slots__, state, strict=False))
         for name, value in state.items():
