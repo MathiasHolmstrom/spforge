@@ -20,6 +20,8 @@ def _generator(
     features_out=None,
     anchor: str = "history",
     period_start_month: int | None = None,
+    period_months: int = 12,
+    period_column: str = "season",
 ):
     return PlayerPerformanceRatingGenerator(
         performance_column="perf",
@@ -34,8 +36,9 @@ def _generator(
         rating_change_multiplier_offense=0.5,
         confidence_weight=0.0,
         performance_coefficients={"player_rating": 1.0},
-        rating_reversion_period_column=None if period_start_month else "season",
+        rating_reversion_period_column=None if period_start_month else period_column,
         rating_reversion_period_start_month=period_start_month,
+        rating_reversion_period_months=period_months,
         rating_reversion_count_column="opportunities",
         rating_reversion_retention=retention,
         rating_reversion_lookback_periods=2,
@@ -189,6 +192,44 @@ def test_period_derived_from_the_match_date_equals_a_declared_season_column():
     assert result.sort("player")["player_off_rating_perf"].to_list() == pytest.approx(
         expected.to_list()
     )
+
+
+def test_monthly_periods_derived_from_the_match_date_equal_a_declared_month_column():
+    history = _history().with_columns(
+        (
+            pl.col("date").str.to_date().dt.year() * 12 + pl.col("date").str.to_date().dt.month()
+        ).alias("month")
+    )
+    two_months_a_season = history.with_columns(
+        pl.when(pl.col("game").str.ends_with("-2"))
+        .then(pl.col("date").str.replace("-09-08", "-10-08"))
+        .otherwise(pl.col("date"))
+        .alias("date")
+    ).with_columns(
+        (
+            pl.col("date").str.to_date().dt.year() * 12 + pl.col("date").str.to_date().dt.month()
+        ).alias("month")
+    )
+    declared = _fit(_generator(0.5, period_column="month"), two_months_a_season)
+    derived = _fit(
+        _generator(0.5, period_start_month=1, period_months=1),
+        two_months_a_season.drop("season", "month"),
+    )
+    seasonal = _fit(_generator(0.5), two_months_a_season)
+
+    assert derived["player_off_rating_perf"].to_list() == pytest.approx(
+        declared["player_off_rating_perf"].to_list()
+    )
+    assert derived["player_off_rating_perf"].to_list() != pytest.approx(
+        seasonal["player_off_rating_perf"].to_list()
+    )
+
+
+def test_reversion_period_months_must_divide_a_year_and_derive_from_the_date():
+    with pytest.raises(ValueError, match="rating_reversion_period_months must divide 12"):
+        _generator(0.5, period_start_month=10, period_months=5)
+    with pytest.raises(ValueError, match="requires rating_reversion_period_start_month"):
+        _generator(0.5, period_months=1)
 
 
 def test_an_unknown_reversion_anchor_is_rejected():

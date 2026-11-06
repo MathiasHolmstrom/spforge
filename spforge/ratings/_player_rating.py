@@ -42,11 +42,11 @@ from spforge.ratings._base import (
 )
 from spforge.ratings._compiled_performance_predictor import (
     _TARGET_MODEL_IDS,
-    _start_mean_scale,
     CompiledPerformancePredictor,
     HistoricalRatingKernelResult,
     MatchSideSpans,
     StartPoolArrays,
+    _start_mean_scale,
     build_match_side_spans,
     build_prediction_sample_arrays,
     densify_nonnegative_indices,
@@ -839,6 +839,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # Saved before the population reversion anchor existed: own history.
         state.setdefault("rating_reversion_anchor", "history")
         state.setdefault("rating_reversion_period_start_month", None)
+        state.setdefault("rating_reversion_period_months", 12)
         # A fixed start no longer exists: a state that used one must be rebuilt.
         for name in (
             "start_hardcoded_start_rating",
@@ -1128,8 +1129,18 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             date = pl.col(cn.start_date)
             if df.schema[cn.start_date] == pl.String:
                 date = date.str.to_datetime(strict=True)
+            months = int(getattr(self, "rating_reversion_period_months", 12))
+            # Periods of ``months`` calendar months, aligned to the start
+            # month; 12 is the season (year - (month < start month)).
             df = df.with_columns(
-                (date.dt.year() - (date.dt.month() < int(month)).cast(pl.Int32))
+                (
+                    (
+                        date.dt.year().cast(pl.Int64) * 12
+                        + date.dt.month().cast(pl.Int64)
+                        - int(month)
+                    )
+                    // months
+                )
                 .cast(pl.Int64)
                 .alias(_REVERSION_PERIOD)
             )
@@ -1962,6 +1973,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_reversion_min_count: float = 0.0,
         rating_reversion_anchor: str = "history",
         rating_reversion_period_start_month: int | None = None,
+        rating_reversion_period_months: int = 12,
         rating_transition_shift_column: str | None = None,
         rating_transition_shifts: dict[str, float] | None = None,
         defense_rating_transition_shifts: dict[str, float] | None = None,
@@ -2105,6 +2117,18 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     "do not also declare rating_reversion_period_column"
                 )
             rating_reversion_period_column = _REVERSION_PERIOD
+        # Length of a derived reversion period in months: 12 (default) is the
+        # season; a shorter period reverts within the season as well.
+        if int(rating_reversion_period_months) not in (1, 2, 3, 4, 6, 12):
+            raise ValueError("rating_reversion_period_months must divide 12 (1, 2, 3, 4, 6 or 12)")
+        if (
+            int(rating_reversion_period_months) != 12
+            and rating_reversion_period_start_month is None
+        ):
+            raise ValueError(
+                "rating_reversion_period_months requires rating_reversion_period_start_month"
+            )
+        self.rating_reversion_period_months = int(rating_reversion_period_months)
         self.rating_reversion_period_column = rating_reversion_period_column
         self.rating_reversion_count_column = rating_reversion_count_column
         self.rating_reversion_retention = float(rating_reversion_retention)
