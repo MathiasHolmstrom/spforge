@@ -410,6 +410,11 @@ class PerformanceRatingTuner:
         combined = combined.with_columns(
             [pl.Series(col, values) for col, values in predictions.items()]
         )
+        # The emitted expectation's learned level offset runs over the same
+        # chronological rows as the fresh rating state.
+        offset = getattr(owned_candidate, "_with_expectation_level_offset", None)
+        if offset is not None:
+            combined = offset(combined, learn=True, fresh=True)
         return combined.filter(pl.col(_VALIDATION_MARKER)).drop(_VALIDATION_MARKER)
 
     def _evaluate_on_prepared_validation(

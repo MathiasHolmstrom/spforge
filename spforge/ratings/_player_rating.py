@@ -14,6 +14,7 @@ import numpy as np
 import polars as pl
 from narwhals.stable.v2 import DataFrame
 from narwhals.stable.v2.typing import IntoFrameT
+from numba import njit
 
 from spforge.base_feature_generator import _history_dates
 from spforge.data_structures import (
@@ -182,6 +183,42 @@ _RATING_UPDATE_RELATION_MODE_IDS = {
     # (column_names.league per match side).
     "league": 2,
 }
+
+
+@njit(cache=True)
+def _expectation_level_offset_pass(
+    order: np.ndarray,
+    day: np.ndarray,
+    raw: np.ndarray,
+    positive: np.ndarray,
+    levels: np.ndarray,
+    outcome: np.ndarray,
+    weight: np.ndarray,
+    update: np.ndarray,
+    offsets: np.ndarray,
+    rate: float,
+) -> np.ndarray:
+    adjusted = raw.copy()
+    n = order.shape[0]
+    start = 0
+    while start < n:
+        stop = start
+        while stop < n and day[order[stop]] == day[order[start]]:
+            stop += 1
+        for k in range(start, stop):
+            i = order[k]
+            if positive[i]:
+                adjusted[i] = raw[i] * math.exp(offsets[levels[i]])
+        for k in range(start, stop):
+            i = order[k]
+            if update[i]:
+                expected = adjusted[i]
+                move = rate * weight[i] * (outcome[i] / expected - 1.0)
+                if outcome[i] > expected:
+                    move = min(move, math.log(outcome[i] / expected))
+                offsets[levels[i]] += move
+        start = stop
+    return adjusted
 
 
 @dataclass(slots=True)
@@ -907,8 +944,92 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
         return None
 
+    def _with_expectation_level_offset(
+        self, df: pl.DataFrame, *, learn: bool, fresh: bool
+    ) -> pl.DataFrame:
+        """The emitted expectation times its level's chronologically learned offset.
+
+        Rows are taken in date order; a date's rows are all emitted before any
+        of its outcomes update the offsets, so an expectation only uses
+        outcomes from earlier dates. ``learn`` rows with a realized outcome
+        and a positive update weight update their level's offset; future rows
+        never do. A fresh rating state starts fresh offsets and levels.
+        """
+        rate = float(getattr(self, "expectation_level_offset_rate", 0.0))
+        if rate <= 0.0:
+            return df
+        if self._performance_predictor.target_model_name != "log":
+            raise ValueError("expectation_level_offset_rate requires a log target model")
+        expectation_columns = [
+            column
+            for column in (self.PLAYER_PRED_PERF_COL, self.PLAYER_EXPECTED_PERF_COL)
+            if column in df.columns
+        ]
+        if not expectation_columns:
+            raise ValueError(
+                "expectation_level_offset_rate needs the rating's expectation in its output "
+                f"({self.PLAYER_PRED_PERF_COL!r} or {self.PLAYER_EXPECTED_PERF_COL!r})"
+            )
+        if df.height == 0:
+            return df
+        raw = df.get_column(expectation_columns[0]).cast(pl.Float64).to_numpy().copy()
+        # UTC nanoseconds since the epoch, as whole days.
+        day = (
+            _history_dates(df, self.column_names.start_date).cast(pl.Int64).to_numpy()
+            // 86_400_000_000_000
+        )
+        positive = np.isfinite(raw) & (raw > 0.0)
+        if fresh:
+            self._expectation_level_edges = None
+            self._expectation_level_offsets = None
+        if self._expectation_level_edges is None:
+            if not learn:
+                raise ValueError("expectation level offset has no fitted levels; fit history first")
+            if not positive.any():
+                raise ValueError(
+                    "expectation level offset needs positive expectations to set levels"
+                )
+            early = positive & (day <= np.quantile(day[positive], 0.25))
+            bins = int(self.expectation_level_offset_bins)
+            self._expectation_level_edges = np.quantile(
+                raw[early], np.linspace(0.0, 1.0, bins + 1)[1:-1]
+            ).astype(np.float64)
+            self._expectation_level_offsets = np.zeros(bins, dtype=np.float64)
+        levels = np.searchsorted(
+            self._expectation_level_edges, np.where(positive, raw, 0.0)
+        ).astype(np.int64)
+        if learn and self.performance_column in df.columns:
+            outcome = df.get_column(self.performance_column).cast(pl.Float64).to_numpy()
+            weight = self._expectation_level_update_weight(df)
+            update = positive & np.isfinite(outcome) & (outcome >= 0.0) & (weight > 0.0)
+        else:
+            outcome = np.zeros(df.height, dtype=np.float64)
+            weight = np.zeros(df.height, dtype=np.float64)
+            update = np.zeros(df.height, dtype=np.bool_)
+        order = np.argsort(day, kind="stable").astype(np.int64)
+        offsets = self._expectation_level_offsets.copy()
+        adjusted = _expectation_level_offset_pass(
+            order, day, raw, positive, levels, outcome, weight, update, offsets, rate
+        )
+        self._expectation_level_offsets = offsets
+        return df.with_columns(pl.Series(column, adjusted) for column in expectation_columns)
+
+    def _expectation_level_update_weight(self, df: pl.DataFrame) -> np.ndarray:
+        """The rating's own update weight of a row: its scaled participation, clipped to [0, 1]."""
+        cn = self.column_names
+        column = cn.participation_weight if cn else None
+        if not column or column not in df.columns:
+            return np.ones(df.height, dtype=np.float64)
+        values = np.nan_to_num(df.get_column(column).cast(pl.Float64).to_numpy(), nan=0.0)
+        scale = getattr(self, "_participation_weight_max", None)
+        if self.scale_participation_weights and scale is not None and scale > 0:
+            values = values / float(scale)
+        return np.clip(values, 0.0, 1.0)
+
     def _reset_rating_state(self) -> None:
         """Clear all accumulated rating state for re-processing."""
+        self._expectation_level_edges = None
+        self._expectation_level_offsets = None
         self._player_off_ratings = {}
         self._player_def_ratings = {}
         self._population_anchor = None
@@ -1974,6 +2095,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_reversion_anchor: str = "history",
         rating_reversion_period_start_month: int | None = None,
         rating_reversion_period_months: int = 12,
+        expectation_level_offset_rate: float = 0.0,
+        expectation_level_offset_bins: int = 10,
         rating_transition_shift_column: str | None = None,
         rating_transition_shifts: dict[str, float] | None = None,
         defense_rating_transition_shifts: dict[str, float] | None = None,
@@ -2129,6 +2252,22 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 "rating_reversion_period_months requires rating_reversion_period_start_month"
             )
         self.rating_reversion_period_months = int(rating_reversion_period_months)
+        # Chronologically learned level calibration of the emitted expectation
+        # (0: off). The expectation is multiplied by exp(offset[level]); each
+        # level's offset follows its own past outcomes with this rate. Levels
+        # are quantile bins of the first fit's early expectations. Rating
+        # state and updates are unchanged.
+        if not (
+            math.isfinite(float(expectation_level_offset_rate))
+            and float(expectation_level_offset_rate) >= 0.0
+        ):
+            raise ValueError("expectation_level_offset_rate must be finite and nonnegative")
+        if int(expectation_level_offset_bins) < 2:
+            raise ValueError("expectation_level_offset_bins must be at least 2")
+        self.expectation_level_offset_rate = float(expectation_level_offset_rate)
+        self.expectation_level_offset_bins = int(expectation_level_offset_bins)
+        self._expectation_level_edges: np.ndarray | None = None
+        self._expectation_level_offsets: np.ndarray | None = None
         self.rating_reversion_period_column = rating_reversion_period_column
         self.rating_reversion_count_column = rating_reversion_count_column
         self.rating_reversion_retention = float(rating_reversion_retention)
@@ -2200,6 +2339,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def __setstate__(self, state: dict[str, Any]) -> None:
         # Saved before offset-residual calibration existed: off.
         state.setdefault("calibrate_offset_residual", False)
+        # Saved before the expectation level offset existed: off.
+        state.setdefault("expectation_level_offset_rate", 0.0)
+        state.setdefault("expectation_level_offset_bins", 10)
+        state.setdefault("_expectation_level_edges", None)
+        state.setdefault("_expectation_level_offsets", None)
         super().__setstate__(state)
         required = {
             "_calibration_state",
@@ -5004,7 +5148,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._ensure_compiled_performance_predictor()
 
         pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
+        fresh_state = not self._array_player_state.ids
         result = self._historical_transform(pl_df)
+        result = self._with_expectation_level_offset(result, learn=True, fresh=fresh_state)
         performance_output = self._suffix(str(RatingUnknownFeatures.PERFORMANCE))
         if performance_output in self.non_predictor_features_out:
             result = result.with_columns(pl.col(self.performance_column).alias(performance_output))
@@ -5039,6 +5185,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         result = self._future_transform(pl_df).drop(
             [column for column in unobserved if column not in supplied]
         )
+        result = self._with_expectation_level_offset(result, learn=False, fresh=False)
         if supplied:
             if result.height != request.height:
                 raise RuntimeError("Future rating output must keep one row per request row")

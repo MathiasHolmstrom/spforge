@@ -1,0 +1,147 @@
+"""Opt-in chronologically learned level offset of the emitted expectation."""
+
+import math
+import pickle
+from datetime import datetime, timedelta
+
+import numpy as np
+import polars as pl
+import pytest
+
+from spforge.data_structures import ColumnNames
+from spforge.ratings import PlayerPerformanceRatingGenerator, RatingKnownFeatures
+from spforge.ratings.player_performance_predictor import PerformancePredictor
+
+
+def _generator(rate: float = 0.0, target_model: str = "log", **extra):
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="rate",
+        column_names=ColumnNames(
+            player_id="player",
+            team_id="team",
+            match_id="game",
+            start_date="date",
+            participation_weight="chances",
+        ),
+        use_off_def_split=False,
+        scale_participation_weights=False,
+        auto_scale_participation_weights=False,
+        rating_change_multiplier_offense=0.001,
+        start_offense_use_league_quantile=False,
+        performance_predictor=PerformancePredictor(
+            coefficients={"player_rating": 1.0},
+            target_model=target_model,
+            intercept=math.log(0.1),
+            fit_intercept=False,
+            requires_centered_target_mean=False,
+        ),
+        performance_coefficients=None,
+        features_out=[RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE],
+        expectation_level_offset_rate=rate,
+        expectation_level_offset_bins=2,
+        **extra,
+    )
+    generator.fit_calibration(_history(days=60, start=datetime(2019, 1, 1), seed=11, drift=False))
+    return generator
+
+
+def _history(
+    days: int = 500, *, start: datetime = datetime(2020, 1, 1), seed: int = 7, drift: bool = True
+) -> pl.DataFrame:
+    """Low-rate players whose true rate rises over time; high-rate players stay put."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for day in range(days):
+        for team in "AB":
+            for i in range(4):
+                player = f"{team}{i}"
+                low = i < 2
+                true_rate = (0.05 + (0.1 * day / days if drift else 0.0)) if low else 0.2
+                count = rng.poisson(true_rate * 10.0)
+                rows.append(
+                    dict(
+                        player=player,
+                        team=team,
+                        game=f"g{seed}-{day}",
+                        date=start + timedelta(days=day),
+                        chances=10.0,
+                        rate=count / 10.0,
+                        true_rate=true_rate,
+                        low=low,
+                    )
+                )
+    return pl.DataFrame(rows)
+
+
+def _expected(frame: pl.DataFrame) -> str:
+    return next(c for c in frame.columns if c.startswith("player_expected_performance"))
+
+
+def _late_low_expected_over_true(out: pl.DataFrame) -> float:
+    late = out.filter(
+        pl.col("low") & (pl.col("date") >= datetime(2020, 1, 1) + timedelta(days=400))
+    )
+    return float(late[_expected(out)].sum() / late["true_rate"].sum())
+
+
+def test_learned_level_offset_tracks_a_level_drift_the_slow_rating_lags():
+    off = _late_low_expected_over_true(_generator().fit_transform(_history()))
+    on = _late_low_expected_over_true(_generator(rate=0.01).fit_transform(_history()))
+    # The slow rating trails the rising low-rate players by about 12%; their
+    # level's learned offset leaves well under half of that.
+    assert off < 0.9
+    assert abs(on - 1.0) < abs(off - 1.0) / 2
+
+
+def test_an_expectation_uses_only_earlier_dates_and_future_rows_never_learn():
+    history = _history(days=200)
+    generator = _generator(rate=0.01)
+    out = generator.fit_transform(history)
+    first_day = out.filter(pl.col("date") == pl.col("date").min())
+    unadjusted = _generator().fit_transform(history).filter(pl.col("date") == pl.col("date").min())
+    # Day one has no earlier outcomes: its expectations are the rating's own.
+    np.testing.assert_allclose(first_day[_expected(out)], unadjusted[_expected(out)])
+    offsets = generator._expectation_level_offsets.copy()
+    future = (
+        history.filter(pl.col("date") == pl.col("date").max())
+        .with_columns(
+            (pl.col("date") + timedelta(days=1)).alias("date"), pl.lit("future").alias("game")
+        )
+        .drop("rate")
+    )
+    generator.future_transform(future)
+    np.testing.assert_array_equal(generator._expectation_level_offsets, offsets)
+
+
+def test_the_offset_requires_a_log_target_and_valid_settings():
+    with pytest.raises(ValueError, match="requires a log target"):
+        _generator(rate=0.01, target_model="linear").fit_transform(_history(days=5))
+    with pytest.raises(ValueError, match="nonnegative"):
+        _generator(rate=-0.1)
+    with pytest.raises(ValueError, match="at least 2"):
+        PlayerPerformanceRatingGenerator(
+            performance_column="rate",
+            rating_change_multiplier_offense=0.01,
+            rating_change_multiplier_defense=0.01,
+            expectation_level_offset_bins=1,
+        )
+
+
+def test_saved_state_without_the_option_loads_with_it_off():
+    generator = _generator()
+    generator.fit_transform(_history(days=5))
+    state = (
+        generator.__getstate__() if hasattr(generator, "__getstate__") else dict(generator.__dict__)
+    )
+    state = dict(state)
+    for key in (
+        "expectation_level_offset_rate",
+        "expectation_level_offset_bins",
+        "_expectation_level_edges",
+        "_expectation_level_offsets",
+    ):
+        state.pop(key, None)
+    restored = PlayerPerformanceRatingGenerator.__new__(PlayerPerformanceRatingGenerator)
+    restored.__setstate__(state)
+    assert restored.expectation_level_offset_rate == 0.0
+    assert pickle.loads(pickle.dumps(restored)).expectation_level_offset_bins == 10
