@@ -2093,6 +2093,62 @@ def test_performance_rating_generator__precision_update_for_declared_position():
     assert everyone["qa"] == pytest.approx(second_match_offense({"qb": 8.0, "wr": 8.0})["qa"])
 
 
+def test_performance_rating_generator__arithmetic_precision_update_is_rate_shrunk_mean():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        update_match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+    )
+    frame = pl.DataFrame(
+        {
+            "pid": ["a", "b"] * 3,
+            "tid": ["A", "B"] * 3,
+            "mid": ["M1"] * 2 + ["M2"] * 2 + ["M3"] * 2,
+            "dt": ["2024-01-01"] * 2 + ["2024-01-08"] * 2 + ["2024-01-15"] * 2,
+            # Player a never records the event: a zero rate.
+            "perf": [0.0, 0.2] * 3,
+            "pw": [20.0, 20.0] * 3,
+            "ppw": [20.0, 20.0] * 3,
+        }
+    )
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=cn,
+        performance_predictor="difference",
+        performance_coefficients={"player_rating": 1.0},
+        intercept=0.0,
+        target_model="log",
+        requires_centered_target_mean=False,
+        fit_intercept=False,
+        use_off_def_split=False,
+        rating_change_multiplier_offense=0.05,
+        confidence_weight=0.0,
+        confidence_days_ago_multiplier=0.0,
+        scale_participation_weights=False,
+        auto_scale_participation_weights=False,
+        non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+        offense_update_prior_strength=5.0,
+        arithmetic_log_step=True,
+    )
+    calibrate_on_earlier_evidence(generator, frame)
+    result = generator.fit_transform(frame).sort("mid", "pid")
+    expected = result["player_predicted_performance_perf"].to_list()
+    start = expected[0]
+    assert expected[1] == pytest.approx(start)
+    # Each game of 20 events moves the rate 20 / (accumulated + 5 + 20) of the way:
+    # a zero rate shrinks the rate geometrically and never reaches zero.
+    after_one_a = start * (1.0 - 20.0 / 25.0)
+    after_one_b = start + 20.0 / 25.0 * (0.2 - start)
+    assert expected[2] == pytest.approx(after_one_a)
+    assert expected[3] == pytest.approx(after_one_b)
+    assert expected[4] == pytest.approx(after_one_a * (1.0 - 20.0 / 45.0))
+    assert expected[5] == pytest.approx(after_one_b + 20.0 / 45.0 * (0.2 - after_one_b))
+
+
 def test_performance_rating_generator__rating_update_propagates_through_prior_graph():
     cn = ColumnNames(
         player_id="pid",

@@ -1043,7 +1043,9 @@ def _start_mean_scale(enabled: object, compiled_predictor: object) -> float:
         raise ValueError("start_offense_target_scale_mean requires a player_rating coefficient")
     scale = float(compiled_predictor.coefficients[rating_terms].sum())
     if not math.isfinite(scale) or scale <= 0.0:
-        raise ValueError("start_offense_target_scale_mean requires a positive player_rating coefficient")
+        raise ValueError(
+            "start_offense_target_scale_mean requires a positive player_rating coefficient"
+        )
     return scale
 
 
@@ -2802,7 +2804,13 @@ def _accumulate_side_weighted_mse(
                 target_model_id,
                 zero_inflated_probability,
                 _newcomer_step(
-                    _bounded_step_numba(mult_off, participation_weight[occurrence_index]),
+                    _offense_step_numba(
+                        mult_off,
+                        participation_weight[occurrence_index],
+                        off_confidence[player_index],
+                        offense_update_prior_strength[occurrence_index],
+                        arithmetic_log_step,
+                    ),
                     start_newcomer_uncertainty,
                     rating_change_multiplier_offense * off_entry_weight[player_index],
                 ),
@@ -4013,7 +4021,13 @@ def _queue_side_updates(
                 target_model_id,
                 zero_inflated_probability,
                 _newcomer_step(
-                    _bounded_step_numba(mult_off, participation_weight[occurrence_index]),
+                    _offense_step_numba(
+                        mult_off,
+                        participation_weight[occurrence_index],
+                        off_confidence[player_index],
+                        offense_update_prior_strength[occurrence_index],
+                        arithmetic_log_step,
+                    ),
                     start_newcomer_uncertainty,
                     rating_change_multiplier_offense * off_entry_weight[player_index],
                 ),
@@ -7291,6 +7305,33 @@ def _bounded_step_numba(multiplier: float, weight: float) -> float:
 
 
 @njit(cache=True)
+def _offense_step_numba(
+    multiplier: float,
+    weight: float,
+    confidence_sum: float,
+    prior_strength: float,
+    arithmetic_log_step: bool,
+) -> float:
+    """The offense update's share of its residual.
+
+    A finite ``prior_strength`` k with ``arithmetic_log_step`` is the running
+    shrunk mean of the rate, (S * m + n * y) / (S + n) with S = accumulated
+    observations + k: a game of n observations moves the expected rate
+    n / (S + n) of the way to the observed rate. The share stays below 1, so a
+    zero observation never sends a log rate to minus infinity, and the fixed
+    point is the mean outcome. Otherwise the step is the bounded multiplier.
+    """
+    if (
+        arithmetic_log_step
+        and not math.isnan(prior_strength)
+        and math.isfinite(weight)
+        and weight > 0.0
+    ):
+        return weight / (confidence_sum + prior_strength + weight)
+    return _bounded_step_numba(multiplier, weight)
+
+
+@njit(cache=True)
 def _offense_update_multiplier_numba(
     confidence_sum: float,
     prior_strength: float,
@@ -7434,7 +7475,13 @@ def _predict_match_player_changes(
                 pred_off,
                 target_model_id,
                 zero_inflated_probability,
-                _bounded_step_numba(mult_off, participation_weight[index]),
+                _offense_step_numba(
+                    mult_off,
+                    participation_weight[index],
+                    off_confidence[index],
+                    offense_update_prior_strength[index],
+                    arithmetic_log_step,
+                ),
                 arithmetic_log_step,
             )
 
