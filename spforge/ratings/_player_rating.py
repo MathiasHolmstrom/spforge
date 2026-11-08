@@ -97,6 +97,13 @@ _SCALED_PPW = "__scaled_projected_participation_weight__"
 _SCALED_DPW = "__scaled_defense_participation_weight__"
 _SCALED_PDPW = "__scaled_projected_defense_participation_weight__"
 _OFF_PRIOR = "__offense_update_prior_strength__"
+
+
+def _prior_strength_values(priors: float | dict[str, float]) -> list[float]:
+    """The declared precision prior strengths: one k, or one per position."""
+    return list(priors.values()) if isinstance(priors, dict) else [float(priors)]
+
+
 _START_POPULATION = "__spforge_start_population__"
 _REVERSION_PERIOD = "__spforge_reversion_period__"
 _MAX_PRIOR_GAIN_GAMES = 1000
@@ -456,7 +463,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         defense_participation_weight_multipliers: dict[str, float] | None = None,
         defense_update_participation_weight_multipliers: dict[str, float] | None = None,
         defense_projection_participation_weight_multipliers: dict[str, float] | None = None,
-        offense_update_prior_strength: dict[str, float] | None = None,
+        offense_update_prior_strength: float | dict[str, float] | None = None,
         offense_update_participation_weight_multipliers: dict[str, float] | None = None,
         defense_event_credit_column: str | None = None,
         defense_event_credit_multiplier: float = 0.0,
@@ -689,13 +696,17 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # observation count is its weight and it moves the rating by
         # count / (accumulated observations + k) of its residual. Other rows
         # keep the confidence-scheduled multiplier on scaled participation.
+        # A single number is one k for every row (no position column).
         self.offense_update_prior_strength = (
-            {str(position): float(k) for position, k in offense_update_prior_strength.items()}
-            if offense_update_prior_strength is not None
-            else None
+            None
+            if offense_update_prior_strength is None
+            else float(offense_update_prior_strength)
+            if isinstance(offense_update_prior_strength, (int, float))
+            else {str(position): float(k) for position, k in offense_update_prior_strength.items()}
         )
         if self.offense_update_prior_strength is not None and any(
-            not math.isfinite(k) or k <= 0.0 for k in self.offense_update_prior_strength.values()
+            not math.isfinite(k) or k <= 0.0
+            for k in _prior_strength_values(self.offense_update_prior_strength)
         ):
             raise ValueError("offense_update_prior_strength must be finite and positive")
         # Per position group scale on each realized offense update step (the
@@ -1386,8 +1397,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     def _with_offense_update_prior(self, df: pl.DataFrame) -> pl.DataFrame:
         """Per-row precision prior strength (NaN: confidence-scheduled update)."""
         priors = self.offense_update_prior_strength
-        if not priors:
+        if priors is None or (isinstance(priors, dict) and not priors):
             return df.with_columns(pl.lit(math.nan, dtype=pl.Float64).alias(_OFF_PRIOR))
+        if not isinstance(priors, dict):
+            return df.with_columns(pl.lit(float(priors), dtype=pl.Float64).alias(_OFF_PRIOR))
         position = self.column_names.position
         if not position:
             raise ValueError("offense_update_prior_strength requires a position column")

@@ -2054,7 +2054,7 @@ def test_performance_rating_generator__precision_update_for_declared_position():
         }
     )
 
-    def second_match_offense(prior: dict[str, float] | None) -> dict[str, float]:
+    def second_match_offense(prior: float | dict[str, float] | None) -> dict[str, float]:
         generator = PlayerPerformanceRatingGenerator(
             performance_column="perf",
             column_names=cn,
@@ -2087,6 +2087,10 @@ def test_performance_rating_generator__precision_update_for_declared_position():
     # A new receiver's 4 targets move it 4 / (0 + 8) of its 0.5 residual.
     assert precision["wa"] == pytest.approx(0.5 + 4.0 / 8.0 * 0.5)
     assert precision["wb"] == pytest.approx(0.5 - 4.0 / 8.0 * 0.5)
+    # One k for every row needs no position column and matches the per-position form.
+    everyone = second_match_offense(8.0)
+    assert everyone["wa"] == pytest.approx(precision["wa"])
+    assert everyone["qa"] == pytest.approx(second_match_offense({"qb": 8.0, "wr": 8.0})["qa"])
 
 
 def test_performance_rating_generator__rating_update_propagates_through_prior_graph():
