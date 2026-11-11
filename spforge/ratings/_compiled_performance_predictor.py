@@ -1893,6 +1893,10 @@ def _run_weighted_mse_direct_kernel(
     last_update_index = -1
     cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
     cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
+    population_off_sums = np.zeros(off_ratings.shape[0] + 1)
+    population_off_counts = np.full(off_ratings.shape[0] + 1, -1, dtype=np.int64)
+    population_def_sums = np.zeros(def_ratings.shape[0] + 1)
+    population_def_counts = np.full(def_ratings.shape[0] + 1, -1, dtype=np.int64)
     cached_start_day = -1
     frozen_off_ratings = off_ratings.copy()
     frozen_def_ratings = def_ratings.copy()
@@ -2003,6 +2007,8 @@ def _run_weighted_mse_direct_kernel(
         if cached_start_day != day_number:
             cached_offense_start_ratings[:] = math.nan
             cached_defense_start_ratings[:] = math.nan
+            population_off_counts[:] = -1
+            population_def_counts[:] = -1
             cached_start_day = day_number
         if start_pool_day == day_number:
             pool_off_ratings = frozen_off_ratings
@@ -2135,6 +2141,11 @@ def _run_weighted_mse_direct_kernel(
             off_confidence,
             offense_update_prior_strength,
             use_off_def_split,
+            start_pool_day != day_number,
+            population_off_sums,
+            population_off_counts,
+            population_def_sums,
+            population_def_counts,
         )
         _apply_period_reversion_for_side(
             side2,
@@ -2172,6 +2183,11 @@ def _run_weighted_mse_direct_kernel(
             off_confidence,
             offense_update_prior_strength,
             use_off_def_split,
+            start_pool_day != day_number,
+            population_off_sums,
+            population_off_counts,
+            population_def_sums,
+            population_def_counts,
         )
 
         for teammate_side in (side1, side2):
@@ -3603,6 +3619,67 @@ def _active_population_mean(
 
 
 @njit(cache=True)
+def _cached_active_population_mean(
+    current_day: int,
+    league_index: int,
+    player_league_indices: np.ndarray,
+    ratings: np.ndarray,
+    last_days: np.ndarray,
+    max_days_ago_league_entities: int,
+    default: float,
+    population_sums: np.ndarray,
+    population_counts: np.ndarray,
+) -> float:
+    """``_active_population_mean`` from a per-day running sum.
+
+    The scan runs once per day and population (slot ``league_index + 1``; slot
+    0 is every entity). Later rating changes inside the day reach the sum
+    through ``_shift_active_population_sum``, so the value equals a fresh scan
+    up to floating-point summation order.
+    """
+    slot = league_index + 1
+    if population_counts[slot] < 0:
+        count = 0
+        total = 0.0
+        for index in range(last_days.shape[0]):
+            last_day = last_days[index]
+            if (
+                (league_index < 0 or player_league_indices[index] == league_index)
+                and last_day >= 0
+                and current_day - last_day <= max_days_ago_league_entities
+            ):
+                count += 1
+                total += ratings[index]
+        population_counts[slot] = count
+        population_sums[slot] = total
+    if population_counts[slot] == 0:
+        return default
+    return population_sums[slot] / population_counts[slot]
+
+
+@njit(cache=True)
+def _shift_active_population_sum(
+    player_index: int,
+    change: float,
+    current_day: int,
+    player_league_indices: np.ndarray,
+    last_days: np.ndarray,
+    max_days_ago_league_entities: int,
+    population_sums: np.ndarray,
+    population_counts: np.ndarray,
+) -> None:
+    """Carry one entity's rating change into the day's population sums."""
+    last_day = last_days[player_index]
+    if last_day < 0 or current_day - last_day > max_days_ago_league_entities:
+        return
+    if population_counts[0] >= 0:
+        population_sums[0] += change
+    league_index = player_league_indices[player_index]
+    if league_index >= 0 and population_counts[league_index + 1] >= 0:
+        population_sums[league_index + 1] += change
+
+
+@njit(cache=True)
 def _apply_period_reversion_for_side(
     side_index: int,
     side_starts: np.ndarray,
@@ -3639,6 +3716,11 @@ def _apply_period_reversion_for_side(
     off_confidence: np.ndarray,
     offense_update_prior_strength: np.ndarray,
     has_defense_state: bool,
+    pool_is_live: bool,
+    population_off_sums: np.ndarray,
+    population_off_counts: np.ndarray,
+    population_def_sums: np.ndarray,
+    population_def_counts: np.ndarray,
 ) -> None:
     start = side_starts[side_index]
     length = side_lengths[side_index]
@@ -3683,7 +3765,7 @@ def _apply_period_reversion_for_side(
                         # The active mean of the entity's start population: a
                         # mean-reverting level returns toward its population.
                         league_index = player_league_indices[player_index]
-                        off_anchor = _active_population_mean(
+                        off_anchor = _cached_active_population_mean(
                             current_day,
                             league_index,
                             player_league_indices,
@@ -3691,9 +3773,11 @@ def _apply_period_reversion_for_side(
                             pool_off_last_day,
                             max_days_ago_league_entities,
                             off_ratings[player_index],
+                            population_off_sums,
+                            population_off_counts,
                         )
                         if has_defense_state:
-                            def_anchor = _active_population_mean(
+                            def_anchor = _cached_active_population_mean(
                                 current_day,
                                 league_index,
                                 player_league_indices,
@@ -3701,6 +3785,8 @@ def _apply_period_reversion_for_side(
                                 pool_def_last_day,
                                 defense_max_days_ago_league_entities,
                                 def_ratings[player_index],
+                                population_def_sums,
+                                population_def_counts,
                             )
                         prior_strength = offense_update_prior_strength[occurrence_index]
                         if not math.isnan(prior_strength):
@@ -3716,20 +3802,66 @@ def _apply_period_reversion_for_side(
                                 + (1.0 - retention * retention) / prior_strength
                             )
                             off_confidence[player_index] = max(0.0, 1.0 / variance - prior_strength)
+                    previous_off = off_ratings[player_index]
                     off_ratings[player_index] = (
-                        retention * off_ratings[player_index] + (1.0 - retention) * off_anchor
+                        retention * previous_off + (1.0 - retention) * off_anchor
                     )
-                    if has_defense_state:
-                        def_ratings[player_index] = (
-                            retention * def_ratings[player_index] + (1.0 - retention) * def_anchor
+                    if pool_is_live:
+                        _shift_active_population_sum(
+                            player_index,
+                            off_ratings[player_index] - previous_off,
+                            current_day,
+                            player_league_indices,
+                            pool_off_last_day,
+                            max_days_ago_league_entities,
+                            population_off_sums,
+                            population_off_counts,
                         )
+                    if has_defense_state:
+                        previous_def = def_ratings[player_index]
+                        def_ratings[player_index] = (
+                            retention * previous_def + (1.0 - retention) * def_anchor
+                        )
+                        if pool_is_live:
+                            _shift_active_population_sum(
+                                player_index,
+                                def_ratings[player_index] - previous_def,
+                                current_day,
+                                player_league_indices,
+                                pool_def_last_day,
+                                defense_max_days_ago_league_entities,
+                                population_def_sums,
+                                population_def_counts,
+                            )
             # Entering a new period moves the rating by the tuned shift of the
             # occurrence's declared transition bucket (code -1: no bucket).
             transition_code = rating_transition_code[occurrence_index]
             if transition_code >= 0:
                 off_ratings[player_index] += rating_transition_off_shifts[transition_code]
+                if pool_is_live:
+                    _shift_active_population_sum(
+                        player_index,
+                        rating_transition_off_shifts[transition_code],
+                        current_day,
+                        player_league_indices,
+                        pool_off_last_day,
+                        max_days_ago_league_entities,
+                        population_off_sums,
+                        population_off_counts,
+                    )
                 if has_defense_state:
                     def_ratings[player_index] += rating_transition_def_shifts[transition_code]
+                    if pool_is_live:
+                        _shift_active_population_sum(
+                            player_index,
+                            rating_transition_def_shifts[transition_code],
+                            current_day,
+                            player_league_indices,
+                            pool_def_last_day,
+                            defense_max_days_ago_league_entities,
+                            population_def_sums,
+                            population_def_counts,
+                        )
 
             current_period[player_index] = period
             current_period_count[player_index] = 0.0
@@ -5626,6 +5758,10 @@ def _run_historical_rating_kernel(
     last_update_index = -1
     cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
     cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
+    population_off_sums = np.zeros(off_ratings.shape[0] + 1)
+    population_off_counts = np.full(off_ratings.shape[0] + 1, -1, dtype=np.int64)
+    population_def_sums = np.zeros(def_ratings.shape[0] + 1)
+    population_def_counts = np.full(def_ratings.shape[0] + 1, -1, dtype=np.int64)
     cached_start_day = -1
     frozen_off_ratings = persisted_pool_off_ratings
     frozen_def_ratings = persisted_pool_def_ratings
@@ -5731,6 +5867,8 @@ def _run_historical_rating_kernel(
         if cached_start_day != day_number:
             cached_offense_start_ratings[:] = math.nan
             cached_defense_start_ratings[:] = math.nan
+            population_off_counts[:] = -1
+            population_def_counts[:] = -1
             cached_start_day = day_number
         if start_pool_day == day_number:
             pool_off_ratings = frozen_off_ratings
@@ -5864,6 +6002,11 @@ def _run_historical_rating_kernel(
             off_confidence,
             offense_update_prior_strength,
             use_off_def_split,
+            start_pool_day != day_number,
+            population_off_sums,
+            population_off_counts,
+            population_def_sums,
+            population_def_counts,
         )
         _apply_period_reversion_for_side(
             side2,
@@ -5901,6 +6044,11 @@ def _run_historical_rating_kernel(
             off_confidence,
             offense_update_prior_strength,
             use_off_def_split,
+            start_pool_day != day_number,
+            population_off_sums,
+            population_off_counts,
+            population_def_sums,
+            population_def_counts,
         )
 
         for teammate_side in (side1, side2):
