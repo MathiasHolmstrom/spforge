@@ -2684,6 +2684,23 @@ def _accumulate_side_weighted_mse(
             max_prediction,
             zero_inflated_probability,
         )
+        off_score = (
+            _score_compiled_performance(
+                feature_ids,
+                coefficients,
+                off_pre,
+                team_off_rating,
+                opponent_def_rating,
+                extra_values[occurrence_index],
+                intercept,
+                reference_rating,
+            )
+            if arithmetic_log_step
+            and target_model_id == 1
+            and math.isnan(min_prediction)
+            and math.isnan(max_prediction)
+            else math.nan
+        )
         # Shared credit: every defender on the floor is judged against his
         # side's defense, so the shots allowed are shared, not his alone.
         if defense_prediction_uses_observed_team_mixture:
@@ -2818,6 +2835,7 @@ def _accumulate_side_weighted_mse(
                     rating_change_multiplier_offense * off_entry_weight[player_index],
                 ),
                 arithmetic_log_step,
+                off_score,
             )
             if (
                 math.isfinite(participation_weight[occurrence_index])
@@ -2859,6 +2877,7 @@ def _accumulate_side_weighted_mse(
                     zero_inflated_probability,
                     _bounded_step_numba(mult_def, defense_weight[occurrence_index]),
                     arithmetic_log_step,
+                    math.nan,
                 )
                 if defense_weight[occurrence_index] > 0.0:
                     def_confidence_weight = defense_weight[occurrence_index]
@@ -3938,6 +3957,23 @@ def _queue_side_updates(
             max_prediction,
             zero_inflated_probability,
         )
+        off_score = (
+            _score_compiled_performance(
+                feature_ids,
+                coefficients,
+                off_pre,
+                team_off_rating,
+                opponent_def_rating,
+                extra_values[occurrence_index],
+                intercept,
+                reference_rating,
+            )
+            if arithmetic_log_step
+            and target_model_id == 1
+            and math.isnan(min_prediction)
+            and math.isnan(max_prediction)
+            else math.nan
+        )
         # Shared credit: every defender on the floor is judged against his
         # side's defense, so the shots allowed are shared, not his alone.
         if defense_prediction_uses_observed_team_mixture:
@@ -4035,6 +4071,7 @@ def _queue_side_updates(
                     rating_change_multiplier_offense * off_entry_weight[player_index],
                 ),
                 arithmetic_log_step,
+                off_score,
             )
             if (
                 math.isfinite(participation_weight[occurrence_index])
@@ -4076,6 +4113,7 @@ def _queue_side_updates(
                     zero_inflated_probability,
                     _bounded_step_numba(mult_def, defense_weight[occurrence_index]),
                     arithmetic_log_step,
+                    math.nan,
                 )
                 if defense_weight[occurrence_index] > 0.0:
                     def_confidence_weight = defense_weight[occurrence_index]
@@ -4301,6 +4339,47 @@ def _working_residual(
 
 
 @njit(cache=True)
+def _softplus(x: float) -> float:
+    return max(x, 0.0) + math.log1p(math.exp(-abs(x)))
+
+
+@njit(cache=True)
+def _log_add(a: float, b: float) -> float:
+    if a == -math.inf:
+        return b
+    if b == -math.inf:
+        return a
+    high = max(a, b)
+    return high + math.log1p(math.exp(min(a, b) - high))
+
+
+@njit(cache=True)
+def _logistic_share_step(target: float, score: float, step: float) -> float:
+    """``logit(p + step (y - p)) - score`` for ``p = sigmoid(score)``, on the log scale.
+
+    The new share and its complement are ``p (1 - step) + step y`` and
+    ``(1 - p)(1 - step) + step (1 - y)``; their logs are summed from the logs
+    of ``p`` and ``1 - p`` taken from the score, so a share within float
+    precision of 0 or 1 still moves by its exact log-odds.
+    """
+    if not math.isfinite(score):
+        raise UnboundedLogitStepError("A target-space logistic step needs a finite score")
+    log_keep = math.log1p(-step) if step < 1.0 else -math.inf
+    log_share = _log_add(
+        -_softplus(-score) + log_keep, math.log(step * target) if target > 0.0 else -math.inf
+    )
+    log_complement = _log_add(
+        -_softplus(score) + log_keep,
+        math.log(step * (1.0 - target)) if target < 1.0 else -math.inf,
+    )
+    if log_share == -math.inf or log_complement == -math.inf:
+        raise UnboundedLogitStepError(
+            "A target-space logistic step of 1 cannot move a rating to a share of 0 or 1"
+        )
+    return log_share - log_complement - score
+
+
+@njit(cache=True)
 def _rating_step(
     target: float,
     prediction: float,
@@ -4308,6 +4387,7 @@ def _rating_step(
     zero_probability: float,
     step: float,
     arithmetic_log_step: bool,
+    score: float,
 ) -> float:
     """One update's move on the score scale.
 
@@ -4333,19 +4413,19 @@ def _rating_step(
     (its log-odds slope is ``1 / (p (1 - p))``). Its fixed point is the mean
     outcome and it agrees with the working (Fisher) step ``step * (y - p) /
     (p (1 - p))`` to first order. A step that lands on a share of 0 or 1 has
-    an infinite log-odds and fails explicitly.
+    an infinite log-odds and fails explicitly. ``score`` is the prediction's
+    log-odds (NaN when only the share is known, e.g. a mixture prediction):
+    the step is taken on it, so a share within float precision of 0 or 1
+    still moves exactly.
     """
     if arithmetic_log_step and target_model_id == 1:
-        if not 0.0 < prediction < 1.0:
-            raise UnboundedLogitStepError(
-                "A target-space logistic step needs a prediction strictly between 0 and 1"
-            )
-        moved = prediction + step * (target - prediction)
-        if not 0.0 < moved < 1.0:
-            raise UnboundedLogitStepError(
-                "A target-space logistic step of 1 cannot move a rating to a share of 0 or 1"
-            )
-        return math.log(moved / (1.0 - moved)) - math.log(prediction / (1.0 - prediction))
+        if math.isnan(score):
+            if not 0.0 < prediction < 1.0:
+                raise UnboundedLogitStepError(
+                    "A target-space logistic step needs a prediction strictly between 0 and 1"
+                )
+            score = math.log(prediction) - math.log1p(-prediction)
+        return _logistic_share_step(target, score, step)
     if arithmetic_log_step and target_model_id == 2:
         scaled = _working_residual(target, prediction, target_model_id, zero_probability) * step
         if not scaled > -1.0:
@@ -5282,6 +5362,7 @@ def _run_staged_historical_rating_kernel(
                         post_zero_inflated_probability,
                         _bounded_step_numba(multiplier, off_confidence_value),
                         False,
+                        math.nan,
                     )
                     if use_off_def_split and math.isfinite(defense_target):
                         defense_multiplier = _applied_multiplier_numba(
@@ -5299,6 +5380,7 @@ def _run_staged_historical_rating_kernel(
                             post_zero_inflated_probability,
                             _bounded_step_numba(defense_multiplier, def_confidence_value),
                             False,
+                            math.nan,
                         )
                 pending_indices[pending_position] = player_index
                 pending_pre_off[pending_position] = off_ratings[player_index]
@@ -7466,6 +7548,23 @@ def _predict_match_player_changes(
             max_prediction,
             zero_inflated_probability,
         )
+        off_score = (
+            _score_compiled_performance(
+                feature_ids,
+                coefficients,
+                off_ratings[index],
+                off_team_rating[index],
+                off_opponent_rating[index],
+                extra_values[index],
+                intercept,
+                reference_rating,
+            )
+            if arithmetic_log_step
+            and target_model_id == 1
+            and math.isnan(min_prediction)
+            and math.isnan(max_prediction)
+            else math.nan
+        )
         pred_def = _predict_compiled_performance(
             feature_ids,
             coefficients,
@@ -7510,6 +7609,7 @@ def _predict_match_player_changes(
                     arithmetic_log_step,
                 ),
                 arithmetic_log_step,
+                off_score,
             )
 
         def_change = 0.0
@@ -7543,6 +7643,7 @@ def _predict_match_player_changes(
                     zero_inflated_probability,
                     _bounded_step_numba(mult_def, defense_weight[index]),
                     arithmetic_log_step,
+                    math.nan,
                 )
 
         predicted_offense[index] = pred_off
@@ -7630,7 +7731,7 @@ def _prediction_derivative_from_score(
 
 
 @njit(cache=True)
-def _predict_compiled_performance(
+def _score_compiled_performance(
     feature_ids: np.ndarray,
     coefficients: np.ndarray,
     player_rating: float,
@@ -7639,11 +7740,8 @@ def _predict_compiled_performance(
     extra_values: np.ndarray,
     intercept: float,
     reference_rating: float,
-    target_model_id: int,
-    min_prediction: float,
-    max_prediction: float,
-    zero_inflated_probability: float,
 ) -> float:
+    """A prediction's score (link scale) before its inverse link."""
     rating_mean = 0.5 * player_rating + 0.5 * opponent_rating
     team_rating_diff = team_rating - opponent_rating
     score = intercept
@@ -7658,6 +7756,34 @@ def _predict_compiled_performance(
             reference_rating,
             extra_values,
         )
+    return score
+
+
+@njit(cache=True)
+def _predict_compiled_performance(
+    feature_ids: np.ndarray,
+    coefficients: np.ndarray,
+    player_rating: float,
+    team_rating: float,
+    opponent_rating: float,
+    extra_values: np.ndarray,
+    intercept: float,
+    reference_rating: float,
+    target_model_id: int,
+    min_prediction: float,
+    max_prediction: float,
+    zero_inflated_probability: float,
+) -> float:
+    score = _score_compiled_performance(
+        feature_ids,
+        coefficients,
+        player_rating,
+        team_rating,
+        opponent_rating,
+        extra_values,
+        intercept,
+        reference_rating,
+    )
     value = _inverse_target_model(score, target_model_id, zero_inflated_probability)
     if not math.isnan(min_prediction):
         value = max(min_prediction, value)

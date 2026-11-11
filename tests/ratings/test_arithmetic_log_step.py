@@ -29,35 +29,40 @@ LOG, LOGISTIC, LINEAR = 2, 1, 0
 def test_rate_space_step_is_log1p_of_the_working_step_and_off_is_unchanged():
     for target, prediction, step in [(0.3, 0.1, 0.2), (0.0, 0.1, 0.5), (0.05, 0.1, 0.9)]:
         working = step * (target - prediction) / prediction
-        assert _rating_step(target, prediction, LOG, 1.0, step, False) == pytest.approx(
+        assert _rating_step(target, prediction, LOG, 1.0, step, False, math.nan) == pytest.approx(
             min(working, math.log(target / prediction)) if target > prediction else working
         )
-        assert _rating_step(target, prediction, LOG, 1.0, step, True) == pytest.approx(
+        assert _rating_step(target, prediction, LOG, 1.0, step, True, math.nan) == pytest.approx(
             math.log1p(working)
         )
     # At step 1 the rate-space step lands on the observation, like the upward cap.
-    assert _rating_step(0.3, 0.1, LOG, 1.0, 1.0, True) == pytest.approx(math.log(3.0))
+    assert _rating_step(0.3, 0.1, LOG, 1.0, 1.0, True, math.nan) == pytest.approx(math.log(3.0))
     # Other targets ignore the option.
-    assert _rating_step(0.3, 0.1, LINEAR, 1.0, 0.5, True) == pytest.approx(0.1)
+    assert _rating_step(0.3, 0.1, LINEAR, 1.0, 0.5, True, math.nan) == pytest.approx(0.1)
     # Logistic: the expected share moves a share step of the way to the observed share;
     # off keeps the raw log-odds step.
-    assert _rating_step(0.5, 0.02, LOGISTIC, 1.0, 0.2, False) == pytest.approx(0.2 * 0.48)
-    assert _rating_step(0.5, 0.02, LOGISTIC, 1.0, 0.2, True) == pytest.approx(
+    assert _rating_step(0.5, 0.02, LOGISTIC, 1.0, 0.2, False, math.nan) == pytest.approx(0.2 * 0.48)
+    assert _rating_step(0.5, 0.02, LOGISTIC, 1.0, 0.2, True, math.nan) == pytest.approx(
         math.log(0.116 / 0.884) - math.log(0.02 / 0.98)
     )
     with pytest.raises(UnboundedLogitStepError):
-        _rating_step(0.0, 0.3, LOGISTIC, 1.0, 1.0, True)
+        _rating_step(0.0, 0.3, LOGISTIC, 1.0, 1.0, True, math.nan)
+    # A share saturated in float (score 60, p == 1.0) still moves exactly on its score:
+    # the new complement is (1 - p)(1 - step) + step (1 - y) ~ 0.1 -> log-odds log(0.9 / 0.1).
+    assert _rating_step(0.5, 1.0, LOGISTIC, 1.0, 0.2, True, 60.0) == pytest.approx(
+        math.log(0.9 / 0.1) - 60.0
+    )
 
 
 def test_entry_uncertainty_never_makes_the_rate_space_step_full():
     step = _newcomer_step(0.6, 30.0, 0.0)
     assert step < 1.0
-    assert math.isfinite(_rating_step(0.0, 0.1, LOG, 1.0, step, True))
+    assert math.isfinite(_rating_step(0.0, 0.1, LOG, 1.0, step, True, math.nan))
 
 
 def test_a_full_rate_space_step_to_a_zero_observation_fails_explicitly():
     with pytest.raises(NonPositiveLogPredictionError):
-        _rating_step(0.0, 0.1, LOG, 1.0, 1.0, True)
+        _rating_step(0.0, 0.1, LOG, 1.0, 1.0, True, math.nan)
 
 
 def _generator(
