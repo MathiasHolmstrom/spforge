@@ -1021,11 +1021,14 @@ def _opponent_observed_response_performance(
 
 
 def _arithmetic_log_step(enabled: object, compiled_predictor: object) -> bool:
-    """Whether log-target updates take the rate-space step (log targets only)."""
+    """Whether updates take the target-space step (log and logistic targets only)."""
     if not enabled:
         return False
-    if compiled_predictor.target_model_id != _TARGET_MODEL_IDS["log"]:
-        raise ValueError("arithmetic_log_step requires the log target model")
+    if compiled_predictor.target_model_id not in (
+        _TARGET_MODEL_IDS["log"],
+        _TARGET_MODEL_IDS["logistic"],
+    ):
+        raise ValueError("arithmetic_log_step requires the log or logistic target model")
     return True
 
 
@@ -4268,6 +4271,10 @@ class NonPositiveLogPredictionError(ValueError):
     """A log-link prediction underflowed to zero: the coefficients are infeasible."""
 
 
+class UnboundedLogitStepError(ValueError):
+    """A target-space logistic step reached a share of 0 or 1 (an infinite log-odds)."""
+
+
 @njit(cache=True)
 def _working_residual(
     target: float, prediction: float, target_model_id: int, zero_probability: float
@@ -4318,7 +4325,27 @@ def _rating_step(
     its own state variance; the rate-space step's fixed point is the mean
     outcome. Both agree to first order in ``step``; at ``step`` 1 the
     rate-space step lands on the observation, as the upward cap does.
+
+    For a logistic target the same option moves the expected share a share
+    ``step`` of the way to the observed share,
+    ``logit(p + step * (y - p)) - logit(p)``, instead of the raw ``step *
+    (y - p)`` on the log-odds scale, which barely moves a share near 0 or 1
+    (its log-odds slope is ``1 / (p (1 - p))``). Its fixed point is the mean
+    outcome and it agrees with the working (Fisher) step ``step * (y - p) /
+    (p (1 - p))`` to first order. A step that lands on a share of 0 or 1 has
+    an infinite log-odds and fails explicitly.
     """
+    if arithmetic_log_step and target_model_id == 1:
+        if not 0.0 < prediction < 1.0:
+            raise UnboundedLogitStepError(
+                "A target-space logistic step needs a prediction strictly between 0 and 1"
+            )
+        moved = prediction + step * (target - prediction)
+        if not 0.0 < moved < 1.0:
+            raise UnboundedLogitStepError(
+                "A target-space logistic step of 1 cannot move a rating to a share of 0 or 1"
+            )
+        return math.log(moved / (1.0 - moved)) - math.log(prediction / (1.0 - prediction))
     if arithmetic_log_step and target_model_id == 2:
         scaled = _working_residual(target, prediction, target_model_id, zero_probability) * step
         if not scaled > -1.0:
@@ -7315,7 +7342,7 @@ def _offense_step_numba(
     """The offense update's share of its residual.
 
     A finite ``prior_strength`` k with ``arithmetic_log_step`` is the running
-    shrunk mean of the rate, (S * m + n * y) / (S + n) with S = accumulated
+    shrunk mean of the rate (or share), (S * m + n * y) / (S + n) with S = accumulated
     observations + k: a game of n observations moves the expected rate
     n / (S + n) of the way to the observed rate. The share stays below 1, so a
     zero observation never sends a log rate to minus infinity, and the fixed

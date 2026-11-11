@@ -16,13 +16,14 @@ from spforge.ratings import (
 )
 from spforge.ratings._compiled_performance_predictor import (
     NonPositiveLogPredictionError,
+    UnboundedLogitStepError,
     _newcomer_step,
     _rating_step,
 )
 from spforge.ratings._player_rating_state import ArrayPlayerRatingState
 from spforge.ratings.player_performance_predictor import PerformancePredictor
 
-LOG, LINEAR = 2, 0
+LOG, LOGISTIC, LINEAR = 2, 1, 0
 
 
 def test_rate_space_step_is_log1p_of_the_working_step_and_off_is_unchanged():
@@ -38,6 +39,14 @@ def test_rate_space_step_is_log1p_of_the_working_step_and_off_is_unchanged():
     assert _rating_step(0.3, 0.1, LOG, 1.0, 1.0, True) == pytest.approx(math.log(3.0))
     # Other targets ignore the option.
     assert _rating_step(0.3, 0.1, LINEAR, 1.0, 0.5, True) == pytest.approx(0.1)
+    # Logistic: the expected share moves a share step of the way to the observed share;
+    # off keeps the raw log-odds step.
+    assert _rating_step(0.5, 0.02, LOGISTIC, 1.0, 0.2, False) == pytest.approx(0.2 * 0.48)
+    assert _rating_step(0.5, 0.02, LOGISTIC, 1.0, 0.2, True) == pytest.approx(
+        math.log(0.116 / 0.884) - math.log(0.02 / 0.98)
+    )
+    with pytest.raises(UnboundedLogitStepError):
+        _rating_step(0.0, 0.3, LOGISTIC, 1.0, 1.0, True)
 
 
 def test_entry_uncertainty_never_makes_the_rate_space_step_full():
@@ -134,7 +143,7 @@ def test_working_step_overpredicts_stationary_rates_and_rate_space_step_does_not
 
 
 def test_rate_space_step_requires_a_log_target():
-    with pytest.raises(ValueError, match="arithmetic_log_step requires the log target"):
+    with pytest.raises(ValueError, match="arithmetic_log_step requires the log or logistic target"):
         _calibrated(True, target_model="linear").fit_transform(_stationary_history(days=5))
 
 
