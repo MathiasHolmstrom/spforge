@@ -2877,7 +2877,7 @@ def _accumulate_side_weighted_mse(
                     zero_inflated_probability,
                     _bounded_step_numba(mult_def, defense_weight[occurrence_index]),
                     arithmetic_log_step,
-                    math.nan,
+                    math.nan if use_off_def_split else off_score,
                 )
                 if defense_weight[occurrence_index] > 0.0:
                     def_confidence_weight = defense_weight[occurrence_index]
@@ -4113,7 +4113,7 @@ def _queue_side_updates(
                     zero_inflated_probability,
                     _bounded_step_numba(mult_def, defense_weight[occurrence_index]),
                     arithmetic_log_step,
-                    math.nan,
+                    math.nan if use_off_def_split else off_score,
                 )
                 if defense_weight[occurrence_index] > 0.0:
                     def_confidence_weight = defense_weight[occurrence_index]
@@ -7643,7 +7643,7 @@ def _predict_match_player_changes(
                     zero_inflated_probability,
                     _bounded_step_numba(mult_def, defense_weight[index]),
                     arithmetic_log_step,
-                    math.nan,
+                    math.nan if use_off_def_split else off_score,
                 )
 
         predicted_offense[index] = pred_off
