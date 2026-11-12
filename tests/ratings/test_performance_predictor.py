@@ -2714,3 +2714,69 @@ def test_performance_rating_generator__offense_update_weight_multiplier_per_posi
     assert faster["wa"] - 0.5 == pytest.approx(2.0 * (default["wa"] - 0.5))
     assert faster["wb"] - 0.5 == pytest.approx(2.0 * (default["wb"] - 0.5))
     assert default["wa"] != pytest.approx(0.5)
+
+
+def test_predicted_performance_optimizer__parallel_replays_match_serial_and_keep_input(
+    monkeypatch,
+):
+    rng = np.random.default_rng(7)
+    n_matches, players = 60, [f"P{i}" for i in range(8)]
+    rows = []
+    for m in range(n_matches):
+        picked = rng.choice(players, size=4, replace=False)
+        for side, pid in enumerate(picked):
+            rows.append(
+                {
+                    "pid": pid,
+                    "tid": f"T{side % 2}",
+                    "mid": f"M{m}",
+                    "dt": f"2024-{1 + m // 28:02d}-{1 + m % 28:02d}",
+                    "perf": float(rng.uniform()),
+                    "pw": float(rng.uniform(0.5, 1.0)),
+                }
+            )
+    df = pl.DataFrame(rows)
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+    )
+
+    prepared_copies = []
+    original_prepare = PlayerPerformanceRatingGenerator._prepare_prediction_sample_batch_input
+
+    def recording_prepare(self, *args, **kwargs):
+        prepared = original_prepare(self, *args, **kwargs)
+        prepared_copies.append((prepared, copy.deepcopy(prepared)))
+        return prepared
+
+    monkeypatch.setattr(
+        PlayerPerformanceRatingGenerator,
+        "_prepare_prediction_sample_batch_input",
+        recording_prepare,
+    )
+
+    def fit(workers):
+        gen = PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            use_off_def_split=True,
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.05,
+        )
+        return PredictedPerformanceOptimizer(
+            rating_generator=gen, max_iterations=5, replay_workers=workers
+        ).optimize(df)
+
+    serial, parallel = fit(1), fit(4)
+
+    assert parallel.coefficients == serial.coefficients
+    assert parallel.intercept == serial.intercept
+    assert parallel.loss_history == serial.loss_history
+    for prepared, before in prepared_copies:
+        for name in before.__slots__:
+            value = getattr(before, name)
+            if isinstance(value, np.ndarray):
+                np.testing.assert_array_equal(getattr(prepared, name), value)

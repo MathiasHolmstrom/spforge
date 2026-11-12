@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import math
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -103,11 +104,12 @@ class PredictedPerformanceOptimizer:
         loss: OptimizerLoss = "weighted_mse",
         fit_features: list[str] | None = None,
         fit_intercept: bool = True,
-        replay_workers: int = 1,
+        replay_workers: int | None = None,
     ):
         """``replay_workers`` threads evaluate a finite-difference gradient's
-        replays concurrently, each on its own copy of the working generator and
-        prepared input. The replays and their loss are the same at any count."""
+        replays concurrently, each on its own copy of the working generator
+        (the prepared input is read-only and shared). The replays and their
+        loss are the same at any count; ``None`` uses every CPU."""
         if loss not in {"weighted_mse", "binomial"}:
             raise ValueError("loss must be 'weighted_mse' or 'binomial'")
         self.rating_generator = rating_generator
@@ -119,7 +121,9 @@ class PredictedPerformanceOptimizer:
             max_iterations if max_iterations is not None else self._default_max_iterations(loss)
         )
         self.sample_target = sample_target
-        self.replay_workers = int(replay_workers)
+        self.replay_workers = int(
+            replay_workers if replay_workers is not None else (os.cpu_count() or 1)
+        )
         if self.replay_workers < 1:
             raise ValueError("replay_workers must be positive")
         if self.l2_penalty < 0:
@@ -295,22 +299,21 @@ class PredictedPerformanceOptimizer:
         # replays.
         evaluated: dict[bytes, float] = {}
         # A gradient's replays run on worker threads, each replaying on its own
-        # copy (a replay writes its coefficients into the generator); the
-        # calling thread replays on the working generator.
+        # generator copy (a replay writes its coefficients into the generator)
+        # over the shared, read-only prepared input; the calling thread replays
+        # on the working generator.
         replica = threading.local()
 
         def objective(values: np.ndarray) -> float:
             key = np.asarray(values, dtype=np.float64).tobytes()
             if key in evaluated:
                 return evaluated[key]
-            generator, prepared = getattr(
-                replica, "pair", (working_generator, prepared_sample_input)
-            )
+            generator = getattr(replica, "generator", working_generator)
             resolved_coefficients, resolved_intercept = unpack(values)
             try:
                 loss = self._replayed_loss(
                     working_generator=generator,
-                    prepared_sample_input=prepared,
+                    prepared_sample_input=prepared_sample_input,
                     feature_names=feature_names,
                     coefficient_values=resolved_coefficients,
                     intercept=resolved_intercept,
@@ -352,13 +355,10 @@ class PredictedPerformanceOptimizer:
         with ExitStack() as stack:
             n_workers = min(self.replay_workers, len(initial_values))
             if n_workers > 1:
-                replicas = [
-                    (copy.deepcopy(working_generator), copy.deepcopy(prepared_sample_input))
-                    for _ in range(n_workers)
-                ]
+                replicas = [copy.deepcopy(working_generator) for _ in range(n_workers)]
 
                 def adopt_replica() -> None:
-                    replica.pair = replicas.pop()
+                    replica.generator = replicas.pop()
 
                 pool = stack.enter_context(
                     ThreadPoolExecutor(max_workers=n_workers, initializer=adopt_replica)
