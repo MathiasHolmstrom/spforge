@@ -61,4 +61,4 @@
   coefficient shifted every defense expectation by β·(gap), the defense states
   drifted to re-level, and the replayed fit was penalised for that drift
   instead of judged on the term (NBA block-2P: opponent .239 at a −.23
-  defense-side level miss, see spforge 0.13.29).
+  defense-side level miss, see spforge 0.13.30).
