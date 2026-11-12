@@ -43,6 +43,7 @@ from spforge.ratings._base import (
 )
 from spforge.ratings._compiled_performance_predictor import (
     _TARGET_MODEL_IDS,
+    REVERSION_ANCHOR_CODES,
     CompiledPerformancePredictor,
     HistoricalRatingKernelResult,
     MatchSideSpans,
@@ -2288,8 +2289,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self.rating_reversion_min_periods = int(rating_reversion_min_periods)
         self.rating_reversion_min_count = float(rating_reversion_min_count)
         # Where a new period's reversion pulls the rating: the entity's own
-        # recent periods ("history") or its start population's active mean
-        # ("population", a mean-reverting level).
+        # recent periods ("history"), its start population's active mean
+        # ("population", a mean-reverting level) or the zero rating ("zero":
+        # no deviation from what the expectation's other terms, e.g. fitted
+        # contexts, predict; the rating is a mean-reverting deviation from them).
         self.rating_reversion_anchor = str(rating_reversion_anchor)
         self.rating_transition_shift_column = rating_transition_shift_column
         self.rating_transition_shifts = dict(rating_transition_shifts or {})
@@ -2815,8 +2818,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise ValueError("rating_reversion_min_periods must be at least 1")
         if self.rating_reversion_min_count < 0.0:
             raise ValueError("rating_reversion_min_count must be non-negative")
-        if self.rating_reversion_anchor not in ("history", "population"):
-            raise ValueError("rating_reversion_anchor must be 'history' or 'population'")
+        if self.rating_reversion_anchor not in REVERSION_ANCHOR_CODES:
+            raise ValueError("rating_reversion_anchor must be 'history', 'population' or 'zero'")
         if self.rating_reversion_configured and not self.rating_reversion_period_column:
             raise ValueError(
                 "rating_reversion_period_column is required when rating reversion is configured"
@@ -2990,7 +2993,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             "rating_reversion_retention": self.rating_reversion_retention,
             "rating_reversion_min_periods": self.rating_reversion_min_periods,
             "rating_reversion_min_count": self.rating_reversion_min_count,
-            "rating_reversion_population_anchor": self.rating_reversion_anchor == "population",
+            "rating_reversion_population_anchor": REVERSION_ANCHOR_CODES[
+                self.rating_reversion_anchor
+            ],
         }
 
     def clear_prediction_samples(self) -> None:

@@ -1119,7 +1119,7 @@ def run_weighted_mse_loss_kernel(
     rating_reversion_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
-    rating_reversion_population_anchor: bool,
+    rating_reversion_population_anchor: int,
     use_off_def_split: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
@@ -1361,7 +1361,7 @@ def run_historical_rating_kernel(
     rating_reversion_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
-    rating_reversion_population_anchor: bool,
+    rating_reversion_population_anchor: int,
     use_off_def_split: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
@@ -1821,7 +1821,7 @@ def _run_weighted_mse_direct_kernel(
     rating_reversion_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
-    rating_reversion_population_anchor: bool,
+    rating_reversion_population_anchor: int,
     use_off_def_split: bool,
     shared_defense_credit: bool,
     defense_prediction_uses_opponent_role: bool,
@@ -2965,7 +2965,7 @@ def _run_weighted_mse_loss_kernel(
     rating_reversion_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
-    rating_reversion_population_anchor: bool,
+    rating_reversion_population_anchor: int,
     use_off_def_split: bool,
     shared_defense_credit: bool,
     defense_prediction_uses_opponent_role: bool,
@@ -3699,7 +3699,7 @@ def _apply_period_reversion_for_side(
     retention: float,
     min_periods: int,
     min_count: float,
-    population_anchor: bool,
+    population_anchor: int,
     current_day: int,
     player_league_indices: np.ndarray,
     pool_off_ratings: np.ndarray,
@@ -3756,7 +3756,13 @@ def _apply_period_reversion_for_side(
                 if completed_in_window >= min_periods and count_sum >= min_count:
                     off_anchor = off_sum / count_sum
                     def_anchor = def_sum / count_sum
-                    if population_anchor:
+                    if population_anchor == _REVERSION_ANCHOR_ZERO:
+                        # The zero rating: no deviation from what the
+                        # expectation's other terms (e.g. fitted contexts)
+                        # already predict, so the level reverts to them.
+                        off_anchor = 0.0
+                        def_anchor = 0.0
+                    elif population_anchor == _REVERSION_ANCHOR_POPULATION:
                         # The active mean of the entity's start population: a
                         # mean-reverting level returns toward its population.
                         league_index = player_league_indices[player_index]
@@ -3783,6 +3789,7 @@ def _apply_period_reversion_for_side(
                                 population_def_sums,
                                 population_def_counts,
                             )
+                    if population_anchor != _REVERSION_ANCHOR_HISTORY:
                         prior_strength = offense_update_prior_strength[occurrence_index]
                         if not math.isnan(prior_strength):
                             # Precision update: the reverted level is less
@@ -5656,7 +5663,7 @@ def _run_historical_rating_kernel(
     rating_reversion_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
-    rating_reversion_population_anchor: bool,
+    rating_reversion_population_anchor: int,
     use_off_def_split: bool,
     shared_defense_credit: bool,
     defense_prediction_uses_opponent_role: bool,
@@ -7208,6 +7215,15 @@ def _fill_teammate_feature(
             population[_TEAMMATE_DAY_WEIGHT] += realized
 
 
+# rating_reversion_anchor codes (the reversion kernel's ``population_anchor``).
+_REVERSION_ANCHOR_HISTORY = 0
+_REVERSION_ANCHOR_POPULATION = 1
+_REVERSION_ANCHOR_ZERO = 2
+REVERSION_ANCHOR_CODES = {
+    "history": _REVERSION_ANCHOR_HISTORY,
+    "population": _REVERSION_ANCHOR_POPULATION,
+    "zero": _REVERSION_ANCHOR_ZERO,
+}
 _ANCHOR_TARGET = 0
 _ANCHOR_CHECK_FREQUENCY = 1
 _ANCHOR_ACTIVE_DAYS = 2

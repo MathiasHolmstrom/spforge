@@ -147,11 +147,27 @@ def test_population_anchor_reverts_toward_the_active_population_mean():
     assert actual == pytest.approx(population_mean + 0.5 * (high - population_mean))
 
 
-def test_population_anchor_serves_the_same_new_period_rating_as_history():
+def test_zero_anchor_reverts_toward_no_deviation_from_the_expectation():
     history = _history()
-    fitted = _generator(0.5, anchor="population")
+    incumbent = _fit(_generator(1.0), history)
+    reverted = _fit(_generator(0.5, anchor="zero"), history)
+
+    for player in ("high", "low"):
+        before = incumbent.filter((pl.col("player") == player) & (pl.col("season") == 2022))[
+            "player_off_rating_perf"
+        ][0]
+        actual = reverted.filter((pl.col("player") == player) & (pl.col("season") == 2022))[
+            "player_off_rating_perf"
+        ][0]
+        assert actual == pytest.approx(0.5 * before)
+
+
+@pytest.mark.parametrize("anchor", ["population", "zero"])
+def test_population_anchor_serves_the_same_new_period_rating_as_history(anchor):
+    history = _history()
+    fitted = _generator(0.5, anchor=anchor)
     reverted = _fit(fitted, history)
-    served = _generator(0.5, anchor="population")
+    served = _generator(0.5, anchor=anchor)
     _fit(served, history.filter(pl.col("season") < 2022))
     future = history.filter(pl.col("season") == 2022).drop("perf", "opportunities")
 
