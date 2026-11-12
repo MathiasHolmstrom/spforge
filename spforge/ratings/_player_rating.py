@@ -3342,6 +3342,56 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             weights[kept],
         )
 
+    def _replayed_defense_term_values(
+        self,
+        prepared_input: EncodedPredictionSampleInput,
+    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray] | None:
+        """The predictor's feature values, targets and weights of the defense
+        side's predictions on a replay with the current predictor, read in the
+        kernel's defense slots; None for an unsplit rating (one side). Without
+        a defense column the kernel derives each side's defense outcome from
+        the opposing offense, so every weighted row is a defense row and the
+        targets are None."""
+        if not self.use_off_def_split:
+            return None
+        if self.defense_context_side != "own" or self.defense_prediction_uses_team_mixture:
+            raise ValueError("Per-side centering supports the own-context defense prediction only")
+        kernel_result = self._run_prepared_historical_rating_kernel(prepared_input)
+        sides = kernel_result.team_side_indices
+        # A match's two sides are 2m and 2m + 1. Side s's offense slots are
+        # team = off(s), opponent = def(other); its defense slots read
+        # team = def(s) and opponent = off(other).
+        side_off = np.full(int(sides.max()) + 2 if sides.size else 0, np.nan)
+        side_opponent_def = side_off.copy()
+        side_off[sides] = kernel_result.team_ratings
+        side_opponent_def[sides] = kernel_result.opponent_ratings
+        other = sides ^ 1
+        team_def = side_opponent_def[other]
+        opponent_off = side_off[other]
+        own = team_def if self.shared_defense_credit else kernel_result.pre_def_ratings
+        player_slot, team_slot, opponent_slot = (
+            (opponent_off, opponent_off, own)
+            if self.defense_prediction_uses_opponent_role
+            else (own, team_def, opponent_off)
+        )
+        observed = bool(np.any(prepared_input.defense_performance_valid))
+        features, _, targets, weights = build_prediction_sample_arrays(
+            compiled_predictor=self._compiled_performance_predictor,
+            player_ratings=player_slot,
+            team_ratings=team_slot,
+            opponent_ratings=opponent_slot,
+            extra_values=prepared_input.extra_values,
+            predictions=kernel_result.predicted_defense,
+            targets=prepared_input.defense_performance,
+            target_valid=(
+                prepared_input.defense_performance_valid
+                if observed
+                else np.ones(sides.shape[0], dtype=np.bool_)
+            ),
+            weights=prepared_input.defense_weight,
+        )
+        return features, targets if observed else None, weights
+
     def _run_prepared_historical_rating_kernel(
         self,
         prepared_input: EncodedPredictionSampleInput,
@@ -5932,6 +5982,10 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         generator = copy.deepcopy(self)
         generator._anchor_updates_enabled = False
         return generator
+
+    def _replayed_defense_term_values(self, prepared_input: EncodedPredictionSampleInput) -> None:
+        """The staged kernel scores both sides with one prediction: one population, no gap."""
+        return None
 
     @to_polars
     @nw.narwhalify

@@ -249,6 +249,22 @@ class CompiledPerformancePredictor:
     max_prediction: float
     zero_inflated_probability: float
     signature: tuple
+    # Per-coefficient gap center(offense rows) - center(defense rows) of a
+    # split rating's rating-state terms; the defense side's intercept is
+    # ``intercept + coefficients . gaps``. Absent (None) in caches saved
+    # before per-side centering, where both sides share the intercept.
+    defense_center_gaps: np.ndarray | None = None
+
+    def defense_intercept_for(self, coefficients: np.ndarray, intercept: float) -> float:
+        """The defense side's intercept for these coefficients and offense intercept."""
+        gaps = getattr(self, "defense_center_gaps", None)
+        if gaps is None or not gaps.size:
+            return float(intercept)
+        return float(intercept) + float(np.dot(coefficients, gaps))
+
+    @property
+    def defense_intercept(self) -> float:
+        return self.defense_intercept_for(self.coefficients, self.intercept)
 
     @classmethod
     def from_predictor(
@@ -290,6 +306,7 @@ class CompiledPerformancePredictor:
         )
         zero_inflated_probability = float(getattr(target_model, "nonzero_probability", 1.0))
         signature = compiled_predictor_signature(predictor, extra_features)
+        gaps = _defense_center_gap_values(predictor)
         return cls(
             feature_ids=np.asarray(feature_ids, dtype=np.int64),
             coefficients=np.asarray(coefficients, dtype=np.float64),
@@ -301,6 +318,7 @@ class CompiledPerformancePredictor:
             max_prediction=max_prediction,
             zero_inflated_probability=zero_inflated_probability,
             signature=signature,
+            defense_center_gaps=None if gaps is None else np.asarray(gaps, dtype=np.float64),
         )
 
     def readable_ratings(
@@ -366,6 +384,9 @@ class CompiledPerformancePredictor:
             self.zero_inflated_probability,
             self.extra_features,
         )
+        saved_gaps = getattr(self, "defense_center_gaps", None)
+        if saved_gaps is not None:
+            numeric_signature += (tuple(zip(feature_names, saved_gaps.tolist(), strict=True)),)
         if (
             self.signature != expected
             or numeric_signature != expected
@@ -1195,6 +1216,7 @@ def run_weighted_mse_loss_kernel(
         compiled_predictor.feature_ids,
         coefficient_values,
         float(intercept),
+        compiled_predictor.defense_intercept_for(coefficient_values, float(intercept)),
         compiled_predictor.reference_rating,
         compiled_predictor.target_model_id,
         compiled_predictor.min_prediction,
@@ -1461,6 +1483,7 @@ def run_historical_rating_kernel(
         compiled_predictor.feature_ids,
         compiled_predictor.coefficients,
         compiled_predictor.intercept,
+        compiled_predictor.defense_intercept,
         compiled_predictor.reference_rating,
         compiled_predictor.target_model_id,
         compiled_predictor.min_prediction,
@@ -1635,6 +1658,7 @@ def predict_match_player_changes(
         compiled_predictor.feature_ids,
         compiled_predictor.coefficients,
         compiled_predictor.intercept,
+        compiled_predictor.defense_intercept,
         compiled_predictor.reference_rating,
         compiled_predictor.target_model_id,
         compiled_predictor.min_prediction,
@@ -1699,7 +1723,7 @@ def compiled_predictor_signature(
     target_model = predictor.target_model
     if target_model.name == "auto":
         target_model = target_model.selected_model
-    return (
+    signature = (
         tuple((str(k), float(v)) for k, v in predictor.coefficients.items()),
         predictor.uncentered_intercept,
         None if math.isnan(predictor.reference_rating) else float(predictor.reference_rating),
@@ -1709,6 +1733,17 @@ def compiled_predictor_signature(
         float(getattr(target_model, "nonzero_probability", 1.0)),
         tuple(extra_features),
     )
+    gaps = _defense_center_gap_values(predictor)
+    if gaps is None:
+        return signature
+    return (*signature, tuple(zip(predictor.coefficients, gaps, strict=True)))
+
+
+def _defense_center_gap_values(predictor: PerformancePredictor) -> list[float] | None:
+    """Per-coefficient defense center gaps, or None when every gap is zero (a shared intercept)."""
+    gaps = getattr(predictor, "defense_center_gaps", None) or {}
+    values = [float(gaps.get(feature, 0.0)) for feature in predictor.coefficients]
+    return values if any(value != 0.0 for value in values) else None
 
 
 @njit(cache=True, nogil=True)
@@ -1766,6 +1801,7 @@ def _run_weighted_mse_direct_kernel(
     feature_ids: np.ndarray,
     coefficients: np.ndarray,
     intercept: float,
+    defense_intercept: float,
     reference_rating: float,
     target_model_id: int,
     min_prediction: float,
@@ -2315,6 +2351,7 @@ def _run_weighted_mse_direct_kernel(
             feature_ids,
             coefficients,
             intercept,
+            defense_intercept,
             reference_rating,
             target_model_id,
             min_prediction,
@@ -2385,6 +2422,7 @@ def _run_weighted_mse_direct_kernel(
             feature_ids,
             coefficients,
             intercept,
+            defense_intercept,
             reference_rating,
             target_model_id,
             min_prediction,
@@ -2592,6 +2630,7 @@ def _accumulate_side_weighted_mse(
     feature_ids: np.ndarray,
     coefficients: np.ndarray,
     intercept: float,
+    defense_intercept: float,
     reference_rating: float,
     target_model_id: int,
     min_prediction: float,
@@ -2659,7 +2698,7 @@ def _accumulate_side_weighted_mse(
             side_index,
             feature_ids,
             coefficients,
-            intercept,
+            defense_intercept,
             reference_rating,
             target_model_id,
             min_prediction,
@@ -2728,7 +2767,7 @@ def _accumulate_side_weighted_mse(
                 defense_context_weight,
                 side_starts[defense_context_side_index],
                 side_lengths[defense_context_side_index],
-                intercept,
+                defense_intercept,
                 reference_rating,
                 target_model_id,
                 min_prediction,
@@ -2752,7 +2791,7 @@ def _accumulate_side_weighted_mse(
                 defense_context_weight,
                 side_starts[defense_context_side_index],
                 side_lengths[defense_context_side_index],
-                intercept,
+                defense_intercept,
                 reference_rating,
                 target_model_id,
                 min_prediction,
@@ -2773,7 +2812,7 @@ def _accumulate_side_weighted_mse(
                 if defense_prediction_uses_opponent_role
                 else opponent_off_rating,
                 extra_values[occurrence_index],
-                intercept,
+                defense_intercept,
                 reference_rating,
                 target_model_id,
                 min_prediction,
@@ -2910,6 +2949,7 @@ def _run_weighted_mse_loss_kernel(
     feature_ids: np.ndarray,
     coefficients: np.ndarray,
     intercept: float,
+    defense_intercept: float,
     reference_rating: float,
     target_model_id: int,
     min_prediction: float,
@@ -3021,6 +3061,7 @@ def _run_weighted_mse_loss_kernel(
         feature_ids,
         coefficients,
         intercept,
+        defense_intercept,
         reference_rating,
         target_model_id,
         min_prediction,
@@ -3980,6 +4021,7 @@ def _queue_side_updates(
     feature_ids: np.ndarray,
     coefficients: np.ndarray,
     intercept: float,
+    defense_intercept: float,
     reference_rating: float,
     target_model_id: int,
     min_prediction: float,
@@ -4050,7 +4092,7 @@ def _queue_side_updates(
             side_index,
             feature_ids,
             coefficients,
-            intercept,
+            defense_intercept,
             reference_rating,
             target_model_id,
             min_prediction,
@@ -4119,7 +4161,7 @@ def _queue_side_updates(
                 defense_context_weight,
                 side_starts[defense_context_side_index],
                 side_lengths[defense_context_side_index],
-                intercept,
+                defense_intercept,
                 reference_rating,
                 target_model_id,
                 min_prediction,
@@ -4143,7 +4185,7 @@ def _queue_side_updates(
                 defense_context_weight,
                 side_starts[defense_context_side_index],
                 side_lengths[defense_context_side_index],
-                intercept,
+                defense_intercept,
                 reference_rating,
                 target_model_id,
                 min_prediction,
@@ -4171,7 +4213,7 @@ def _queue_side_updates(
                 if defense_prediction_uses_opponent_role
                 else opponent_off_rating,
                 extra_values[occurrence_index],
-                intercept,
+                defense_intercept,
                 reference_rating,
                 target_model_id,
                 min_prediction,
@@ -5608,6 +5650,7 @@ def _run_historical_rating_kernel(
     feature_ids: np.ndarray,
     coefficients: np.ndarray,
     intercept: float,
+    defense_intercept: float,
     reference_rating: float,
     target_model_id: int,
     min_prediction: float,
@@ -6176,6 +6219,7 @@ def _run_historical_rating_kernel(
             feature_ids,
             coefficients,
             intercept,
+            defense_intercept,
             reference_rating,
             target_model_id,
             min_prediction,
@@ -6246,6 +6290,7 @@ def _run_historical_rating_kernel(
             feature_ids,
             coefficients,
             intercept,
+            defense_intercept,
             reference_rating,
             target_model_id,
             min_prediction,
@@ -7647,6 +7692,7 @@ def _predict_match_player_changes(
     feature_ids: np.ndarray,
     coefficients: np.ndarray,
     intercept: float,
+    defense_intercept: float,
     reference_rating: float,
     target_model_id: int,
     min_prediction: float,
@@ -7739,7 +7785,7 @@ def _predict_match_player_changes(
             if defense_prediction_uses_opponent_role
             else def_opponent_rating[index],
             extra_values[index],
-            intercept,
+            defense_intercept,
             reference_rating,
             target_model_id,
             min_prediction,

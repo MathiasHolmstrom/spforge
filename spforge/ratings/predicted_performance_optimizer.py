@@ -461,6 +461,30 @@ class PredictedPerformanceOptimizer:
             predictor.feature_centers[names[index]] = float(
                 np.average(values[valid], weights=batch.weights[valid])
             )
+        # A split rating's defense side reads the same term from the other
+        # population (e.g. the opposing offense's states where the offense
+        # side reads the opposing defense's). Each side's term is centered on
+        # its own rows: the defense intercept moves by coefficient * (offense
+        # center - defense center), so the coefficient moves neither level.
+        defense_term_values = getattr(working_generator, "_replayed_defense_term_values", None)
+        defense = (
+            defense_term_values(prepared_sample_input) if callable(defense_term_values) else None
+        )
+        if defense is not None:
+            features, targets, weights = defense
+            defense_rows = weights > 0.0
+            if targets is not None:
+                defense_rows &= predictor.target_model.fit_mask(targets)
+            for index in missing:
+                values = features[:, index]
+                valid = defense_rows & np.isfinite(values)
+                if not np.any(valid):
+                    raise ValueError(
+                        f"fitted term {names[index]} has no finite value on the defense rows"
+                    )
+                predictor.defense_center_gaps[names[index]] = predictor.feature_centers[
+                    names[index]
+                ] - float(np.average(values[valid], weights=weights[valid]))
         return tuple(names[index] for index in missing)
 
     def _replayed_search_start(
@@ -742,6 +766,7 @@ class PredictedPerformanceOptimizer:
             "target_min": predictor.target_min,
             "target_max": predictor.target_max,
             "feature_centers": dict(predictor.feature_centers),
+            "defense_center_gaps": dict(predictor.defense_center_gaps),
         }
 
     @staticmethod
@@ -760,3 +785,4 @@ class PredictedPerformanceOptimizer:
         predictor.target_min = state["target_min"]
         predictor.target_max = state["target_max"]
         predictor.feature_centers = dict(state["feature_centers"])
+        predictor.defense_center_gaps = dict(state["defense_center_gaps"])

@@ -315,6 +315,13 @@ class PerformancePredictor:
         # rows they were fitted on, so a coefficient moves predictions with
         # the context and never the level (which belongs to the rating).
         self.feature_centers: dict[str, float] = {}
+        # A split rating scores its defense side with the same terms, but a
+        # rating-state term there reads the other population's states (the
+        # opposing offense, not the opposing defense). Its fit centers it on
+        # each side's own population: the gap center(offense rows) -
+        # center(defense rows) per term moves the defense side's intercept by
+        # coefficient * gap, so a coefficient never moves either side's level.
+        self.defense_center_gaps: dict[str, float] = {}
 
         if (
             self.min_prediction is not None
@@ -341,6 +348,14 @@ class PerformancePredictor:
         )
 
     @property
+    def uncentered_defense_intercept(self) -> float:
+        """The intercept of the defense side's predictions on the raw context values."""
+        return self.uncentered_intercept + sum(
+            coefficient * self.defense_center_gaps.get(feature, 0.0)
+            for feature, coefficient in self.coefficients.items()
+        )
+
+    @property
     def coef(self) -> float:
         if len(self.coefficients) != 1:
             raise ValueError("coef is only defined when exactly one coefficient is configured")
@@ -348,6 +363,7 @@ class PerformancePredictor:
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         state.setdefault("feature_centers", {})
+        state.setdefault("defense_center_gaps", {})
         self.__dict__.update(state)
         self.validate_state()
 

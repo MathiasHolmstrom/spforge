@@ -51,3 +51,14 @@
   level, so its fit stayed far too weak (NBA usage teammate context: −1.09
   uncentered, −4.03 centered). Fixed offsets (an environment at coefficient 1,
   not in `fit_features`) are not centered: they carry the level on purpose.
+- In a split rating the defense side is scored with the same coefficients, but
+  a rating-state term there reads the other population (block rate: the
+  offense side's opponent term reads the shooters' gets-blocked states, the
+  defense side's reads the blockers' block-rate states). A free rating-state
+  term is centered on each side's own rows: the defense intercept is the
+  offense intercept + coefficient · (offense center − defense center)
+  (`PerformancePredictor.defense_center_gaps`). With one shared center a free
+  coefficient shifted every defense expectation by β·(gap), the defense states
+  drifted to re-level, and the replayed fit was penalised for that drift
+  instead of judged on the term (NBA block-2P: opponent .239 at a −.23
+  defense-side level miss, see spforge 0.13.29).

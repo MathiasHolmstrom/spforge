@@ -1,5 +1,5 @@
 {
- "version": "0.13.25",
+ "version": "0.13.30",
  "classes": {
   "spforge.data_structures.ColumnNames": [
    "defense_participation_weight",
@@ -176,6 +176,7 @@
   ],
   "spforge.ratings.performance_calibration.PerformancePredictorFittedState": [
    "coefficients",
+   "defense_center_gaps",
    "diagnostics",
    "feature_centers",
    "fit_features",
@@ -219,6 +220,7 @@
   "spforge.ratings.player_performance_predictor.PerformancePredictor": [
    "_target_model_explicit",
    "coefficients",
+   "defense_center_gaps",
    "feature_centers",
    "fit_features",
    "fit_intercept",
