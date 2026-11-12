@@ -3823,12 +3823,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                         "__day_number",
                         cn.match_id,
                         cn.team_id,
+                        cn.player_id,
                     ]
                 )
                 .drop(update_start_day_col)
             )
         else:
-            work_df = work_df.sort(["__day_number", cn.match_id, cn.team_id])
+            work_df = work_df.sort(["__day_number", cn.match_id, cn.team_id, cn.player_id])
         columns = work_df.to_dict(as_series=False)
         row_indices = columns[row_index_col]
         player_values = columns[cn.player_id]
@@ -4227,6 +4228,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     "__day_number",
                     match_code_col,
                     team_code_col,
+                    player_code_col,
                 ]
             )
             .drop(update_start_day_col)
@@ -4469,6 +4471,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     "__day_number",
                     match_code_col,
                     team_code_col,
+                    player_code_col,
                 ]
             )
             .drop(update_start_day_col)
@@ -5551,24 +5554,19 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         # Ratings live on the score scale: a start is the target mean mapped
         # through the target model's link (identity for a linear target).
         overall_mean = self._start_score(
-            float(valid.select(pl.col(performance_column).mean()).item()), valid.height
+            float(np.mean(valid[performance_column].to_numpy())), valid.height
         )
         generator.default_start_rating = overall_mean
         start_population = self._start_population_column
         if start_population and start_population in valid.columns:
-            league_means = (
-                valid.group_by(start_population)
-                .agg(
-                    pl.col(performance_column).mean().alias("__performance_mean"),
-                    pl.len().alias("__performance_rows"),
-                )
-                .iter_rows(named=True)
-            )
+            # Polars' parallel reductions partition by its process-wide pool.
+            # Reduce each canonically ordered population with NumPy instead.
+            populations = valid.partition_by(start_population, maintain_order=True)
             generator.league_ratings = {
-                row[start_population]: self._start_score(
-                    float(row["__performance_mean"]), int(row["__performance_rows"])
+                population[start_population][0]: self._start_score(
+                    float(np.mean(population[performance_column].to_numpy())), population.height
                 )
-                for row in league_means
+                for population in populations
             }
         else:
             generator.league_ratings = {None: overall_mean}

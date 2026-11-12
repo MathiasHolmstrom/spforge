@@ -2,6 +2,11 @@
 
 - Process updates chronologically and keep actual and predicted performance on
   their documented scales.
+- Equal declared rating fits over the same observation rows must produce
+  identical numerical state within the pinned environment. Canonicalize
+  calibration observations and chronological replay participants before any
+  reduction, use deterministic fit reductions, and limit BLAS within the
+  owning fit. Do not round results or weaken equality checks.
 - `future_transform()` must read fitted rating state without mutating it.
 - Keep offense/defense semantics explicit, including any inversion of defensive
   performance.

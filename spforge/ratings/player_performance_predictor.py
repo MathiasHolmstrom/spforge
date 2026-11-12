@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 import narwhals.stable.v2 as nw
 import numpy as np
+from threadpoolctl import threadpool_limits
 
 DEFAULT_RATING_DIFFERENCE_COEF = 0.005757
 DEFAULT_REFERENCE_RATING_COEF = 0.0015
@@ -447,6 +448,7 @@ class PerformancePredictor:
                 "Performance predictor state is missing its fitted finite reference rating; rebuild"
             )
 
+    @threadpool_limits.wrap(limits=1, user_api="blas")
     def fit(self, df: Any, target_column: str) -> PerformancePredictor:
         self.validate_state()
         nw_df = df if hasattr(df, "implementation") else nw.from_native(df)

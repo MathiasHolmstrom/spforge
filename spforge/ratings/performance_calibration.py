@@ -398,7 +398,9 @@ def calibration_source_identity(frame, names: ColumnNames, columns: list[str]):
     normalized = source.with_columns(dates.alias(names.start_date)).sort(list(keys))
     buffer = BytesIO()
     normalized.write_ipc(buffer)
-    return source, {
+    # The identity and the fit must describe the same numerical row order.
+    # Keep the caller's date representation; only the identity normalizes it.
+    return source.sort(list(keys)).rechunk(), {
         "source_sha256": hashlib.sha256(buffer.getvalue()).hexdigest(),
         "source_start_ns": dates.min(),
         "source_end_ns": dates.max(),

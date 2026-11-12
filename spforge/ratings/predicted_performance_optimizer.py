@@ -8,6 +8,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 import numpy as np
 from narwhals.typing import IntoFrameT
 from scipy.optimize import minimize
+from threadpoolctl import threadpool_limits
 
 from spforge.ratings._compiled_performance_predictor import NonPositiveLogPredictionError
 from spforge.ratings._player_rating import PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES
@@ -113,6 +114,7 @@ class PredictedPerformanceOptimizer:
         if self.sample_target != "offense":
             raise ValueError("Only offense predicted performance optimization is supported")
 
+    @threadpool_limits.wrap(limits=1, user_api="blas")
     def optimize(self, df: IntoFrameT) -> PredictedPerformanceOptimizationResult:
         coefficient_fit_generator = getattr(
             self.rating_generator,
