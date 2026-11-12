@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import copy
 import math
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -71,6 +74,11 @@ class PreparedPredictionSampleBatchCollector(PredictionSampleBatchCollector, Pro
         intercept: float,
     ) -> float: ...
 
+    def _replayed_offense_samples_with_fixed_performance_predictor(
+        self,
+        _prepared_input: Any,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]: ...
+
 
 @dataclass
 class PredictedPerformanceOptimizationResult:
@@ -95,7 +103,11 @@ class PredictedPerformanceOptimizer:
         loss: OptimizerLoss = "weighted_mse",
         fit_features: list[str] | None = None,
         fit_intercept: bool = True,
+        replay_workers: int = 1,
     ):
+        """``replay_workers`` threads evaluate a finite-difference gradient's
+        replays concurrently, each on its own copy of the working generator and
+        prepared input. The replays and their loss are the same at any count."""
         if loss not in {"weighted_mse", "binomial"}:
             raise ValueError("loss must be 'weighted_mse' or 'binomial'")
         self.rating_generator = rating_generator
@@ -107,6 +119,9 @@ class PredictedPerformanceOptimizer:
             max_iterations if max_iterations is not None else self._default_max_iterations(loss)
         )
         self.sample_target = sample_target
+        self.replay_workers = int(replay_workers)
+        if self.replay_workers < 1:
+            raise ValueError("replay_workers must be positive")
         if self.l2_penalty < 0:
             raise ValueError("l2_penalty must be non-negative")
         if self.max_iterations < 1:
@@ -279,16 +294,23 @@ class PredictedPerformanceOptimizer:
         # reaches the optimum of a derivative-free search in a fraction of its
         # replays.
         evaluated: dict[bytes, float] = {}
+        # A gradient's replays run on worker threads, each replaying on its own
+        # copy (a replay writes its coefficients into the generator); the
+        # calling thread replays on the working generator.
+        replica = threading.local()
 
         def objective(values: np.ndarray) -> float:
             key = np.asarray(values, dtype=np.float64).tobytes()
             if key in evaluated:
                 return evaluated[key]
+            generator, prepared = getattr(
+                replica, "pair", (working_generator, prepared_sample_input)
+            )
             resolved_coefficients, resolved_intercept = unpack(values)
             try:
                 loss = self._replayed_loss(
-                    working_generator=working_generator,
-                    prepared_sample_input=prepared_sample_input,
+                    working_generator=generator,
+                    prepared_sample_input=prepared,
                     feature_names=feature_names,
                     coefficient_values=resolved_coefficients,
                     intercept=resolved_intercept,
@@ -326,15 +348,33 @@ class PredictedPerformanceOptimizer:
             if math.isfinite(initial_loss := loss_history[-1]) and initial_loss > 0.0
             else 1.0
         )
-        result = minimize(
-            lambda values: objective(values) / scale,
-            initial_values,
-            method="L-BFGS-B",
-            jac="2-point",
-            bounds=self._stable_bounds(feature_names, coefficient_values, free_coefficient_indices),
-            callback=record_accepted,
-            options={"maxiter": self.max_iterations, "ftol": 1e-7, "gtol": 1e-5},
-        )
+        options: dict[str, Any] = {"maxiter": self.max_iterations, "ftol": 1e-7, "gtol": 1e-5}
+        with ExitStack() as stack:
+            n_workers = min(self.replay_workers, len(initial_values))
+            if n_workers > 1:
+                replicas = [
+                    (copy.deepcopy(working_generator), copy.deepcopy(prepared_sample_input))
+                    for _ in range(n_workers)
+                ]
+
+                def adopt_replica() -> None:
+                    replica.pair = replicas.pop()
+
+                pool = stack.enter_context(
+                    ThreadPoolExecutor(max_workers=n_workers, initializer=adopt_replica)
+                )
+                options["workers"] = pool.map
+            result = minimize(
+                lambda values: objective(values) / scale,
+                initial_values,
+                method="L-BFGS-B",
+                jac="2-point",
+                bounds=self._stable_bounds(
+                    feature_names, coefficient_values, free_coefficient_indices
+                ),
+                callback=record_accepted,
+                options=options,
+            )
         final_loss = float(result.fun) * scale
         if not math.isfinite(final_loss):
             raise ValueError("Coefficient fit ended at a non-finite replayed loss")
@@ -522,13 +562,25 @@ class PredictedPerformanceOptimizer:
                 coefficient_values=coefficient_values,
                 intercept=intercept,
             )
-        loss, _, _ = self._evaluate(
-            working_generator=working_generator,
-            prepared_sample_input=prepared_sample_input,
-            coefficients=dict(zip(feature_names, coefficient_values.tolist(), strict=True)),
-            intercept=intercept,
+        # The binomial loss reads the samples' predictions, targets and
+        # weights only, so the replay skips the batch's feature matrix.
+        self._install_pass_coefficients(
+            working_generator,
+            dict(zip(feature_names, coefficient_values.tolist(), strict=True)),
+            intercept,
         )
-        return loss
+        working_generator.enable_prediction_sample_batch_collection(
+            True,
+            sample_target=self.sample_target,
+        )
+        predictions, targets, weights = (
+            working_generator._replayed_offense_samples_with_fixed_performance_predictor(
+                prepared_sample_input
+            )
+        )
+        if not targets.size:
+            raise ValueError("No predicted performance samples were collected")
+        return self._binomial_loss(predictions, targets, weights)
 
     def _evaluate_prepared_weighted_mse_loss(
         self,
@@ -577,11 +629,7 @@ class PredictedPerformanceOptimizer:
         ):
             raise ValueError("Compiled prepared-array input is required")
         pass_generator = working_generator
-        pass_predictor = self._ensure_performance_predictor(pass_generator)
-        pass_predictor.coefficients = dict(coefficients)
-        pass_predictor.intercept = float(intercept)
-        pass_predictor.fit_features = []
-        pass_predictor._target_model_explicit = False
+        pass_predictor = self._install_pass_coefficients(pass_generator, coefficients, intercept)
         pass_generator.enable_prediction_sample_batch_collection(
             True,
             sample_target=self.sample_target,
@@ -594,6 +642,17 @@ class PredictedPerformanceOptimizer:
         if not sample_batch.targets.size:
             raise ValueError("No predicted performance samples were collected")
         return self._loss(sample_batch), sample_batch, pass_predictor
+
+    def _install_pass_coefficients(
+        self, generator: Any, coefficients: dict[str, float], intercept: float
+    ) -> PerformancePredictor:
+        """Make the generator's predictor replay with these coefficients."""
+        predictor = self._ensure_performance_predictor(generator)
+        predictor.coefficients = dict(coefficients)
+        predictor.intercept = float(intercept)
+        predictor.fit_features = []
+        predictor._target_model_explicit = False
+        return predictor
 
     @staticmethod
     def _ensure_sample_collector(rating_generator: Any) -> PredictionSampleCollector:
@@ -639,19 +698,23 @@ class PredictedPerformanceOptimizer:
             float(np.sum(samples.weights * error * error) / weight_sum) if weight_sum else math.inf
         )
 
+    @classmethod
+    def _batch_binomial_loss(cls, samples: PredictedPerformanceSampleBatch) -> float:
+        return cls._binomial_loss(samples.predictions, samples.targets, samples.weights)
+
     @staticmethod
-    def _batch_binomial_loss(samples: PredictedPerformanceSampleBatch) -> float:
-        if bool(np.any((samples.targets < 0.0) | (samples.targets > 1.0))):
+    def _binomial_loss(predictions: np.ndarray, targets: np.ndarray, weights: np.ndarray) -> float:
+        if bool(np.any((targets < 0.0) | (targets > 1.0))):
             raise ValueError("binomial loss requires target rates between 0 and 1")
         predictions = np.clip(
-            samples.predictions,
+            predictions,
             _PROBABILITY_EPSILON,
             1.0 - _PROBABILITY_EPSILON,
         )
-        successes = samples.weights * samples.targets
-        failures = samples.weights * (1.0 - samples.targets)
+        successes = weights * targets
+        failures = weights * (1.0 - targets)
         log_likelihood = successes * np.log(predictions) + failures * np.log(1.0 - predictions)
-        exposure_sum = float(np.sum(samples.weights))
+        exposure_sum = float(np.sum(weights))
         return float(-np.sum(log_likelihood) / exposure_sum) if exposure_sum else math.inf
 
     @staticmethod

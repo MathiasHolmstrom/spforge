@@ -3291,6 +3291,23 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
         return self._prediction_sample_batch
 
+    def _replayed_offense_samples_with_fixed_performance_predictor(
+        self,
+        prepared_input: EncodedPredictionSampleInput,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The predictions, targets and weights of a prediction sample batch's
+        rows (in its order), without building its feature matrix."""
+        if self._prediction_sample_target != "offense":
+            raise ValueError("Only offense prediction sample collection is supported")
+        kernel_result = self._run_prepared_historical_rating_kernel(prepared_input)
+        weights = prepared_input.participation_weight
+        kept = prepared_input.performance_valid & np.isfinite(weights) & (weights > 0.0)
+        return (
+            kernel_result.predicted_offense[kept],
+            prepared_input.performance[kept],
+            weights[kept],
+        )
+
     def _run_prepared_historical_rating_kernel(
         self,
         prepared_input: EncodedPredictionSampleInput,

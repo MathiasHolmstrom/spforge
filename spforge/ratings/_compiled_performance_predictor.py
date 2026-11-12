@@ -1711,7 +1711,7 @@ def compiled_predictor_signature(
     )
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _build_prediction_sample_arrays(
     feature_ids: np.ndarray,
     reference_rating: float,
@@ -2686,7 +2686,8 @@ def _accumulate_side_weighted_mse(
         )
         off_pre = off_ratings[player_index]
         def_pre = def_ratings[player_index]
-        pred_off = _predict_compiled_performance(
+        # The prediction and the step's log-odds share one score evaluation.
+        pred_off_score = _score_compiled_performance(
             feature_ids,
             coefficients,
             off_pre,
@@ -2695,22 +2696,16 @@ def _accumulate_side_weighted_mse(
             extra_values[occurrence_index],
             intercept,
             reference_rating,
+        )
+        pred_off = _prediction_from_score(
+            pred_off_score,
             target_model_id,
             min_prediction,
             max_prediction,
             zero_inflated_probability,
         )
         off_score = (
-            _score_compiled_performance(
-                feature_ids,
-                coefficients,
-                off_pre,
-                team_off_rating,
-                opponent_def_rating,
-                extra_values[occurrence_index],
-                intercept,
-                reference_rating,
-            )
+            pred_off_score
             if arithmetic_log_step
             and target_model_id == 1
             and math.isnan(min_prediction)
@@ -4075,7 +4070,8 @@ def _queue_side_updates(
         )
         off_pre = off_ratings[player_index]
         def_pre = def_ratings[player_index]
-        pred_off = _predict_compiled_performance(
+        # The prediction and the step's log-odds share one score evaluation.
+        pred_off_score = _score_compiled_performance(
             feature_ids,
             coefficients,
             off_pre,
@@ -4084,22 +4080,16 @@ def _queue_side_updates(
             extra_values[occurrence_index],
             intercept,
             reference_rating,
+        )
+        pred_off = _prediction_from_score(
+            pred_off_score,
             target_model_id,
             min_prediction,
             max_prediction,
             zero_inflated_probability,
         )
         off_score = (
-            _score_compiled_performance(
-                feature_ids,
-                coefficients,
-                off_pre,
-                team_off_rating,
-                opponent_def_rating,
-                extra_values[occurrence_index],
-                intercept,
-                reference_rating,
-            )
+            pred_off_score
             if arithmetic_log_step
             and target_model_id == 1
             and math.isnan(min_prediction)
@@ -4155,6 +4145,13 @@ def _queue_side_updates(
             )
         elif defense_prediction_uses_team_mixture:
             pred_def = shared_prediction
+        elif (
+            not use_off_def_split
+            and not math.isnan(team_defense_performance)
+            and performance_valid[occurrence_index]
+        ):
+            # The unsplit defense step below reuses the offense prediction.
+            pred_def = pred_off
         else:
             pred_def = _predict_compiled_performance(
                 feature_ids,
@@ -7818,6 +7815,8 @@ def _feature_value(
     reference_rating: float,
     extra_values: np.ndarray,
 ) -> float:
+    if feature_id >= _EXTRA_FEATURE_OFFSET:
+        return extra_values[feature_id - _EXTRA_FEATURE_OFFSET]
     if feature_id == 0:
         return player_rating
     if feature_id == 1:
@@ -7932,6 +7931,19 @@ def _predict_compiled_performance(
         intercept,
         reference_rating,
     )
+    return _prediction_from_score(
+        score, target_model_id, min_prediction, max_prediction, zero_inflated_probability
+    )
+
+
+@njit(cache=True)
+def _prediction_from_score(
+    score: float,
+    target_model_id: int,
+    min_prediction: float,
+    max_prediction: float,
+    zero_inflated_probability: float,
+) -> float:
     value = _inverse_target_model(score, target_model_id, zero_inflated_probability)
     if not math.isnan(min_prediction):
         value = max(min_prediction, value)
