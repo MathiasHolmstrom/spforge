@@ -1173,6 +1173,34 @@ def test_predicted_performance_optimizer__empty_fit_features_freezes_all_coeffic
     assert result.n_iterations == 1
 
 
+def test_predicted_performance_optimizer__centered_rating_term_starts_at_given_model():
+    gen, df = _build_three_coefficient_optimizer()
+    held = PredictedPerformanceOptimizer(
+        rating_generator=gen, fit_features=[], fit_intercept=False
+    ).optimize(df)
+
+    fitted = PredictedPerformanceOptimizer(
+        rating_generator=gen,
+        fit_features=["opponent_team_rating"],
+        fit_intercept=False,
+        max_iterations=10,
+    ).optimize(df)
+
+    # Centering the opponent term is a reparameterisation: at the given
+    # coefficients the fitted path replays the held model, and a refit from
+    # its own result starts where that fit ended.
+    assert fitted.loss_history[0] == pytest.approx(held.loss_history[0], rel=1e-12)
+    assert fitted.loss_history[-1] <= fitted.loss_history[0]
+
+    refit = PredictedPerformanceOptimizer(
+        rating_generator=fitted.rating_generator,
+        fit_features=["opponent_team_rating"],
+        fit_intercept=False,
+        max_iterations=10,
+    ).optimize(df)
+    assert refit.loss_history[0] == pytest.approx(fitted.loss_history[-1], rel=1e-9)
+
+
 def test_performance_rating_generator__prediction_samples_are_offense_only():
     cn = ColumnNames(
         player_id="pid",

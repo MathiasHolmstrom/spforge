@@ -247,6 +247,15 @@ class PredictedPerformanceOptimizer:
             predictor=predictor,
             free_coefficient_indices=free_coefficient_indices,
         )
+        # The given intercept is on the raw terms (a fitted result folds these
+        # centers into its intercept). A held intercept moves by
+        # coefficient * center, so the search starts at the model it was given
+        # and holds that model's level. A fitted intercept searches the level
+        # itself: the centers only reparameterise its search.
+        if not self.fit_intercept:
+            for name in added_centers:
+                intercept += coefficients[name] * predictor.feature_centers[name]
+            predictor.intercept = float(intercept)
         best_predictor_state = self._copy_predictor_state(predictor)
         initial_values = coefficient_values[free_coefficient_indices]
         if self.fit_intercept:
@@ -426,9 +435,11 @@ class PredictedPerformanceOptimizer:
         rating without an intercept, its coefficient would also move the
         level, which the rating owns, so the replayed fit could not use it.
         Each such term is centered at its weighted mean on the replayed fit
-        rows at the given coefficients while the fit searches; the fitted
-        result folds these centers into its intercept (returned: their names),
-        because the owning fit recomputes centers only for columns.
+        rows at the given coefficients while the fit searches; the caller
+        moves the given (raw-term) intercept by the same amount, and the
+        fitted result folds these centers back into its intercept (returned:
+        their names), because the owning fit recomputes centers only for
+        columns.
         """
         names = tuple(predictor.coefficients)
         missing = [
