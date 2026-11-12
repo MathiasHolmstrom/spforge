@@ -125,6 +125,18 @@ def test_learned_level_offset_on_a_logistic_target_tracks_a_share_drift():
     assert abs(on - 1.0) < abs(off - 1.0) / 2
 
 
+def test_a_logistic_level_whose_outcomes_are_all_one_keeps_every_share_inside_zero_one():
+    # Players at a share of 1 every game drive their level's offset without bound;
+    # each expectation stays a finite share strictly below 1 (never rounded onto 1).
+    history = _history(days=300).with_columns(
+        pl.when(pl.col("low")).then(pl.col("rate")).otherwise(1.0).alias("rate")
+    )
+    out = _generator(rate=0.5, target_model="logistic").fit_transform(history)
+    expected = out[_expected(out)].to_numpy()
+    assert np.isfinite(expected).all()
+    assert ((expected > 0.0) & (expected < 1.0)).all()
+
+
 def test_the_offset_requires_a_log_or_logistic_target_and_valid_settings():
     with pytest.raises(ValueError, match="requires a log or logistic target"):
         _generator(rate=0.01, target_model="linear").fit_transform(_history(days=5))

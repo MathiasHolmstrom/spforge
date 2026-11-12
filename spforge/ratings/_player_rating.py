@@ -48,6 +48,7 @@ from spforge.ratings._compiled_performance_predictor import (
     HistoricalRatingKernelResult,
     MatchSideSpans,
     StartPoolArrays,
+    _logistic_share_step,
     _start_mean_scale,
     build_match_side_spans,
     build_prediction_sample_arrays,
@@ -193,6 +194,22 @@ _RATING_UPDATE_RELATION_MODE_IDS = {
 }
 
 
+# The shares nearest 0 and 1 that a double holds: a finite log-odds is a share
+# strictly inside (0, 1), never rounded onto 0 or 1 (structural: float encoding).
+_MIN_SHARE = float(np.nextafter(0.0, 1.0))
+_MAX_SHARE = float(np.nextafter(1.0, 0.0))
+
+
+@njit(cache=True)
+def _share_of_score(score: float) -> float:
+    if score >= 0.0:
+        share = 1.0 / (1.0 + math.exp(-score))
+    else:
+        odds = math.exp(score)
+        share = odds / (1.0 + odds)
+    return min(max(share, _MIN_SHARE), _MAX_SHARE)
+
+
 @njit(cache=True)
 def _expectation_level_offset_pass(
     order: np.ndarray,
@@ -209,9 +226,12 @@ def _expectation_level_offset_pass(
 ) -> np.ndarray:
     """``logistic``: the offset is on the log-odds and a row moves its level's
     expected share ``rate * weight`` of the way to the observed share (the
-    share-space step of ``arithmetic_log_step``), whose fixed point is the
-    level's mean outcome. Otherwise the offset is on the log rate."""
+    rating's own share-space step, ``_logistic_share_step``, taken on the
+    log-odds so a share within float precision of 0 or 1 moves exactly),
+    whose fixed point is the level's mean outcome. Otherwise the offset is on
+    the log rate."""
     adjusted = raw.copy()
+    scores = np.zeros(raw.shape[0], dtype=np.float64)
     n = order.shape[0]
     start = 0
     while start < n:
@@ -222,8 +242,8 @@ def _expectation_level_offset_pass(
             i = order[k]
             if positive[i]:
                 if logistic:
-                    score = math.log(raw[i]) - math.log1p(-raw[i]) + offsets[levels[i]]
-                    adjusted[i] = 1.0 / (1.0 + math.exp(-score))
+                    scores[i] = math.log(raw[i]) - math.log1p(-raw[i]) + offsets[levels[i]]
+                    adjusted[i] = _share_of_score(scores[i])
                 else:
                     adjusted[i] = raw[i] * math.exp(offsets[levels[i]])
         for k in range(start, stop):
@@ -231,10 +251,7 @@ def _expectation_level_offset_pass(
             if update[i]:
                 expected = adjusted[i]
                 if logistic:
-                    target = expected + rate * weight[i] * (outcome[i] - expected)
-                    move = (math.log(target) - math.log1p(-target)) - (
-                        math.log(expected) - math.log1p(-expected)
-                    )
+                    move = _logistic_share_step(outcome[i], scores[i], rate * weight[i])
                 else:
                     move = rate * weight[i] * (outcome[i] / expected - 1.0)
                     if outcome[i] > expected:
