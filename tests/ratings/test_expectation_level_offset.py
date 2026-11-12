@@ -113,9 +113,23 @@ def test_an_expectation_uses_only_earlier_dates_and_future_rows_never_learn():
     np.testing.assert_array_equal(generator._expectation_level_offsets, offsets)
 
 
-def test_the_offset_requires_a_log_target_and_valid_settings():
-    with pytest.raises(ValueError, match="requires a log target"):
+def test_learned_level_offset_on_a_logistic_target_tracks_a_share_drift():
+    def late_low(rate: float) -> float:
+        generator = _generator(rate, target_model="logistic")
+        out = generator.fit_transform(_history())
+        return _late_low_expected_over_true(out)
+
+    off, on = late_low(0.0), late_low(0.01)
+    # The offset moves the expected share on the log-odds; it stays a share.
+    assert off < 0.9
+    assert abs(on - 1.0) < abs(off - 1.0) / 2
+
+
+def test_the_offset_requires_a_log_or_logistic_target_and_valid_settings():
+    with pytest.raises(ValueError, match="requires a log or logistic target"):
         _generator(rate=0.01, target_model="linear").fit_transform(_history(days=5))
+    with pytest.raises(ValueError, match="below 1 on a logistic target"):
+        _generator(rate=1.0, target_model="logistic").fit_transform(_history(days=5))
     with pytest.raises(ValueError, match="nonnegative"):
         _generator(rate=-0.1)
     with pytest.raises(ValueError, match="at least 2"):

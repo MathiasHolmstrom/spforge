@@ -205,7 +205,12 @@ def _expectation_level_offset_pass(
     update: np.ndarray,
     offsets: np.ndarray,
     rate: float,
+    logistic: bool,
 ) -> np.ndarray:
+    """``logistic``: the offset is on the log-odds and a row moves its level's
+    expected share ``rate * weight`` of the way to the observed share (the
+    share-space step of ``arithmetic_log_step``), whose fixed point is the
+    level's mean outcome. Otherwise the offset is on the log rate."""
     adjusted = raw.copy()
     n = order.shape[0]
     start = 0
@@ -216,14 +221,24 @@ def _expectation_level_offset_pass(
         for k in range(start, stop):
             i = order[k]
             if positive[i]:
-                adjusted[i] = raw[i] * math.exp(offsets[levels[i]])
+                if logistic:
+                    score = math.log(raw[i]) - math.log1p(-raw[i]) + offsets[levels[i]]
+                    adjusted[i] = 1.0 / (1.0 + math.exp(-score))
+                else:
+                    adjusted[i] = raw[i] * math.exp(offsets[levels[i]])
         for k in range(start, stop):
             i = order[k]
             if update[i]:
                 expected = adjusted[i]
-                move = rate * weight[i] * (outcome[i] / expected - 1.0)
-                if outcome[i] > expected:
-                    move = min(move, math.log(outcome[i] / expected))
+                if logistic:
+                    target = expected + rate * weight[i] * (outcome[i] - expected)
+                    move = (math.log(target) - math.log1p(-target)) - (
+                        math.log(expected) - math.log1p(-expected)
+                    )
+                else:
+                    move = rate * weight[i] * (outcome[i] / expected - 1.0)
+                    if outcome[i] > expected:
+                        move = min(move, math.log(outcome[i] / expected))
                 offsets[levels[i]] += move
         start = stop
     return adjusted
@@ -959,7 +974,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     def _with_expectation_level_offset(
         self, df: pl.DataFrame, *, learn: bool, fresh: bool
     ) -> pl.DataFrame:
-        """The emitted expectation times its level's chronologically learned offset.
+        """The emitted expectation moved by its level's chronologically learned offset.
+
+        A log target multiplies the expected rate by exp(offset); a logistic
+        target adds the offset to the expected share's log-odds.
 
         Rows are taken in date order; a date's rows are all emitted before any
         of its outcomes update the offsets, so an expectation only uses
@@ -970,8 +988,15 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         rate = float(getattr(self, "expectation_level_offset_rate", 0.0))
         if rate <= 0.0:
             return df
-        if self._performance_predictor.target_model_name != "log":
-            raise ValueError("expectation_level_offset_rate requires a log target model")
+        target_model = self._performance_predictor.target_model_name
+        if target_model not in ("log", "logistic"):
+            raise ValueError(
+                "expectation_level_offset_rate requires a log or logistic target model"
+            )
+        logistic = target_model == "logistic"
+        if logistic and rate >= 1.0:
+            # A full step would land a 0 or 1 share on an infinite log-odds.
+            raise ValueError("expectation_level_offset_rate must be below 1 on a logistic target")
         expectation_columns = [
             column
             for column in (self.PLAYER_PRED_PERF_COL, self.PLAYER_EXPECTED_PERF_COL)
@@ -991,6 +1016,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             // 86_400_000_000_000
         )
         positive = np.isfinite(raw) & (raw > 0.0)
+        if logistic:
+            positive &= raw < 1.0
         if fresh:
             self._expectation_level_edges = None
             self._expectation_level_offsets = None
@@ -1014,6 +1041,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             outcome = df.get_column(self.performance_column).cast(pl.Float64).to_numpy()
             weight = self._expectation_level_update_weight(df)
             update = positive & np.isfinite(outcome) & (outcome >= 0.0) & (weight > 0.0)
+            if logistic:
+                update &= outcome <= 1.0
         else:
             outcome = np.zeros(df.height, dtype=np.float64)
             weight = np.zeros(df.height, dtype=np.float64)
@@ -1021,7 +1050,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         order = np.argsort(day, kind="stable").astype(np.int64)
         offsets = self._expectation_level_offsets.copy()
         adjusted = _expectation_level_offset_pass(
-            order, day, raw, positive, levels, outcome, weight, update, offsets, rate
+            order, day, raw, positive, levels, outcome, weight, update, offsets, rate, logistic
         )
         self._expectation_level_offsets = offsets
         return df.with_columns(pl.Series(column, adjusted) for column in expectation_columns)
