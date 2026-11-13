@@ -172,9 +172,10 @@ class PredictedPerformanceOptimizer:
                     [coefficients[feature] for feature in feature_names],
                     dtype=np.float64,
                 )
-                loss = self._evaluate_prepared_weighted_mse_loss(
+                loss = self._replayed_loss(
                     working_generator=working_generator,
                     prepared_sample_input=prepared_sample_input,
+                    feature_names=feature_names,
                     coefficient_values=coefficient_values,
                     intercept=intercept,
                 )
@@ -616,15 +617,20 @@ class PredictedPerformanceOptimizer:
         intercept: float,
     ) -> float:
         """The loss of a complete chronological replay with these coefficients steering every update."""
-        if self.loss == "weighted_mse":
+        # The weighted MSE loss kernel carries no team entity; a rating with
+        # one replays fully, as the binomial loss does, and scores the same
+        # samples' weighted squared error.
+        if self.loss == "weighted_mse" and not getattr(
+            working_generator, "team_entity_enabled", False
+        ):
             return self._evaluate_prepared_weighted_mse_loss(
                 working_generator=working_generator,
                 prepared_sample_input=prepared_sample_input,
                 coefficient_values=coefficient_values,
                 intercept=intercept,
             )
-        # The binomial loss reads the samples' predictions, targets and
-        # weights only, so the replay skips the batch's feature matrix.
+        # The loss reads the samples' predictions, targets and weights only,
+        # so the replay skips the batch's feature matrix.
         self._install_pass_coefficients(
             working_generator,
             dict(zip(feature_names, coefficient_values.tolist(), strict=True)),
@@ -641,6 +647,10 @@ class PredictedPerformanceOptimizer:
         )
         if not targets.size:
             raise ValueError("No predicted performance samples were collected")
+        if self.loss == "weighted_mse":
+            weight_sum = float(np.sum(weights))
+            error = predictions - targets
+            return float(np.sum(weights * error * error) / weight_sum) if weight_sum else math.inf
         return self._binomial_loss(predictions, targets, weights)
 
     def _evaluate_prepared_weighted_mse_loss(
