@@ -18,11 +18,18 @@ is exactly one of:
    configuration (wrong result, crash, leak, broken contract, or a formula
    that contradicts its own documented meaning), so every rating wants the
    fix. If any configuration could reasonably prefer the old behaviour, it is
-   a modelling choice and therefore a tunable addition (1). A correctness fix
-   may change existing outputs; the commit message names it as one and
-   carries the evidence (the defect shown on a failing case or real data). It
-   reaches served models only through a retrain and the orchestrator's
-   release process, never by assuming the refit is neutral.
+   a modelling choice and therefore a tunable addition (1). The commit
+   message names it as one and carries the evidence (the defect shown on a
+   failing case or real data). A fix that changes any configuration's output
+   still lands as a per-configuration switch whose default reproduces
+   today's output exactly, like a tunable addition (human rule, 2026-11-13:
+   "a release changes only its own unit; rebuilding everything is a last
+   resort"). Each rating adopts it by turning the switch on in its own
+   release, judged on its own metric, so a version bump never moves every
+   rating at once. Once every rating has adopted it, the default may flip and
+   the old path be deleted, in a release whose output is unchanged. A fix
+   that changes no output (crash, leak, pure reparameterisation) needs no
+   switch.
 
    Example: centering fitted context terms (fc67f26). With an intercept it is
    a pure reparameterisation (identical predictions); without one, an
