@@ -137,9 +137,18 @@ def test_a_logistic_level_whose_outcomes_are_all_one_keeps_every_share_inside_ze
     assert ((expected > 0.0) & (expected < 1.0)).all()
 
 
-def test_the_offset_requires_a_log_or_logistic_target_and_valid_settings():
-    with pytest.raises(ValueError, match="requires a log or logistic target"):
-        _generator(rate=0.01, target_model="linear").fit_transform(_history(days=5))
+def test_learned_level_offset_on_a_linear_target_tracks_a_level_drift():
+    def late_low(rate: float) -> float:
+        return _late_low_expected_over_true(
+            _generator(rate, target_model="linear").fit_transform(_history())
+        )
+
+    off, on = late_low(0.0), late_low(0.01)
+    # The offset is added in target units and learns the level the rating misses.
+    assert abs(on - 1.0) < abs(off - 1.0) / 2
+
+
+def test_the_offset_requires_valid_settings():
     with pytest.raises(ValueError, match="below 1 on a logistic target"):
         _generator(rate=1.0, target_model="logistic").fit_transform(_history(days=5))
     with pytest.raises(ValueError, match="nonnegative"):
