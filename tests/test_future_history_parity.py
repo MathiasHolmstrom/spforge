@@ -164,6 +164,15 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[pl.DataFrame], pl.DataFra
         lambda f: f,
         True,
     ),
+    "player_team_entity": (
+        _player_rating(
+            {"start_rating_group": "group"},
+            team_entity_prior_strength=2.0,
+            team_entity_max_weight=10.0,
+        ),
+        lambda f: f,
+        True,
+    ),
     "team_rating": (_team_rating, _team_rows, True),
     "lag": (
         lambda: LagTransformer(features=["perf"], lag_length=2, granularity=["player"]),

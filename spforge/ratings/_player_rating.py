@@ -48,6 +48,7 @@ from spforge.ratings._compiled_performance_predictor import (
     HistoricalRatingKernelResult,
     MatchSideSpans,
     StartPoolArrays,
+    TeamEntityArrays,
     _logistic_share_step,
     _start_mean_scale,
     build_match_side_spans,
@@ -2183,6 +2184,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_transition_shift_column: str | None = None,
         rating_transition_shifts: dict[str, float] | None = None,
         defense_rating_transition_shifts: dict[str, float] | None = None,
+        team_entity_prior_strength: float | None = None,
+        team_entity_max_weight: float | None = None,
+        team_entity_reversion_retention: float = 1.0,
         calibrate_offset_residual: bool = False,
         calibration_state: PerformanceRatingCalibration | None = None,
         selection_evidence: PerformanceRatingSelectionEvidence | None = None,
@@ -2372,6 +2376,26 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._array_period_reversion_state: EncodedPeriodReversionState | None = None
         self._rating_reversion_period_codes: dict[Any, int] = {}
         self._rating_reversion_future_inference = False
+        # The team entity (off when team_entity_prior_strength is None): a
+        # component every player on a team shares, learned from all of that
+        # team's outcomes beyond its players' own ratings. A match of
+        # participation W moves it W / (accumulated participation +
+        # prior_strength + W) of the way along its players' mean residual; the
+        # accumulated participation is capped at team_entity_max_weight (its
+        # memory) and a new reversion period keeps
+        # team_entity_reversion_retention of it.
+        self.team_entity_prior_strength = (
+            None if team_entity_prior_strength is None else float(team_entity_prior_strength)
+        )
+        self.team_entity_max_weight = (
+            None if team_entity_max_weight is None else float(team_entity_max_weight)
+        )
+        self.team_entity_reversion_retention = float(team_entity_reversion_retention)
+        self._validate_team_entity_config()
+        self._team_entity_index: dict[Any, int] = {}
+        self._team_entity_state: tuple[np.ndarray, np.ndarray, np.ndarray] = (
+            TeamEntityArrays.new_state(0)
+        )
         self.rating_update_propagation_strength = float(rating_update_propagation_strength)
         self.rating_update_propagation_decay = float(rating_update_propagation_decay)
         self.rating_update_propagation_iterations = int(rating_update_propagation_iterations)
@@ -2431,6 +2455,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state.setdefault("expectation_level_offset_bins", 10)
         state.setdefault("_expectation_level_edges", None)
         state.setdefault("_expectation_level_offsets", None)
+        # Saved before the team entity existed: off.
+        state.setdefault("team_entity_prior_strength", None)
+        state.setdefault("team_entity_max_weight", None)
+        state.setdefault("team_entity_reversion_retention", 1.0)
+        state.setdefault("_team_entity_index", {})
+        state.setdefault("_team_entity_state", TeamEntityArrays.new_state(0))
         super().__setstate__(state)
         required = {
             "_calibration_state",
@@ -2871,9 +2901,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     @property
     def rating_reversion_enabled(self) -> bool:
         # Period transitions are tracked whenever they can change a rating:
-        # reversion toward the lookback anchor or a declared transition shift.
+        # reversion toward the lookback anchor, a declared transition shift or
+        # the team entity's own reversion.
         return (
-            self.rating_reversion_retention < 1.0 or self.rating_transition_shift_column is not None
+            self.rating_reversion_retention < 1.0
+            or self.rating_transition_shift_column is not None
+            or getattr(self, "team_entity_reversion_retention", 1.0) < 1.0
         )
 
     @property
@@ -3504,6 +3537,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 prepared_input.side_leagues, (), state.off_ratings.shape[0]
             )[0],
             **self._defense_context_kernel_kwargs(prepared_input=prepared_input),
+            team_entity=self._fresh_team_entity_arrays(prepared_input.spans.side_team_codes),
         )
         return self._run_historical_rating_kernel(**kwargs)
 
@@ -3709,6 +3743,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         coefficient_values: np.ndarray,
         intercept: float,
     ) -> float:
+        self._require_no_team_entity("the weighted MSE loss kernel")
         self._ensure_compiled_performance_predictor()
         state = self._new_encoded_rating_state(prepared_input.n_players)
         reversion_state = self._new_period_reversion_state(prepared_input.n_players)
@@ -3798,6 +3833,104 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._array_period_reversion_state = None
         self._rating_reversion_period_codes = {}
         self._player_current_leagues = {}
+        self._team_entity_index = {}
+        self._team_entity_state = TeamEntityArrays.new_state(0)
+
+    @property
+    def team_entity_enabled(self) -> bool:
+        return getattr(self, "team_entity_prior_strength", None) is not None
+
+    def _validate_team_entity_config(self) -> None:
+        if self.team_entity_prior_strength is None:
+            if (
+                self.team_entity_max_weight is not None
+                or self.team_entity_reversion_retention != 1.0
+            ):
+                raise ValueError(
+                    "team_entity_max_weight and team_entity_reversion_retention need a team entity "
+                    "(team_entity_prior_strength)"
+                )
+            return
+        if not (
+            math.isfinite(self.team_entity_prior_strength) and self.team_entity_prior_strength > 0.0
+        ):
+            raise ValueError("team_entity_prior_strength must be finite and positive")
+        if self.team_entity_max_weight is not None and not self.team_entity_max_weight > 0.0:
+            raise ValueError("team_entity_max_weight must be positive")
+        if not 0.0 < self.team_entity_reversion_retention <= 1.0:
+            raise ValueError("team_entity_reversion_retention must be in (0, 1]")
+        if self.team_entity_reversion_retention < 1.0 and not self.rating_reversion_configured:
+            raise ValueError(
+                "team_entity_reversion_retention below 1 needs reversion periods "
+                "(rating_reversion_period_column or rating_reversion_period_start_month)"
+            )
+
+    def _team_entity_arrays(self, side_team_ids: Sequence[Any]) -> TeamEntityArrays | None:
+        """The persistent team entity state, grown for new teams, with each side's index."""
+        if not self.team_entity_enabled:
+            return None
+        index = self._team_entity_index
+        side_team_entity = np.empty(len(side_team_ids), dtype=np.int64)
+        for side, team_id in enumerate(side_team_ids):
+            if team_id is None:
+                side_team_entity[side] = -1
+                continue
+            key = str(team_id)
+            if key not in index:
+                index[key] = len(index)
+            side_team_entity[side] = index[key]
+        values, weights, periods = self._team_entity_state
+        if values.shape[0] < len(index):
+            new_values, new_weights, new_periods = TeamEntityArrays.new_state(len(index))
+            new_values[: values.shape[0]] = values
+            new_weights[: weights.shape[0]] = weights
+            new_periods[: periods.shape[0]] = periods
+            self._team_entity_state = (new_values, new_weights, new_periods)
+            values, weights, periods = self._team_entity_state
+        return self._team_entity_kernel_input(side_team_entity, values, weights, periods)
+
+    def _fresh_path_team_entity_arrays(
+        self, team_id_by_code: Sequence[str], side_team_codes: np.ndarray
+    ) -> TeamEntityArrays | None:
+        """A fresh historical pass: the team entity starts empty and is kept for what follows."""
+        if not self.team_entity_enabled:
+            return None
+        self._team_entity_index = {}
+        self._team_entity_state = TeamEntityArrays.new_state(0)
+        return self._team_entity_arrays([team_id_by_code[int(code)] for code in side_team_codes])
+
+    def _fresh_team_entity_arrays(self, side_team_codes: np.ndarray) -> TeamEntityArrays | None:
+        """A scratch team entity state for a replay that keeps no state (tuning, calibration)."""
+        if not self.team_entity_enabled:
+            return None
+        codes = np.asarray(side_team_codes, dtype=np.int64)
+        n_teams = int(codes.max()) + 1 if codes.size else 0
+        return self._team_entity_kernel_input(codes, *TeamEntityArrays.new_state(n_teams))
+
+    def _team_entity_kernel_input(
+        self,
+        side_team_entity: np.ndarray,
+        values: np.ndarray,
+        weights: np.ndarray,
+        periods: np.ndarray,
+    ) -> TeamEntityArrays:
+        return TeamEntityArrays(
+            side_team_entity=side_team_entity,
+            values=values,
+            weights=weights,
+            periods=periods,
+            prior_strength=float(self.team_entity_prior_strength),
+            max_weight=(
+                math.inf
+                if self.team_entity_max_weight is None
+                else float(self.team_entity_max_weight)
+            ),
+            retention=float(self.team_entity_reversion_retention),
+        )
+
+    def _require_no_team_entity(self, path: str) -> None:
+        if self.team_entity_enabled:
+            raise ValueError(f"The team entity is not supported by {path}")
 
     @property
     def _league_propagation_active(self) -> bool:
@@ -4175,6 +4308,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_league_indices=state_league_indices,
             **self._state_start_seed_kwargs(state, state_league_indices, state_league_names),
             **state_prior_kwargs,
+            team_entity=self._team_entity_arrays(side_team_ids),
             performance=performance_values,
             performance_valid=performance_valid_values,
             participation_weight=participation_values,
@@ -4811,6 +4945,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_start_ratings=player_start_ratings,
             player_defense_start_ratings=player_defense_start_ratings,
             **fresh_prior_kwargs,
+            team_entity=self._fresh_path_team_entity_arrays(team_id_by_code, spans.side_team_codes),
             performance=performance_values,
             performance_valid=performance_valid_values,
             participation_weight=participation_values,
@@ -5120,6 +5255,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_league_indices=state_league_indices,
             **self._state_start_seed_kwargs(state, state_league_indices, state_league_names),
             **future_prior_kwargs,
+            team_entity=self._team_entity_arrays(side_team_ids),
             performance=np.asarray(performance_values, dtype=np.float64),
             performance_valid=np.asarray(performance_valid_values, dtype=np.bool_),
             participation_weight=np.asarray(participation_values, dtype=np.float64),
@@ -6165,6 +6301,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         return super()._encoded_performance_feature_value(feature, value)
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
+        self._require_no_team_entity("the staged rating kernel")
         if (
             self.shared_defense_credit
             or self.defense_weighted_team_rating

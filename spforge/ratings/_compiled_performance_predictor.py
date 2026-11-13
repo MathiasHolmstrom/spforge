@@ -501,6 +501,162 @@ def _start_value_arrays(
     )
 
 
+# The team entity's "no period seen yet" marker (period codes are non-negative).
+TEAM_ENTITY_NO_PERIOD = np.iinfo(np.int64).min
+
+
+@dataclass(slots=True)
+class TeamEntityArrays:
+    """A shared team component: one value per team, part of every player's rating on that team.
+
+    ``side_team_entity`` maps each match side to its team entity (-1: none).
+    ``values``, ``weights`` (accumulated participation, capped at
+    ``max_weight``) and ``periods`` (last reversion period seen) are the
+    state the kernel reads before and updates after each match.
+    """
+
+    side_team_entity: np.ndarray
+    values: np.ndarray
+    weights: np.ndarray
+    periods: np.ndarray
+    prior_strength: float
+    max_weight: float
+    retention: float
+
+    @staticmethod
+    def new_state(n_teams: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return (
+            np.zeros(n_teams, dtype=np.float64),
+            np.zeros(n_teams, dtype=np.float64),
+            np.full(n_teams, TEAM_ENTITY_NO_PERIOD, dtype=np.int64),
+        )
+
+
+def _team_entity_kernel_args(
+    team_entity: TeamEntityArrays | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, float, float]:
+    if team_entity is None:
+        values, weights, periods = TeamEntityArrays.new_state(0)
+        return (np.empty(0, dtype=np.int64), values, weights, periods, math.nan, math.inf, 1.0)
+    side_team_entity = np.asarray(team_entity.side_team_entity, dtype=np.int64)
+    n_teams = team_entity.values.shape[0]
+    if side_team_entity.size and int(side_team_entity.max()) >= n_teams:
+        raise ValueError("A side's team entity has no state")
+    if not (team_entity.weights.shape[0] == team_entity.periods.shape[0] == n_teams):
+        raise ValueError("Team entity state arrays differ in length")
+    if not (math.isfinite(team_entity.prior_strength) and team_entity.prior_strength > 0.0):
+        raise ValueError("team_entity_prior_strength must be finite and positive")
+    if not team_entity.max_weight > 0.0:
+        raise ValueError("team_entity_max_weight must be positive")
+    if not 0.0 < team_entity.retention <= 1.0:
+        raise ValueError("team_entity_reversion_retention must be in (0, 1]")
+    return (
+        side_team_entity,
+        team_entity.values,
+        team_entity.weights,
+        team_entity.periods,
+        float(team_entity.prior_strength),
+        float(team_entity.max_weight),
+        float(team_entity.retention),
+    )
+
+
+@njit(cache=True)
+def _team_entity_pre_match(
+    side: int,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    side_team_entity: np.ndarray,
+    rating_reversion_period: np.ndarray,
+    values: np.ndarray,
+    weights: np.ndarray,
+    periods: np.ndarray,
+    retention: float,
+) -> float:
+    """The side's team component before the match.
+
+    The first match of a new reversion period first keeps ``retention`` of
+    the component and of its accumulated participation (1.0: no reversion).
+    """
+    if side_team_entity.shape[0] == 0:
+        return 0.0
+    team = side_team_entity[side]
+    if team < 0:
+        return 0.0
+    if side_lengths[side] > 0 and rating_reversion_period.shape[0] > 0:
+        period = rating_reversion_period[side_starts[side]]
+        if periods[team] != period:
+            if periods[team] != TEAM_ENTITY_NO_PERIOD:
+                values[team] *= retention
+                weights[team] *= retention
+            periods[team] = period
+    return values[team]
+
+
+@njit(cache=True)
+def _team_entity_side_change(
+    side: int,
+    output_start: int,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    side_team_entity: np.ndarray,
+    performance: np.ndarray,
+    performance_valid: np.ndarray,
+    participation_weight: np.ndarray,
+    out_pred_off: np.ndarray,
+    target_model_id: int,
+    zero_inflated_probability: float,
+    weights: np.ndarray,
+    prior_strength: float,
+) -> tuple[int, float, float]:
+    """The team component's precision step from its players' participation-weighted working residual.
+
+    A match of total participation W moves the component W / (accumulated
+    participation + prior_strength + W) of the way along the players' mean
+    residual: a running shrunk mean of what the team's players do beyond
+    their own ratings. Returns (team, change, W); team -1 when nothing is learned.
+    """
+    if side_team_entity.shape[0] == 0 or math.isnan(prior_strength):
+        return -1, 0.0, 0.0
+    team = side_team_entity[side]
+    if team < 0:
+        return -1, 0.0, 0.0
+    start = side_starts[side]
+    residual_sum = 0.0
+    weight_sum = 0.0
+    for item in range(side_lengths[side]):
+        occurrence = start + item
+        weight = participation_weight[occurrence]
+        if performance_valid[occurrence] and math.isfinite(weight) and weight > 0.0:
+            residual_sum += weight * _working_residual(
+                performance[occurrence],
+                out_pred_off[output_start + item],
+                target_model_id,
+                zero_inflated_probability,
+            )
+            weight_sum += weight
+    if weight_sum <= 0.0:
+        return -1, 0.0, 0.0
+    step = weight_sum / (weights[team] + prior_strength + weight_sum)
+    return team, step * residual_sum / weight_sum, weight_sum
+
+
+@njit(cache=True)
+def _apply_team_entity_updates(
+    values: np.ndarray,
+    weights: np.ndarray,
+    pending_teams: np.ndarray,
+    pending_changes: np.ndarray,
+    pending_weights: np.ndarray,
+    count: int,
+    max_weight: float,
+) -> None:
+    for index in range(count):
+        team = pending_teams[index]
+        values[team] += pending_changes[index]
+        weights[team] = min(weights[team] + pending_weights[index], max_weight)
+
+
 def run_staged_historical_rating_kernel(
     *,
     compiled_predictor: CompiledPerformancePredictor,
@@ -1436,6 +1592,7 @@ def run_historical_rating_kernel(
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
     defense_prediction_uses_observed_team_mixture: bool = False,
+    team_entity: TeamEntityArrays | None = None,
 ) -> HistoricalRatingKernelResult:
     if defense_prediction_uses_observed_team_mixture and (
         not defense_opponent_context
@@ -1598,6 +1755,7 @@ def run_historical_rating_kernel(
         _teammate_population_array(teammate_population, teammate_feature_column),
         bool(teammate_log),
         *_start_value_arrays(off_start_values, def_start_values),
+        *_team_entity_kernel_args(team_entity),
         bool(defense_opponent_context),
         _defense_context_weight_array(
             defense_context_weight, defense_opponent_context, extra_values.shape[0]
@@ -4083,6 +4241,7 @@ def _queue_side_updates(
     defense_context_weight: np.ndarray | None = None,
     defense_context_side_index: int = -1,
     defense_prediction_uses_observed_team_mixture: bool = False,
+    team_entity_value: float = 0.0,
 ) -> tuple[int, int]:
     start = side_starts[side_index]
     length = side_lengths[side_index]
@@ -4123,7 +4282,7 @@ def _queue_side_updates(
         pred_off_score = _score_compiled_performance(
             feature_ids,
             coefficients,
-            off_pre,
+            off_pre + team_entity_value,
             team_off_rating,
             opponent_def_rating,
             extra_values[occurrence_index],
@@ -4298,7 +4457,8 @@ def _queue_side_updates(
 
         out_player_indices[output_position] = player_index
         out_team_side_indices[output_position] = side_index
-        out_pre_off[output_position] = off_pre
+        # The rating the prediction used: the player's own plus his team's component.
+        out_pre_off[output_position] = off_pre + team_entity_value
         out_pre_off_confidence[output_position] = off_confidence[player_index]
         out_pre_def[output_position] = def_pre
         out_pred_off[output_position] = pred_off
@@ -5762,6 +5922,13 @@ def _run_historical_rating_kernel(
     teammate_log: bool,
     off_start_values: np.ndarray,
     def_start_values: np.ndarray,
+    side_team_entity: np.ndarray,
+    team_entity_values: np.ndarray,
+    team_entity_weights: np.ndarray,
+    team_entity_periods: np.ndarray,
+    team_entity_prior_strength: float,
+    team_entity_max_weight: float,
+    team_entity_retention: float,
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
     defense_prediction_uses_observed_team_mixture: bool = False,
@@ -5803,6 +5970,10 @@ def _run_historical_rating_kernel(
     pending_position = 0
     output_position = 0
     last_update_index = -1
+    pending_team_ids = np.empty(2 * n_matches, dtype=np.int64)
+    pending_team_changes = np.empty(2 * n_matches, dtype=np.float64)
+    pending_team_weights = np.empty(2 * n_matches, dtype=np.float64)
+    pending_team_count = 0
     cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
     cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
     population_off_sums = np.zeros(off_ratings.shape[0] + 1)
@@ -5896,6 +6067,16 @@ def _run_historical_rating_kernel(
                 start_prior_label_games,
                 use_off_def_split,
             )
+            _apply_team_entity_updates(
+                team_entity_values,
+                team_entity_weights,
+                pending_team_ids,
+                pending_team_changes,
+                pending_team_weights,
+                pending_team_count,
+                team_entity_max_weight,
+            )
+            pending_team_count = 0
             if match_day_numbers[match_index] != cached_start_day:
                 _apply_population_anchor(
                     population_anchor,
@@ -6139,6 +6320,32 @@ def _run_historical_rating_kernel(
             use_off_def_split,
             use_projected_participation_weight,
         )
+        # The team component is part of each player's rating on that side,
+        # so it is part of the side's offense the opponent's defense faces.
+        side1_team_value = _team_entity_pre_match(
+            side1,
+            side_starts,
+            side_lengths,
+            side_team_entity,
+            rating_reversion_period,
+            team_entity_values,
+            team_entity_weights,
+            team_entity_periods,
+            team_entity_retention,
+        )
+        side2_team_value = _team_entity_pre_match(
+            side2,
+            side_starts,
+            side_lengths,
+            side_team_entity,
+            rating_reversion_period,
+            team_entity_values,
+            team_entity_weights,
+            team_entity_periods,
+            team_entity_retention,
+        )
+        side1_off_rating += side1_team_value
+        side2_off_rating += side2_team_value
         _accumulate_population_anchor(
             side1,
             side_starts,
@@ -6212,6 +6419,7 @@ def _run_historical_rating_kernel(
             side2_def_perf = side2_off_perf
 
         side1_pending_start = pending_position
+        side1_output_start = output_position
         output_position, pending_position = _queue_side_updates(
             side1,
             output_position,
@@ -6281,7 +6489,9 @@ def _run_historical_rating_kernel(
             defense_context_weight,
             side2,
             defense_prediction_uses_observed_team_mixture,
+            side1_team_value,
         )
+        side2_output_start = output_position
         side2_pending_start = pending_position
         output_position, pending_position = _queue_side_updates(
             side2,
@@ -6352,7 +6562,32 @@ def _run_historical_rating_kernel(
             defense_context_weight,
             side1,
             defense_prediction_uses_observed_team_mixture,
+            side2_team_value,
         )
+        for team_side, team_output_start in (
+            (side1, side1_output_start),
+            (side2, side2_output_start),
+        ):
+            team, team_change, team_weight = _team_entity_side_change(
+                team_side,
+                team_output_start,
+                side_starts,
+                side_lengths,
+                side_team_entity,
+                performance,
+                performance_valid,
+                participation_weight,
+                out_pred_off,
+                target_model_id,
+                zero_inflated_probability,
+                team_entity_weights,
+                team_entity_prior_strength,
+            )
+            if team >= 0:
+                pending_team_ids[pending_team_count] = team
+                pending_team_changes[pending_team_count] = team_change
+                pending_team_weights[pending_team_count] = team_weight
+                pending_team_count += 1
         pending_side_indices[side1_pending_start:side2_pending_start] = side1
         pending_side_indices[side2_pending_start:pending_position] = side2
         if last_update_index == -1:
@@ -6432,6 +6667,16 @@ def _run_historical_rating_kernel(
             start_prior_label_games,
             use_off_def_split,
         )
+        _apply_team_entity_updates(
+            team_entity_values,
+            team_entity_weights,
+            pending_team_ids,
+            pending_team_changes,
+            pending_team_weights,
+            pending_team_count,
+            team_entity_max_weight,
+        )
+        pending_team_count = 0
         _apply_population_anchor(
             population_anchor,
             cached_start_day,

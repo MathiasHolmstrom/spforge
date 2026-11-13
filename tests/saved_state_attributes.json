@@ -1,5 +1,5 @@
 {
- "version": "0.13.33",
+ "version": "0.13.25",
  "classes": {
   "spforge.data_structures.ColumnNames": [
    "defense_participation_weight",
@@ -93,6 +93,8 @@
    "_start_newcomer_experience_games",
    "_start_pool_snapshot",
    "_start_use_league_quantile",
+   "_team_entity_index",
+   "_team_entity_state",
    "_teammate_population",
    "arithmetic_log_step",
    "auto_scale_defense_performance",
@@ -172,6 +174,9 @@
    "start_rating_generator",
    "start_team_rating_subtract",
    "start_team_weight",
+   "team_entity_max_weight",
+   "team_entity_prior_strength",
+   "team_entity_reversion_retention",
    "use_off_def_split"
   ],
   "spforge.ratings.performance_calibration.PerformancePredictorFittedState": [
