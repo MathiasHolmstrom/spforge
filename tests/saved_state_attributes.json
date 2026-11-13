@@ -142,6 +142,7 @@
    "rating_change_multiplier_offense",
    "rating_reversion_anchor",
    "rating_reversion_count_column",
+   "rating_reversion_defense_retention",
    "rating_reversion_lookback_periods",
    "rating_reversion_min_count",
    "rating_reversion_min_periods",
