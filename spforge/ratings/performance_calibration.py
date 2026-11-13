@@ -14,6 +14,7 @@ from io import BytesIO
 from typing import Any
 
 import narwhals.stable.v2 as nw
+import polars as pl
 
 from spforge.base_feature_generator import _history_dates
 from spforge.data_structures import ColumnNames
@@ -402,9 +403,20 @@ def calibration_source_identity(frame, names: ColumnNames, columns: list[str]):
     dates = _history_dates(source, names.start_date)
     if source.is_empty():
         raise ValueError("Cannot learn performance calibration from an empty source")
-    normalized = source.with_columns(dates.alias(names.start_date)).sort(list(keys))
+    normalized = source.with_columns(
+        dates.alias(names.start_date),
+        *(
+            pl.col(name).cast(pl.String)
+            for name, dtype in source.schema.items()
+            if dtype == pl.Categorical and name != names.start_date
+        ),
+    ).sort(list(keys))
     buffer = BytesIO()
-    normalized.write_ipc(buffer)
+    # The oldest Arrow layout writes strings as offsets and data, so equal frames
+    # write equal bytes. The default view layout writes the buffers the strings
+    # were built in (their input row order), and a categorical's dictionary
+    # follows the process's category order.
+    normalized.write_ipc(buffer, compression="uncompressed", compat_level=pl.CompatLevel.oldest())
     # The identity and the fit must describe the same numerical row order.
     # Keep the caller's date representation; only the identity normalizes it.
     return source.sort(list(keys)).rechunk(), {

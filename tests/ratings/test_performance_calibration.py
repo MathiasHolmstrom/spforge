@@ -18,6 +18,7 @@ from spforge.ratings import (
     RatingUnknownFeatures,
     TeamPerformanceRatingGenerator,
 )
+from spforge.ratings.performance_calibration import calibration_source_identity
 
 
 def _names():
@@ -548,3 +549,27 @@ def test_declared_causal_predictions_and_realized_diagnostics_have_distinct_futu
         assert future[saved.PLAYER_PRED_PERF_COL].to_list() == pytest.approx([0.02105, 0.022])
         assert future[saved._suffix("performance")].null_count() == 2
     assert pickle.dumps(saved) == before
+
+
+def test_calibration_source_identity_is_the_same_whatever_order_the_rows_arrived_in():
+    names = _names()
+    rows = pl.DataFrame(
+        {
+            "game": [f"game-{i // 2:04d}-with-a-long-identifier" for i in range(400)],
+            "team": [f"team-{i % 2}-with-a-long-identifier" for i in range(400)],
+            "player": [f"player-{i:04d}-with-a-long-identifier" for i in range(400)],
+            "date": pd.to_datetime(["2023-01-01"] * 400)
+            + pd.to_timedelta([i // 2 for i in range(400)], unit="D"),
+            "minutes": [90.0] * 400,
+            "target": [0.01 * (i % 7) for i in range(400)],
+        }
+    )
+    columns = ["game", "team", "player", "date", "minutes", "target"]
+    # The same rows built in another order: their strings sit in buffers in that order.
+    shuffled = pl.DataFrame(rows.sample(fraction=1.0, shuffle=True, seed=7).to_dicts())
+    categorical = shuffled.with_columns(pl.col("team").cast(pl.Categorical))
+    frame, identity = calibration_source_identity(rows, names, columns)
+    for other in (shuffled, categorical):
+        other_frame, other_identity = calibration_source_identity(other, names, columns)
+        assert other_identity["source_sha256"] == identity["source_sha256"]
+        assert other_frame.with_columns(pl.col("team").cast(pl.String)).equals(frame)
