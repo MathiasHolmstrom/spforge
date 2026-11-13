@@ -86,10 +86,11 @@ and put steals 7% low.
 
 - Preserve unrelated work in the checkout. Create or switch branches only when
   the user asks for a commit, PR, or isolated branch workflow.
-- Run focused tests while developing. Do not run the full unit test suite
-  yourself before committing or pushing: the `unit-tests-pre-push` hook already
-  runs it on every `git push`. Push normally and let the hook do it; never run
-  it twice, and never skip it with `--no-verify`.
+- Run the focused tests of what you change while developing. A `git push`
+  runs only the seconds-fast `invariant-tests-pre-push` hook (future/history
+  parity, saved-state compatibility); never skip it with `--no-verify`. The
+  full suite runs in GitHub Actions on every push to main and every PR
+  (`.github/workflows/tests.yml`); never run it locally before a push.
 - When the user requests a PR version bump, increment the patch version relative
   to `origin/main` in both `pyproject.toml` and the local spforge entry in
   `uv.lock`.

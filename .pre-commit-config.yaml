@@ -15,12 +15,16 @@ repos:
         additional_dependencies: [vulture==2.11]
         types: [python]
 
-      # Runs on this machine, in the primary checkout's .venv (the parent of
-      # git's common directory), so it works from any worktree; `python -m`
-      # and pytest's `pythonpath` import the checkout being pushed.
-      - id: unit-tests-pre-push
-        name: unit tests (pre-push)
-        entry: bash -c 'exec "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.venv/bin/python" -m pytest -q tests --ignore=tests/end_to_end'
+      # Seconds, not minutes: only the invariants that most often break
+      # (future inference equals history; saved fitted state keeps loading).
+      # The full suite runs in GitHub Actions on every push to main and every
+      # PR (.github/workflows/tests.yml), never as a local wait.
+      # Runs in the primary checkout's .venv (the parent of git's common
+      # directory), so it works from any worktree; `python -m` and pytest's
+      # `pythonpath` import the checkout being pushed.
+      - id: invariant-tests-pre-push
+        name: invariant tests (pre-push; full suite in CI)
+        entry: bash -c 'exec "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.venv/bin/python" -m pytest -q -p no:cacheprovider tests/test_future_history_parity.py tests/test_saved_state_compatibility.py'
         language: system
         pass_filenames: false
         stages: [pre-push]
