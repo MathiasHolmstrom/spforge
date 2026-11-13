@@ -263,7 +263,7 @@ class PredictedPerformanceOptimizer:
 
         # The least-squares start (the ratings held at the replay of the given
         # coefficients) and the weighted means of the free features there.
-        start, free_feature_means = self._replayed_search_start(
+        start, free_feature_means, free_feature_scales = self._replayed_search_start(
             working_generator=working_generator,
             prepared_sample_input=prepared_sample_input,
             predictor=predictor,
@@ -277,17 +277,22 @@ class PredictedPerformanceOptimizer:
         # trades off almost one-for-one against every rating coefficient. The
         # search runs on the intercept at the mean feature values instead; the
         # loss and its optimum are unchanged, the search is conditioned.
+        # Each free coefficient is searched per weighted standard deviation of
+        # its feature (its effect on the prediction): L-BFGS-B's gradient
+        # tolerance is absolute, and a context with a tiny spread (an opposing
+        # defense's steal rate, sd ~0.0007) has a raw-coefficient gradient
+        # below it while its optimum is still half the coefficient away (NBA 3P
+        # opponent terms: the search stopped at its least-squares start).
         def to_search(values: np.ndarray) -> np.ndarray:
-            if not self.fit_intercept:
-                return values
             free_values = values[: free_coefficient_indices.size]
-            return np.append(
-                free_values, values[-1] + float(np.dot(free_values, free_feature_means))
-            )
+            scaled = free_values * free_feature_scales
+            if not self.fit_intercept:
+                return scaled
+            return np.append(scaled, values[-1] + float(np.dot(free_values, free_feature_means)))
 
         def unpack(values: np.ndarray) -> tuple[np.ndarray, float]:
             resolved_coefficients = coefficient_values.copy()
-            free_values = values[: free_coefficient_indices.size]
+            free_values = values[: free_coefficient_indices.size] / free_feature_scales
             resolved_coefficients[free_coefficient_indices] = free_values
             resolved_intercept = (
                 float(values[-1]) - float(np.dot(free_values, free_feature_means))
@@ -378,8 +383,11 @@ class PredictedPerformanceOptimizer:
                 initial_values,
                 method="L-BFGS-B",
                 jac="2-point",
-                bounds=self._stable_bounds(
-                    feature_names, coefficient_values, free_coefficient_indices
+                bounds=self._scaled_bounds(
+                    self._stable_bounds(
+                        feature_names, coefficient_values, free_coefficient_indices
+                    ),
+                    free_feature_scales,
                 ),
                 callback=record_accepted,
                 options=options,
@@ -495,8 +503,9 @@ class PredictedPerformanceOptimizer:
         predictor: PerformancePredictor,
         free_coefficient_indices: np.ndarray,
         initial_values: np.ndarray,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Where the search starts, and the free features' weighted means there.
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Where the search starts, and the free features' weighted means and
+        standard deviations there (1 where a feature does not vary).
 
         The predictions are clipped to their bounds, so the replayed loss is
         flat wherever a parameter pushes them past one, and a search that
@@ -542,8 +551,25 @@ class PredictedPerformanceOptimizer:
         start = initial_values + correction
         if not np.all(np.isfinite(start)):
             raise ValueError(f"coefficient fit start is not finite: {start}")
-        means = np.average(design[:, : free_coefficient_indices.size], axis=0, weights=weights)
-        return start, np.asarray(means, dtype=np.float64)
+        free_design = design[:, : free_coefficient_indices.size]
+        means = np.average(free_design, axis=0, weights=weights)
+        scales = np.sqrt(np.average((free_design - means) ** 2, axis=0, weights=weights))
+        scales = np.where(np.isfinite(scales) & (scales > 0.0), scales, 1.0)
+        return start, np.asarray(means, dtype=np.float64), np.asarray(scales, dtype=np.float64)
+
+    @staticmethod
+    def _scaled_bounds(
+        bounds: list[tuple[float | None, float | None]] | None,
+        scales: np.ndarray,
+    ) -> list[tuple[float | None, float | None]] | None:
+        """Coefficient bounds in the search's per-standard-deviation units."""
+        if bounds is None:
+            return None
+        scaled = [
+            tuple(None if limit is None else float(limit) * float(scale) for limit in bound)
+            for bound, scale in zip(bounds, scales, strict=False)
+        ]
+        return scaled + list(bounds[len(scales) :])
 
     def _stable_bounds(
         self,
