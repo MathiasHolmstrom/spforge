@@ -2360,8 +2360,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             and float(expectation_level_offset_rate) >= 0.0
         ):
             raise ValueError("expectation_level_offset_rate must be finite and nonnegative")
-        if int(expectation_level_offset_bins) < 2:
-            raise ValueError("expectation_level_offset_bins must be at least 2")
+        if int(expectation_level_offset_bins) < 1:
+            raise ValueError(
+                "expectation_level_offset_bins must be at least 1 (1: one league-wide level)"
+            )
         self.expectation_level_offset_rate = float(expectation_level_offset_rate)
         self.expectation_level_offset_bins = int(expectation_level_offset_bins)
         # Log target: pool a date's update rows per level into one bounded
