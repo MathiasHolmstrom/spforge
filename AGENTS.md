@@ -91,6 +91,24 @@ and put steals 7% low.
   parity, saved-state compatibility); never skip it with `--no-verify`. The
   full suite runs in GitHub Actions on every push to main and every PR
   (`.github/workflows/tests.yml`); never run it locally before a push.
+- Try an unverified change as an unchecked dev build first; run the full
+  checks only on the version you keep. Any spforge change whose effect on a
+  model is not yet shown starts as a dev build: `scripts/dev_build.sh NAME`
+  publishes HEAD plus your uncommitted changes to `origin dev/NAME` in seconds
+  (no commit hook, the pre-push hook exits for `dev/*`, CI ignores `dev/*`) and
+  prints the commit. Try it in a monorepo staged run with
+  `deploy/aws/candidate.py run PIPELINE --spforge dev/NAME ...` (no monorepo
+  pin commit; the update-spforge skill has the full route). A dev build never
+  becomes a release: monorepo main refuses a pin that is not on spforge main,
+  and promotion refuses a run that installed one. Once a dev-build run has
+  shown the change is good, push it to main the checked way (pre-push hook, CI,
+  version bump) and pin that release. When it leads nowhere, remove it with
+  `~/bin/agent_cleanup dev-build --repo ~/code/player-performance-ratings NAME`
+  (it keeps a bundle as evidence); never delete `dev/*` by hand.
+- Base a dev build on the commit the monorepo pins
+  (`sports-predictions-orchestrator/pyproject.toml` `[tool.uv.sources]`) when
+  the run must isolate your change; a dev build off main also carries every
+  unreleased main commit since that pin.
 - When the user requests a PR version bump, increment the patch version relative
   to `origin/main` in both `pyproject.toml` and the local spforge entry in
   `uv.lock`.
