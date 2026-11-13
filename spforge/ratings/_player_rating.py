@@ -4173,8 +4173,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             match_update_indices=np.asarray(match_update_values, dtype=np.int64),
             player_indices=player_indices,
             player_league_indices=state_league_indices,
-            player_start_ratings=state.off_rating,
-            player_defense_start_ratings=state.def_rating,
+            **self._state_start_seed_kwargs(state, state_league_indices, state_league_names),
             **state_prior_kwargs,
             performance=performance_values,
             performance_valid=performance_valid_values,
@@ -4559,6 +4558,32 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             if league is not None:
                 indices[player_index] = codes.setdefault(league, len(codes))
         return indices, tuple(codes)
+
+    def _state_start_seed_kwargs(
+        self,
+        state: ArrayPlayerRatingState,
+        state_league_indices: np.ndarray,
+        state_league_names: tuple[Any, ...],
+    ) -> dict[str, np.ndarray]:
+        """Continued and future transforms seed every stored entity exactly as
+        a fresh fit does: its population's league start. The kernel reads the
+        seed only for an entity that was never updated (off_last_day < 0), so
+        a stale stored start never becomes the population's day start."""
+        n_players = state.off_rating.shape[0]
+        return {
+            "player_start_ratings": self._encoded_player_start_ratings(
+                state_league_indices,
+                state_league_names,
+                n_players,
+                generator=self.start_rating_generator,
+            ),
+            "player_defense_start_ratings": self._encoded_player_start_ratings(
+                state_league_indices,
+                state_league_names,
+                n_players,
+                generator=self.defense_start_rating_generator,
+            ),
+        }
 
     def _encoded_player_start_ratings(
         self,
@@ -5093,8 +5118,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             match_update_indices=np.asarray(match_update_values, dtype=np.int64),
             player_indices=np.asarray(player_indices, dtype=np.int64),
             player_league_indices=state_league_indices,
-            player_start_ratings=state.off_rating,
-            player_defense_start_ratings=state.def_rating,
+            **self._state_start_seed_kwargs(state, state_league_indices, state_league_names),
             **future_prior_kwargs,
             performance=np.asarray(performance_values, dtype=np.float64),
             performance_valid=np.asarray(performance_valid_values, dtype=np.bool_),
