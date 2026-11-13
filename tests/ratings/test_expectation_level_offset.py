@@ -137,19 +137,17 @@ def test_a_logistic_level_whose_outcomes_are_all_one_keeps_every_share_inside_ze
     assert ((expected > 0.0) & (expected < 1.0)).all()
 
 
-def test_the_offset_requires_a_log_or_logistic_target_and_valid_settings():
-    with pytest.raises(ValueError, match="requires a log or logistic target"):
-        _generator(rate=0.01, target_model="linear").fit_transform(_history(days=5))
+def test_the_offset_rejects_invalid_settings():
     with pytest.raises(ValueError, match="below 1 on a logistic target"):
         _generator(rate=1.0, target_model="logistic").fit_transform(_history(days=5))
     with pytest.raises(ValueError, match="nonnegative"):
         _generator(rate=-0.1)
-    with pytest.raises(ValueError, match="at least 2"):
+    with pytest.raises(ValueError, match="at least 1"):
         PlayerPerformanceRatingGenerator(
             performance_column="rate",
             rating_change_multiplier_offense=0.01,
             rating_change_multiplier_defense=0.01,
-            expectation_level_offset_bins=1,
+            expectation_level_offset_bins=0,
         )
 
 

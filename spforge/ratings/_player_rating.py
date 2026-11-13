@@ -222,14 +222,17 @@ def _expectation_level_offset_pass(
     update: np.ndarray,
     offsets: np.ndarray,
     rate: float,
-    logistic: bool,
+    mode: int,
 ) -> np.ndarray:
-    """``logistic``: the offset is on the log-odds and a row moves its level's
-    expected share ``rate * weight`` of the way to the observed share (the
-    rating's own share-space step, ``_logistic_share_step``, taken on the
+    """``mode`` 1 (logistic): the offset is on the log-odds and a row moves its
+    level's expected share ``rate * weight`` of the way to the observed share
+    (the rating's own share-space step, ``_logistic_share_step``, taken on the
     log-odds so a share within float precision of 0 or 1 moves exactly),
-    whose fixed point is the level's mean outcome. Otherwise the offset is on
-    the log rate."""
+    whose fixed point is the level's mean outcome. ``mode`` 2 (linear): the
+    offset is added to the expectation and a row moves it ``rate * weight``
+    of its residual. ``mode`` 0 (log): the offset is on the log rate."""
+    logistic = mode == 1
+    linear = mode == 2
     adjusted = raw.copy()
     scores = np.zeros(raw.shape[0], dtype=np.float64)
     n = order.shape[0]
@@ -244,6 +247,8 @@ def _expectation_level_offset_pass(
                 if logistic:
                     scores[i] = math.log(raw[i]) - math.log1p(-raw[i]) + offsets[levels[i]]
                     adjusted[i] = _share_of_score(scores[i])
+                elif linear:
+                    adjusted[i] = raw[i] + offsets[levels[i]]
                 else:
                     adjusted[i] = raw[i] * math.exp(offsets[levels[i]])
         for k in range(start, stop):
@@ -252,6 +257,8 @@ def _expectation_level_offset_pass(
                 expected = adjusted[i]
                 if logistic:
                     move = _logistic_share_step(outcome[i], scores[i], rate * weight[i])
+                elif linear:
+                    move = rate * weight[i] * (outcome[i] - expected)
                 else:
                     move = rate * weight[i] * (outcome[i] / expected - 1.0)
                     if outcome[i] > expected:
@@ -994,7 +1001,9 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         """The emitted expectation moved by its level's chronologically learned offset.
 
         A log target multiplies the expected rate by exp(offset); a logistic
-        target adds the offset to the expected share's log-odds.
+        target adds the offset to the expected share's log-odds; a linear
+        target adds the offset to the expectation. One bin makes the offset a
+        single population-level state.
 
         Rows are taken in date order; a date's rows are all emitted before any
         of its outcomes update the offsets, so an expectation only uses
@@ -1006,11 +1015,12 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         if rate <= 0.0:
             return df
         target_model = self._performance_predictor.target_model_name
-        if target_model not in ("log", "logistic"):
+        if target_model not in ("log", "logistic", "linear"):
             raise ValueError(
-                "expectation_level_offset_rate requires a log or logistic target model"
+                "expectation_level_offset_rate requires a log, logistic or linear target model"
             )
         logistic = target_model == "logistic"
+        linear = target_model == "linear"
         if logistic and rate >= 1.0:
             # A full step would land a 0 or 1 share on an infinite log-odds.
             raise ValueError("expectation_level_offset_rate must be below 1 on a logistic target")
@@ -1032,7 +1042,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             _history_dates(df, self.column_names.start_date).cast(pl.Int64).to_numpy()
             // 86_400_000_000_000
         )
-        positive = np.isfinite(raw) & (raw > 0.0)
+        # ``positive``: rows the offset applies to (any finite value on a linear target).
+        positive = np.isfinite(raw) if linear else np.isfinite(raw) & (raw > 0.0)
         if logistic:
             positive &= raw < 1.0
         if fresh:
@@ -1057,7 +1068,9 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         if learn and self.performance_column in df.columns:
             outcome = df.get_column(self.performance_column).cast(pl.Float64).to_numpy()
             weight = self._expectation_level_update_weight(df)
-            update = positive & np.isfinite(outcome) & (outcome >= 0.0) & (weight > 0.0)
+            update = positive & np.isfinite(outcome) & (weight > 0.0)
+            if not linear:
+                update &= outcome >= 0.0
             if logistic:
                 update &= outcome <= 1.0
         else:
@@ -1067,7 +1080,17 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         order = np.argsort(day, kind="stable").astype(np.int64)
         offsets = self._expectation_level_offsets.copy()
         adjusted = _expectation_level_offset_pass(
-            order, day, raw, positive, levels, outcome, weight, update, offsets, rate, logistic
+            order,
+            day,
+            raw,
+            positive,
+            levels,
+            outcome,
+            weight,
+            update,
+            offsets,
+            rate,
+            2 if linear else 1 if logistic else 0,
         )
         self._expectation_level_offsets = offsets
         return df.with_columns(pl.Series(column, adjusted) for column in expectation_columns)
@@ -2313,17 +2336,19 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             )
         self.rating_reversion_period_months = int(rating_reversion_period_months)
         # Chronologically learned level calibration of the emitted expectation
-        # (0: off). The expectation is multiplied by exp(offset[level]); each
-        # level's offset follows its own past outcomes with this rate. Levels
-        # are quantile bins of the first fit's early expectations. Rating
-        # state and updates are unchanged.
+        # (0: off). The expectation is multiplied by exp(offset[level]) (log),
+        # moved on the log-odds (logistic) or shifted by offset[level]
+        # (linear); each level's offset follows its own past outcomes with this
+        # rate. Levels are quantile bins of the first fit's early expectations;
+        # one bin is a single population level. Rating state and updates are
+        # unchanged.
         if not (
             math.isfinite(float(expectation_level_offset_rate))
             and float(expectation_level_offset_rate) >= 0.0
         ):
             raise ValueError("expectation_level_offset_rate must be finite and nonnegative")
-        if int(expectation_level_offset_bins) < 2:
-            raise ValueError("expectation_level_offset_bins must be at least 2")
+        if int(expectation_level_offset_bins) < 1:
+            raise ValueError("expectation_level_offset_bins must be at least 1")
         self.expectation_level_offset_rate = float(expectation_level_offset_rate)
         self.expectation_level_offset_bins = int(expectation_level_offset_bins)
         self._expectation_level_edges: np.ndarray | None = None
