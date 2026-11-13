@@ -1138,6 +1138,7 @@ def run_weighted_mse_loss_kernel(
     reversion_history_def_rating: np.ndarray,
     reversion_history_count: np.ndarray,
     rating_reversion_retention: float,
+    rating_reversion_defense_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -1274,6 +1275,7 @@ def run_weighted_mse_loss_kernel(
         reversion_history_def_rating,
         reversion_history_count,
         rating_reversion_retention,
+        rating_reversion_defense_retention,
         rating_reversion_min_periods,
         rating_reversion_min_count,
         rating_reversion_population_anchor,
@@ -1381,6 +1383,7 @@ def run_historical_rating_kernel(
     reversion_history_def_rating: np.ndarray,
     reversion_history_count: np.ndarray,
     rating_reversion_retention: float,
+    rating_reversion_defense_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -1541,6 +1544,7 @@ def run_historical_rating_kernel(
         reversion_history_def_rating,
         reversion_history_count,
         rating_reversion_retention,
+        rating_reversion_defense_retention,
         rating_reversion_min_periods,
         rating_reversion_min_count,
         rating_reversion_population_anchor,
@@ -1855,6 +1859,7 @@ def _run_weighted_mse_direct_kernel(
     reversion_history_def_rating: np.ndarray,
     reversion_history_count: np.ndarray,
     rating_reversion_retention: float,
+    rating_reversion_defense_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -2163,6 +2168,7 @@ def _run_weighted_mse_direct_kernel(
             reversion_history_def_rating,
             reversion_history_count,
             rating_reversion_retention,
+            rating_reversion_defense_retention,
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
@@ -2205,6 +2211,7 @@ def _run_weighted_mse_direct_kernel(
             reversion_history_def_rating,
             reversion_history_count,
             rating_reversion_retention,
+            rating_reversion_defense_retention,
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
@@ -3003,6 +3010,7 @@ def _run_weighted_mse_loss_kernel(
     reversion_history_def_rating: np.ndarray,
     reversion_history_count: np.ndarray,
     rating_reversion_retention: float,
+    rating_reversion_defense_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -3115,6 +3123,7 @@ def _run_weighted_mse_loss_kernel(
         reversion_history_def_rating,
         reversion_history_count,
         rating_reversion_retention,
+        rating_reversion_defense_retention,
         rating_reversion_min_periods,
         rating_reversion_min_count,
         rating_reversion_population_anchor,
@@ -3738,6 +3747,7 @@ def _apply_period_reversion_for_side(
     history_def_rating: np.ndarray,
     history_count: np.ndarray,
     retention: float,
+    defense_retention: float,
     min_periods: int,
     min_count: float,
     population_anchor: int,
@@ -3863,7 +3873,8 @@ def _apply_period_reversion_for_side(
                     if has_defense_state:
                         previous_def = def_ratings[player_index]
                         def_ratings[player_index] = (
-                            retention * previous_def + (1.0 - retention) * def_anchor
+                            defense_retention * previous_def
+                            + (1.0 - defense_retention) * def_anchor
                         )
                         if pool_is_live:
                             _shift_active_population_sum(
@@ -5704,6 +5715,7 @@ def _run_historical_rating_kernel(
     reversion_history_def_rating: np.ndarray,
     reversion_history_count: np.ndarray,
     rating_reversion_retention: float,
+    rating_reversion_defense_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -6035,6 +6047,7 @@ def _run_historical_rating_kernel(
             reversion_history_def_rating,
             reversion_history_count,
             rating_reversion_retention,
+            rating_reversion_defense_retention,
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
@@ -6077,6 +6090,7 @@ def _run_historical_rating_kernel(
             reversion_history_def_rating,
             reversion_history_count,
             rating_reversion_retention,
+            rating_reversion_defense_retention,
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,

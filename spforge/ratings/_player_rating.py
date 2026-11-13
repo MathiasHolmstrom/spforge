@@ -2149,6 +2149,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_reversion_period_column: str | None = None,
         rating_reversion_count_column: str | None = None,
         rating_reversion_retention: float = 1.0,
+        rating_reversion_defense_retention: float | None = None,
         rating_reversion_lookback_periods: int = 3,
         rating_reversion_min_periods: int = 2,
         rating_reversion_min_count: float = 0.0,
@@ -2331,6 +2332,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self.rating_reversion_period_column = rating_reversion_period_column
         self.rating_reversion_count_column = rating_reversion_count_column
         self.rating_reversion_retention = float(rating_reversion_retention)
+        # The defense rating's own season retention (None: the offense's).
+        self.rating_reversion_defense_retention = (
+            None
+            if rating_reversion_defense_retention is None
+            else float(rating_reversion_defense_retention)
+        )
         self.rating_reversion_lookback_periods = int(rating_reversion_lookback_periods)
         self.rating_reversion_min_periods = int(rating_reversion_min_periods)
         self.rating_reversion_min_count = float(rating_reversion_min_count)
@@ -2403,6 +2410,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state.setdefault("calibrate_offset_residual", False)
         # Saved before the expectation level offset existed: off.
         state.setdefault("expectation_level_offset_rate", 0.0)
+        state.setdefault("rating_reversion_defense_retention", None)
         state.setdefault("expectation_level_offset_bins", 10)
         state.setdefault("_expectation_level_edges", None)
         state.setdefault("_expectation_level_offsets", None)
@@ -2848,8 +2856,15 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         # Period transitions are tracked whenever they can change a rating:
         # reversion toward the lookback anchor or a declared transition shift.
         return (
-            self.rating_reversion_retention < 1.0 or self.rating_transition_shift_column is not None
+            self.rating_reversion_retention < 1.0
+            or self._effective_rating_reversion_defense_retention < 1.0
+            or self.rating_transition_shift_column is not None
         )
+
+    @property
+    def _effective_rating_reversion_defense_retention(self) -> float:
+        defense = getattr(self, "rating_reversion_defense_retention", None)
+        return self.rating_reversion_retention if defense is None else float(defense)
 
     @property
     def rating_reversion_configured(self) -> bool:
@@ -2858,6 +2873,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def _validate_rating_reversion_config(self) -> None:
         if not 0.0 <= self.rating_reversion_retention <= 1.0:
             raise ValueError("rating_reversion_retention must be in [0, 1]")
+        if not 0.0 <= self._effective_rating_reversion_defense_retention <= 1.0:
+            raise ValueError("rating_reversion_defense_retention must be in [0, 1]")
         if self.rating_reversion_lookback_periods < 1:
             raise ValueError("rating_reversion_lookback_periods must be at least 1")
         if self.rating_reversion_min_periods < 1:
@@ -3037,6 +3054,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             "reversion_history_def_rating": state.history_def_rating,
             "reversion_history_count": state.history_count,
             "rating_reversion_retention": self.rating_reversion_retention,
+            "rating_reversion_defense_retention": self._effective_rating_reversion_defense_retention,
             "rating_reversion_min_periods": self.rating_reversion_min_periods,
             "rating_reversion_min_count": self.rating_reversion_min_count,
             "rating_reversion_population_anchor": REVERSION_ANCHOR_CODES[
