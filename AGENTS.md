@@ -88,17 +88,20 @@ and put steals 7% low.
   the user asks for a commit, PR, or isolated branch workflow.
 - Run the focused tests of what you change while developing. A `git push`
   runs only the seconds-fast `invariant-tests-pre-push` hook (future/history
-  parity, saved-state compatibility); never skip it with `--no-verify`. The
+  parity, saved-state compatibility); never skip it with `--no-verify`, except
+  the `dev/*` push of a dev build below. The
   full suite runs in GitHub Actions on every push to main and every PR
   (`.github/workflows/tests.yml`); never run it locally before a push.
 - Try an unverified change as an unchecked dev build first; run the full
   checks only on the version you keep. Any spforge change whose effect on a
   model is not yet shown starts as a dev build: `scripts/dev_build.sh NAME`
   publishes HEAD plus your uncommitted changes to `origin dev/NAME` in seconds
-  (no commit hook, the pre-push hook exits for `dev/*`, CI ignores `dev/*`) and
+  (a plumbing commit and a hook-free `dev/*` push; CI ignores `dev/*`) and
   prints the commit. Try it in a monorepo staged run with
-  `deploy/aws/candidate.py run PIPELINE --spforge dev/NAME ...` (no monorepo
-  pin commit; the update-spforge skill has the full route). A dev build never
+  `deploy/aws/candidate.py run PIPELINE --spforge dev/NAME ...`, or let that
+  command publish your worktree itself with `--spforge PATH` (works on any
+  base, even one older than this script). No monorepo pin commit; the
+  monorepo's update-spforge skill has the full route. A dev build never
   becomes a release: monorepo main refuses a pin that is not on spforge main,
   and promotion refuses a run that installed one. Once a dev-build run has
   shown the change is good, push it to main the checked way (pre-push hook, CI,
