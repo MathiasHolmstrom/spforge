@@ -1,0 +1,224 @@
+"""Future inference equals history.
+
+For every rating and feature generator, and every option that changes its
+state: fit over history, then ``future_transform`` over the held-out last date,
+must equal ``fit_transform`` over the whole history on that date's rows. This
+is the orchestrator's clean-future-replay check, run on small synthetic data
+holding the hard cases:
+
+- start populations ("core", "rare") and leagues ("hi", "lo");
+- "rare" has no active member on the held-out date (its only rated member
+  stopped playing long before);
+- "ghost" is a stored entity that was never updated (its only history row has
+  no performance) and plays on the held-out date;
+- "rookie" and "fresh" first appear on the held-out date.
+
+A new state-changing option is covered by adding a case to ``CASES``.
+"""
+
+from __future__ import annotations
+
+import pickle
+from collections.abc import Callable
+
+import polars as pl
+import pytest
+
+from spforge.data_structures import ColumnNames
+from spforge.feature_generator import (
+    LagTransformer,
+    RollingMeanDaysTransformer,
+    RollingWindowTransformer,
+)
+from spforge.ratings import (
+    PlayerPerformanceRatingGenerator,
+    RatingKnownFeatures,
+    TeamPerformanceRatingGenerator,
+)
+from tests.ratings.calibration_support import calibrate_on_earlier_evidence
+
+LAST_GAME = "g20"
+KEYS = ["game", "team", "player"]
+
+
+def _history() -> pl.DataFrame:
+    rows = []
+    regulars = (
+        ("a1", "A", "core", "hi", 0.6),
+        ("a2", "A", "core", "hi", 0.5),
+        ("b1", "B", "core", "lo", 0.4),
+        ("b2", "B", "core", "lo", 0.45),
+    )
+    for day in range(1, 21):
+        base = {"game": f"g{day}", "date": f"2021-01-{day:02d}"}
+        for player, team, group, league, perf in regulars:
+            rows.append(
+                base
+                | dict(player=player, team=team, group=group, league=league)
+                | {"perf": perf + 0.01 * (day % 3)}
+            )
+        if day <= 3:
+            rows.append(base | dict(player="r_old", team="A", group="rare", league="hi", perf=0.95))
+        if day == 2:
+            rows.append(base | dict(player="ghost", team="B", group="rare", league="lo", perf=None))
+        if day == 20:
+            for player, team, group, league in (
+                ("ghost", "A", "rare", "hi"),
+                ("rookie", "B", "rare", "lo"),
+                ("fresh", "B", "core", "lo"),
+            ):
+                rows.append(
+                    base | dict(player=player, team=team, group=group, league=league, perf=0.5)
+                )
+    return pl.DataFrame(rows, schema_overrides={"perf": pl.Float64})
+
+
+def _player_rating(column_names: dict | None = None, **kwargs) -> Callable[[], object]:
+    def build():
+        options = dict(
+            use_off_def_split=False,
+            rating_change_multiplier_offense=0.5,
+            start_offense_use_league_quantile=False,
+            start_max_days_ago_league_entities=2,
+            performance_coefficients={"player_rating": 1.0},
+            features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+        )
+        options.update(kwargs)
+        return PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=ColumnNames(
+                player_id="player",
+                team_id="team",
+                match_id="game",
+                start_date="date",
+                **(column_names or {}),
+            ),
+            **options,
+        )
+
+    return build
+
+
+def _team_rating() -> TeamPerformanceRatingGenerator:
+    return TeamPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=ColumnNames(team_id="team", match_id="game", start_date="date"),
+        use_off_def_split=False,
+        rating_change_multiplier_offense=0.5,
+        performance_coefficients={"team_rating": 1.0},
+        features_out=[RatingKnownFeatures.TEAM_OFF_RATING],
+    )
+
+
+def _team_rows(frame: pl.DataFrame) -> pl.DataFrame:
+    return (
+        frame.group_by("game", "date", "team", maintain_order=True)
+        .agg(pl.col("perf").mean())
+        .with_columns(pl.lit("team").alias("player"))
+    )
+
+
+FEATURE_COLUMN_NAMES = ColumnNames(
+    player_id="player", team_id="team", match_id="game", start_date="date"
+)
+
+# name -> (build, rows the generator reads, whether it is a rating)
+CASES: dict[str, tuple[Callable[[], object], Callable[[pl.DataFrame], pl.DataFrame], bool]] = {
+    "player_mean_start": (_player_rating(), lambda f: f, True),
+    "player_start_groups": (_player_rating({"start_rating_group": "group"}), lambda f: f, True),
+    "player_league_populations": (_player_rating({"league": "league"}), lambda f: f, True),
+    "player_league_and_start_groups": (
+        _player_rating({"league": "league", "start_rating_group": "group"}),
+        lambda f: f,
+        True,
+    ),
+    "player_quantile_start": (
+        _player_rating(
+            {"start_rating_group": "group"},
+            start_offense_use_league_quantile=True,
+            start_offense_league_quantile=0.5,
+        ),
+        lambda f: f,
+        True,
+    ),
+    "player_off_def_split": (
+        _player_rating(
+            {"start_rating_group": "group"},
+            use_off_def_split=True,
+            rating_change_multiplier_defense=0.3,
+            features_out=[
+                RatingKnownFeatures.PLAYER_OFF_RATING,
+                RatingKnownFeatures.PLAYER_DEF_RATING,
+            ],
+        ),
+        lambda f: f,
+        True,
+    ),
+    "player_confidence": (
+        _player_rating(
+            {"start_rating_group": "group"},
+            confidence_weight=0.5,
+            confidence_value_denom=5.0,
+            confidence_max_sum=20.0,
+        ),
+        lambda f: f,
+        True,
+    ),
+    "team_rating": (_team_rating, _team_rows, True),
+    "lag": (
+        lambda: LagTransformer(features=["perf"], lag_length=2, granularity=["player"]),
+        lambda f: f,
+        False,
+    ),
+    "rolling_window": (
+        lambda: RollingWindowTransformer(features=["perf"], window=3, granularity=["player"]),
+        lambda f: f,
+        False,
+    ),
+    "rolling_mean_days": (
+        lambda: RollingMeanDaysTransformer(
+            features=["perf"], days=5, granularity="player", add_count=True
+        ),
+        lambda f: f,
+        False,
+    ),
+}
+
+
+def _fit_transform(generator, frame: pl.DataFrame, is_rating: bool) -> pl.DataFrame:
+    if is_rating:
+        return generator.fit_transform(frame)
+    return generator.fit_transform(frame, column_names=FEATURE_COLUMN_NAMES)
+
+
+def _fitted(build, frame: pl.DataFrame, is_rating: bool, calibration: pl.DataFrame):
+    generator = build()
+    if is_rating:
+        calibrate_on_earlier_evidence(generator, calibration)
+    return generator, _fit_transform(generator, frame, is_rating)
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_future_transform_equals_fit_transform_over_history(case):
+    build, prepare, is_rating = CASES[case]
+    history = prepare(_history())
+    prior = history.filter(pl.col("game") != LAST_GAME)
+    last = history.filter(pl.col("game") == LAST_GAME)
+
+    _, full = _fitted(build, history, is_rating, prior)
+    expected = full.filter(pl.col("game") == LAST_GAME)
+    produced = [column for column in expected.columns if column not in history.columns]
+    assert produced
+
+    generator, _ = _fitted(build, prior, is_rating, prior)
+    restored = pickle.loads(pickle.dumps(generator))
+    served = restored.future_transform(last.drop("perf"))
+
+    keys = [key for key in KEYS if key in history.columns]
+    actual = served.select(keys + produced).sort(keys)
+    expected = expected.select(keys + produced).sort(keys)
+    assert actual.height == expected.height
+    for column in produced:
+        assert actual[column].to_list() == pytest.approx(
+            expected[column].to_list(), abs=1e-10, nan_ok=True
+        ), (case, column)

@@ -65,6 +65,14 @@ and put steals 7% low.
   history during future inference is forbidden. Latest-state queries must be
   strictly after the fitted history cutoff, not equal to it. Persist the state
   after consuming the final observed event, not its shifted training feature.
+- Future inference equals history: for every rating and feature generator,
+  fit over history then `future_transform` over the held-out last date equals
+  `fit_transform` over the whole history on those rows.
+  `tests/test_future_history_parity.py` enforces it on synthetic hard cases
+  (an empty start population, a stored never-updated entity, entities first
+  seen in the future). A change to rating or feature state or to new-entity
+  starts keeps it passing, and a new state-changing option or generator is
+  covered by adding a case to its `CASES`, not by a new test.
 - Empirical-history generators must prove persisted next-event feature parity,
   same-event label invariance, and read-only repeated/reordered future calls;
   shape/schema tests alone are insufficient.
