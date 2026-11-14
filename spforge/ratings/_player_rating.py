@@ -46,6 +46,7 @@ from spforge.ratings._compiled_performance_predictor import (
     REVERSION_ANCHOR_CODES,
     CompiledPerformancePredictor,
     HistoricalRatingKernelResult,
+    LeagueLevelArrays,
     MatchSideSpans,
     StartPoolArrays,
     TeamEntityArrays,
@@ -2232,6 +2233,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         team_entity_prior_strength: float | None = None,
         team_entity_max_weight: float | None = None,
         team_entity_reversion_retention: float = 1.0,
+        center_opponent_on_league: bool = False,
         calibrate_offset_residual: bool = False,
         calibration_state: PerformanceRatingCalibration | None = None,
         selection_evidence: PerformanceRatingSelectionEvidence | None = None,
@@ -2452,6 +2454,16 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._team_entity_state: tuple[np.ndarray, np.ndarray, np.ndarray] = (
             TeamEntityArrays.new_state(0)
         )
+        # center_opponent_on_league (off by default: today's raw opponent
+        # rating): the predictor's opponent slot reads the opponent's side
+        # rating less the league's level of that side, the mean of every
+        # team's latest committed pre-match rating (games before the row
+        # only). A fitted opponent coefficient then reads the matchup, not
+        # the league-wide drift of the ratings' level. Kept across passes
+        # like the team entity, so serving continues from history.
+        self.center_opponent_on_league = bool(center_opponent_on_league)
+        self._league_level_index: dict[Any, int] = {}
+        self._league_level_state: tuple[np.ndarray, np.ndarray] = LeagueLevelArrays.new_state(0)
         self.rating_update_propagation_strength = float(rating_update_propagation_strength)
         self.rating_update_propagation_decay = float(rating_update_propagation_decay)
         self.rating_update_propagation_iterations = int(rating_update_propagation_iterations)
@@ -2519,6 +2531,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state.setdefault("team_entity_reversion_retention", 1.0)
         state.setdefault("_team_entity_index", {})
         state.setdefault("_team_entity_state", TeamEntityArrays.new_state(0))
+        # Saved before center_opponent_on_league existed: off.
+        state.setdefault("center_opponent_on_league", False)
+        state.setdefault("_league_level_index", {})
+        state.setdefault("_league_level_state", LeagueLevelArrays.new_state(0))
         super().__setstate__(state)
         required = {
             "_calibration_state",
@@ -3451,7 +3467,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             compiled_predictor=self._compiled_performance_predictor,
             player_ratings=kernel_result.pre_off_ratings,
             team_ratings=kernel_result.team_ratings,
-            opponent_ratings=kernel_result.opponent_ratings,
+            opponent_ratings=self._league_centered(
+                kernel_result.opponent_ratings, kernel_result.league_def_levels
+            ),
             extra_values=prepared_input.extra_values,
             predictions=kernel_result.predicted_offense,
             targets=prepared_input.performance,
@@ -3519,9 +3537,17 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         opponent_off = side_off[other]
         own = team_def if self.shared_defense_credit else kernel_result.pre_def_ratings
         player_slot, team_slot, opponent_slot = (
-            (opponent_off, opponent_off, own)
+            (
+                opponent_off,
+                opponent_off,
+                self._league_centered(own, kernel_result.league_def_levels),
+            )
             if self.defense_prediction_uses_opponent_role
-            else (own, team_def, opponent_off)
+            else (
+                own,
+                team_def,
+                self._league_centered(opponent_off, kernel_result.league_off_levels),
+            )
         )
         observed = bool(np.any(prepared_input.defense_performance_valid))
         features, _, targets, weights = build_prediction_sample_arrays(
@@ -3612,6 +3638,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             )[0],
             **self._defense_context_kernel_kwargs(prepared_input=prepared_input),
             team_entity=self._fresh_team_entity_arrays(prepared_input.spans.side_team_codes),
+            league_level=self._fresh_league_level_arrays(prepared_input.spans.side_team_codes),
         )
         return self._run_historical_rating_kernel(**kwargs)
 
@@ -3909,6 +3936,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._player_current_leagues = {}
         self._team_entity_index = {}
         self._team_entity_state = TeamEntityArrays.new_state(0)
+        self._league_level_index = {}
+        self._league_level_state = LeagueLevelArrays.new_state(0)
 
     @property
     def team_entity_enabled(self) -> bool:
@@ -4005,6 +4034,78 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def _require_no_team_entity(self, path: str) -> None:
         if self.team_entity_enabled:
             raise ValueError(f"The team entity is not supported by {path}")
+        self._require_no_league_centering(path)
+
+    @property
+    def league_centering_enabled(self) -> bool:
+        return bool(getattr(self, "center_opponent_on_league", False))
+
+    def _require_no_league_centering(self, path: str) -> None:
+        if self.league_centering_enabled:
+            raise ValueError(f"center_opponent_on_league is not supported by {path}")
+
+    def _require_league_centering_mode(self) -> None:
+        if (
+            self.defense_prediction_uses_team_mixture
+            or self.defense_prediction_uses_observed_team_mixture
+            or self.defense_context_side != "own"
+        ):
+            raise ValueError(
+                "center_opponent_on_league supports the own-context defense prediction only "
+                "(no team-mixture or opponent-context defense)"
+            )
+
+    def _league_level_arrays(self, side_team_ids: Sequence[Any]) -> LeagueLevelArrays | None:
+        """The persistent league level state, grown for new teams, with each side's index."""
+        if not self.league_centering_enabled:
+            return None
+        self._require_league_centering_mode()
+        index = self._league_level_index
+        side_team = np.empty(len(side_team_ids), dtype=np.int64)
+        for side, team_id in enumerate(side_team_ids):
+            if team_id is None:
+                side_team[side] = -1
+                continue
+            key = str(team_id)
+            if key not in index:
+                index[key] = len(index)
+            side_team[side] = index[key]
+        off_values, def_values = self._league_level_state
+        if off_values.shape[0] < len(index):
+            new_off, new_def = LeagueLevelArrays.new_state(len(index))
+            new_off[: off_values.shape[0]] = off_values
+            new_def[: def_values.shape[0]] = def_values
+            self._league_level_state = (new_off, new_def)
+            off_values, def_values = self._league_level_state
+        return LeagueLevelArrays(side_team=side_team, off_values=off_values, def_values=def_values)
+
+    def _fresh_path_league_level_arrays(
+        self, team_id_by_code: Sequence[str], side_team_codes: np.ndarray
+    ) -> LeagueLevelArrays | None:
+        """A fresh historical pass: the league level starts empty and is kept for what follows."""
+        if not self.league_centering_enabled:
+            return None
+        self._league_level_index = {}
+        self._league_level_state = LeagueLevelArrays.new_state(0)
+        return self._league_level_arrays([team_id_by_code[int(code)] for code in side_team_codes])
+
+    def _fresh_league_level_arrays(self, side_team_codes: np.ndarray) -> LeagueLevelArrays | None:
+        """A scratch league level state for a replay that keeps no state (tuning, calibration)."""
+        if not self.league_centering_enabled:
+            return None
+        self._require_league_centering_mode()
+        codes = np.asarray(side_team_codes, dtype=np.int64)
+        n_teams = int(codes.max()) + 1 if codes.size else 0
+        return LeagueLevelArrays(
+            side_team=codes,
+            off_values=LeagueLevelArrays.new_state(n_teams)[0],
+            def_values=LeagueLevelArrays.new_state(n_teams)[1],
+        )
+
+    @staticmethod
+    def _league_centered(ratings: np.ndarray, levels: np.ndarray | None) -> np.ndarray:
+        """An opponent slot as the kernel's predictor reads it (levels are zeros when off)."""
+        return ratings if levels is None else ratings - levels
 
     @property
     def _league_propagation_active(self) -> bool:
@@ -4383,6 +4484,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **self._state_start_seed_kwargs(state, state_league_indices, state_league_names),
             **state_prior_kwargs,
             team_entity=self._team_entity_arrays(side_team_ids),
+            league_level=self._league_level_arrays(side_team_ids),
             performance=performance_values,
             performance_valid=performance_valid_values,
             participation_weight=participation_values,
@@ -5020,6 +5122,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             player_defense_start_ratings=player_defense_start_ratings,
             **fresh_prior_kwargs,
             team_entity=self._fresh_path_team_entity_arrays(team_id_by_code, spans.side_team_codes),
+            league_level=self._fresh_path_league_level_arrays(
+                team_id_by_code, spans.side_team_codes
+            ),
             performance=performance_values,
             performance_valid=performance_valid_values,
             participation_weight=participation_values,
@@ -5142,7 +5247,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             compiled_predictor=self._compiled_performance_predictor,
             player_ratings=kernel_result.pre_off_ratings,
             team_ratings=kernel_result.team_ratings,
-            opponent_ratings=kernel_result.opponent_ratings,
+            opponent_ratings=self._league_centered(
+                kernel_result.opponent_ratings, kernel_result.league_def_levels
+            ),
             extra_values=extra_values,
             predictions=kernel_result.predicted_offense,
             targets=performance,
@@ -5330,6 +5437,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **self._state_start_seed_kwargs(state, state_league_indices, state_league_names),
             **future_prior_kwargs,
             team_entity=self._team_entity_arrays(side_team_ids),
+            league_level=self._league_level_arrays(side_team_ids),
             performance=np.asarray(performance_values, dtype=np.float64),
             performance_valid=np.asarray(performance_valid_values, dtype=np.bool_),
             participation_weight=np.asarray(participation_values, dtype=np.float64),
@@ -6376,6 +6484,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
         self._require_no_team_entity("the staged rating kernel")
+        kwargs.pop("league_level", None)
         if (
             self.shared_defense_credit
             or self.defense_weighted_team_rating

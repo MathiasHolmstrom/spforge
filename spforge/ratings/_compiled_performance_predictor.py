@@ -488,6 +488,11 @@ class HistoricalRatingKernelResult:
     # Offense confidence before each update: the decayed, capped participation
     # the rating's update speed reads (known before the match).
     pre_off_confidence: np.ndarray
+    # center_opponent_on_league: each row's league offense and defense levels
+    # (the mean of every team's latest committed pre-match side rating); zeros
+    # with the switch off. Prediction slots read the opponent less its level.
+    league_off_levels: np.ndarray | None = None
+    league_def_levels: np.ndarray | None = None
 
 
 def _start_value_arrays(
@@ -503,6 +508,43 @@ def _start_value_arrays(
 
 # The team entity's "no period seen yet" marker (period codes are non-negative).
 TEAM_ENTITY_NO_PERIOD = np.iinfo(np.int64).min
+
+
+@dataclass(slots=True)
+class LeagueLevelArrays:
+    """center_opponent_on_league's state: each team's latest committed pre-match side ratings.
+
+    ``side_team`` maps each match side to its team (-1: none); ``off_values``
+    and ``def_values`` (NaN: not seen) are read before and updated after each
+    update group, in place, so a later pass (serving) continues from them.
+    """
+
+    side_team: np.ndarray
+    off_values: np.ndarray
+    def_values: np.ndarray
+
+    @staticmethod
+    def new_state(n_teams: int) -> tuple[np.ndarray, np.ndarray]:
+        return np.full(n_teams, np.nan), np.full(n_teams, np.nan)
+
+
+def _league_level_kernel_args(
+    league_level: LeagueLevelArrays | None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    if league_level is None:
+        return (
+            np.empty(0, dtype=np.int64),
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+        )
+    side_team = np.asarray(league_level.side_team, dtype=np.int64)
+    if not side_team.size:
+        raise ValueError("center_opponent_on_league needs each side's team")
+    if league_level.off_values.shape != league_level.def_values.shape:
+        raise ValueError("League level state arrays differ in length")
+    if int(side_team.max()) >= league_level.off_values.shape[0]:
+        raise ValueError("A side's team has no league level state")
+    return side_team, league_level.off_values, league_level.def_values
 
 
 @dataclass(slots=True)
@@ -1609,6 +1651,7 @@ def run_historical_rating_kernel(
     defense_context_weight: np.ndarray | None = None,
     defense_prediction_uses_observed_team_mixture: bool = False,
     team_entity: TeamEntityArrays | None = None,
+    league_level: LeagueLevelArrays | None = None,
 ) -> HistoricalRatingKernelResult:
     if defense_prediction_uses_observed_team_mixture and (
         not defense_opponent_context
@@ -1652,6 +1695,8 @@ def run_historical_rating_kernel(
         team_ratings,
         opponent_ratings,
         pre_off_confidence,
+        league_off_levels,
+        league_def_levels,
     ) = _run_historical_rating_kernel(
         compiled_predictor.feature_ids,
         compiled_predictor.coefficients,
@@ -1778,6 +1823,7 @@ def run_historical_rating_kernel(
             defense_context_weight, defense_opponent_context, extra_values.shape[0]
         ),
         bool(defense_prediction_uses_observed_team_mixture),
+        *_league_level_kernel_args(league_level),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -1789,6 +1835,8 @@ def run_historical_rating_kernel(
         team_ratings=team_ratings,
         opponent_ratings=opponent_ratings,
         pre_off_confidence=pre_off_confidence,
+        league_off_levels=league_off_levels,
+        league_def_levels=league_def_levels,
     )
 
 
@@ -4266,6 +4314,8 @@ def _queue_side_updates(
     defense_context_side_index: int = -1,
     defense_prediction_uses_observed_team_mixture: bool = False,
     team_entity_value: float = 0.0,
+    league_off_level: float = 0.0,
+    league_def_level: float = 0.0,
 ) -> tuple[int, int]:
     start = side_starts[side_index]
     length = side_lengths[side_index]
@@ -4308,7 +4358,9 @@ def _queue_side_updates(
             coefficients,
             off_pre + team_entity_value,
             team_off_rating,
-            opponent_def_rating,
+            # The opponent slot reads the opponent relative to its league's level
+            # (0.0 without center_opponent_on_league: the raw rating).
+            opponent_def_rating - league_def_level,
             extra_values[occurrence_index],
             intercept,
             reference_rating,
@@ -4392,9 +4444,9 @@ def _queue_side_updates(
                 if defense_prediction_uses_opponent_role
                 else (team_def_rating if shared_defense_credit else def_pre),
                 opponent_off_rating if defense_prediction_uses_opponent_role else team_def_rating,
-                (team_def_rating if shared_defense_credit else def_pre)
+                ((team_def_rating if shared_defense_credit else def_pre) - league_def_level)
                 if defense_prediction_uses_opponent_role
-                else opponent_off_rating,
+                else opponent_off_rating - league_off_level,
                 extra_values[occurrence_index],
                 defense_intercept,
                 reference_rating,
@@ -5957,6 +6009,9 @@ def _run_historical_rating_kernel(
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
     defense_prediction_uses_observed_team_mixture: bool = False,
+    league_side_team: np.ndarray | None = None,
+    league_off_values: np.ndarray | None = None,
+    league_def_values: np.ndarray | None = None,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -5978,6 +6033,24 @@ def _run_historical_rating_kernel(
     out_team_ratings = np.empty(n_occurrences, dtype=np.float64)
     out_opponent_ratings = np.empty(n_occurrences, dtype=np.float64)
     out_pre_off_confidence = np.empty(n_occurrences, dtype=np.float64)
+    # center_opponent_on_league: each team's latest pre-match side ratings,
+    # committed once its update group is applied, so a row's league level
+    # reads earlier groups only (empty league_side_team: switch off, level 0.0).
+    use_league_level = league_side_team.shape[0] > 0
+    out_league_off = np.zeros(n_occurrences, dtype=np.float64)
+    out_league_def = np.zeros(n_occurrences, dtype=np.float64)
+    league_off_sum = 0.0
+    league_def_sum = 0.0
+    league_count = 0
+    for league_team in range(league_off_values.shape[0]):
+        if not math.isnan(league_off_values[league_team]):
+            league_off_sum += league_off_values[league_team]
+            league_def_sum += league_def_values[league_team]
+            league_count += 1
+    league_pending_team = np.empty(2 * n_matches, dtype=np.int64)
+    league_pending_off = np.empty(2 * n_matches, dtype=np.float64)
+    league_pending_def = np.empty(2 * n_matches, dtype=np.float64)
+    league_pending_count = 0
 
     pending_player_indices = np.empty(n_occurrences, dtype=np.int64)
     pending_pre_off = np.empty(n_occurrences, dtype=np.float64)
@@ -6102,6 +6175,18 @@ def _run_historical_rating_kernel(
                 team_entity_max_weight,
             )
             pending_team_count = 0
+            for league_item in range(league_pending_count):
+                league_team = league_pending_team[league_item]
+                if math.isnan(league_off_values[league_team]):
+                    league_count += 1
+                else:
+                    league_off_sum -= league_off_values[league_team]
+                    league_def_sum -= league_def_values[league_team]
+                league_off_values[league_team] = league_pending_off[league_item]
+                league_def_values[league_team] = league_pending_def[league_item]
+                league_off_sum += league_pending_off[league_item]
+                league_def_sum += league_pending_def[league_item]
+            league_pending_count = 0
             if match_day_numbers[match_index] != cached_start_day:
                 _apply_population_anchor(
                     population_anchor,
@@ -6373,6 +6458,22 @@ def _run_historical_rating_kernel(
         )
         side1_off_rating += side1_team_value
         side2_off_rating += side2_team_value
+        league_off_level = 0.0
+        league_def_level = 0.0
+        if use_league_level:
+            if league_count > 0:
+                league_off_level = league_off_sum / league_count
+                league_def_level = league_def_sum / league_count
+            for league_side, league_off_value, league_def_value in (
+                (side1, side1_off_rating, side1_def_rating),
+                (side2, side2_off_rating, side2_def_rating),
+            ):
+                league_team = league_side_team[league_side]
+                if league_team >= 0:
+                    league_pending_team[league_pending_count] = league_team
+                    league_pending_off[league_pending_count] = league_off_value
+                    league_pending_def[league_pending_count] = league_def_value
+                    league_pending_count += 1
         _accumulate_population_anchor(
             side1,
             side_starts,
@@ -6517,6 +6618,8 @@ def _run_historical_rating_kernel(
             side2,
             defense_prediction_uses_observed_team_mixture,
             side1_team_value,
+            league_off_level,
+            league_def_level,
         )
         side2_output_start = output_position
         side2_pending_start = pending_position
@@ -6590,7 +6693,13 @@ def _run_historical_rating_kernel(
             side1,
             defense_prediction_uses_observed_team_mixture,
             side2_team_value,
+            league_off_level,
+            league_def_level,
         )
+        if use_league_level:
+            for league_row in range(side1_output_start, output_position):
+                out_league_off[league_row] = league_off_level
+                out_league_def[league_row] = league_def_level
         for team_side, team_output_start in (
             (side1, side1_output_start),
             (side2, side2_output_start),
@@ -6704,6 +6813,18 @@ def _run_historical_rating_kernel(
             team_entity_max_weight,
         )
         pending_team_count = 0
+        for league_item in range(league_pending_count):
+            league_team = league_pending_team[league_item]
+            if math.isnan(league_off_values[league_team]):
+                league_count += 1
+            else:
+                league_off_sum -= league_off_values[league_team]
+                league_def_sum -= league_def_values[league_team]
+            league_off_values[league_team] = league_pending_off[league_item]
+            league_def_values[league_team] = league_pending_def[league_item]
+            league_off_sum += league_pending_off[league_item]
+            league_def_sum += league_pending_def[league_item]
+        league_pending_count = 0
         _apply_population_anchor(
             population_anchor,
             cached_start_day,
@@ -6725,6 +6846,8 @@ def _run_historical_rating_kernel(
         out_team_ratings,
         out_opponent_ratings,
         out_pre_off_confidence,
+        out_league_off,
+        out_league_def,
     )
 
 
