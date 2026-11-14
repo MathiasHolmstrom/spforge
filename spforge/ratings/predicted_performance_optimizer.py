@@ -31,6 +31,11 @@ OptimizerLoss = Literal["weighted_mse", "binomial"]
 _PROBABILITY_EPSILON = 1e-12
 _WEIGHTED_MSE_MAX_ITERATIONS = 25
 _BINOMIAL_MAX_ITERATIONS = 50
+# Structural (a search procedure value, never a result): what the coefficient search scores, in units of its
+# start's loss, at coefficients whose replay has no finite loss (a log-link prediction at or below zero). L-BFGS-B's
+# line search cannot backtrack from an infinite value and stops at its start; any finite value above the start
+# (1) lets it backtrack, and its accepted steps only lower the loss, so the search never ends there.
+_INFEASIBLE_SEARCH_LOSS = 1e3
 
 
 @runtime_checkable
@@ -105,11 +110,19 @@ class PredictedPerformanceOptimizer:
         fit_features: list[str] | None = None,
         fit_intercept: bool = True,
         replay_workers: int | None = None,
+        backtrack_infeasible: bool = False,
     ):
         """``replay_workers`` threads evaluate a finite-difference gradient's
         replays concurrently, each on its own copy of the working generator
         (the prepared input is read-only and shared). The replays and their
-        loss are the same at any count; ``None`` uses every CPU."""
+        loss are the same at any count; ``None`` uses every CPU.
+
+        ``backtrack_infeasible`` (correctness fix, per configuration; off
+        reproduces the earlier output): coefficients whose replay has no finite
+        loss (a log-link prediction at or below zero) score a finite value above
+        the start for the search instead of infinity, so L-BFGS-B's line search
+        backtracks from them instead of stopping at its start, where every
+        replay-fitted term would keep its seed."""
         if loss not in {"weighted_mse", "binomial"}:
             raise ValueError("loss must be 'weighted_mse' or 'binomial'")
         self.rating_generator = rating_generator
@@ -121,6 +134,7 @@ class PredictedPerformanceOptimizer:
             max_iterations if max_iterations is not None else self._default_max_iterations(loss)
         )
         self.sample_target = sample_target
+        self.backtrack_infeasible = bool(backtrack_infeasible)
         self.replay_workers = int(
             replay_workers if replay_workers is not None else (os.cpu_count() or 1)
         )
@@ -378,8 +392,15 @@ class PredictedPerformanceOptimizer:
                     ThreadPoolExecutor(max_workers=n_workers, initializer=adopt_replica)
                 )
                 options["workers"] = pool.map
+
+            def searched(values: np.ndarray) -> float:
+                loss = objective(values) / scale
+                if self.backtrack_infeasible and not math.isfinite(loss):
+                    return _INFEASIBLE_SEARCH_LOSS
+                return loss
+
             result = minimize(
-                lambda values: objective(values) / scale,
+                searched,
                 initial_values,
                 method="L-BFGS-B",
                 jac="2-point",
@@ -392,7 +413,7 @@ class PredictedPerformanceOptimizer:
                 callback=record_accepted,
                 options=options,
             )
-        final_loss = float(result.fun) * scale
+        final_loss = objective(result.x) if self.backtrack_infeasible else float(result.fun) * scale
         if not math.isfinite(final_loss):
             raise ValueError("Coefficient fit ended at a non-finite replayed loss")
         best_coefficients, best_intercept = unpack(result.x)
