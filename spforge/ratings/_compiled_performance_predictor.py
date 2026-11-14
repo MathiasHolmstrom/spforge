@@ -1242,6 +1242,19 @@ def _newcomer_uncertainty(value: object, off_entry_weight: np.ndarray) -> float:
     return value
 
 
+def _read_only(values: np.ndarray) -> np.ndarray:
+    """A read-only view of an observation input the kernels only read (no copy).
+
+    Numba types a read-only array apart from a writable one and compiles the kernel once per
+    combination; callers pass these inputs both ways (a polars column's view is read-only, a computed
+    array is not), so the same kernel compiled up to four times (~30 s each). One type per argument
+    keeps each kernel to one compiled specialization.
+    """
+    view = values.view()
+    view.flags.writeable = False
+    return view
+
+
 def run_weighted_mse_loss_kernel(
     *,
     compiled_predictor: CompiledPerformancePredictor,
@@ -1392,19 +1405,19 @@ def run_weighted_mse_loss_kernel(
         start_prior_gain_ratios,
         start_prior_stats,
         start_prior_label_games,
-        performance,
-        performance_valid,
-        participation_weight,
-        offense_update_prior_strength,
-        projected_participation_weight,
-        (
+        _read_only(performance),
+        _read_only(performance_valid),
+        _read_only(participation_weight),
+        _read_only(offense_update_prior_strength),
+        _read_only(projected_participation_weight),
+        _read_only(
             projected_participation_weight
             if projected_defense_weight is None
             else projected_defense_weight
         ),
-        defense_weight,
-        defense_performance,
-        defense_performance_valid,
+        _read_only(defense_weight),
+        _read_only(defense_performance),
+        _read_only(defense_performance_valid),
         extra_values,
         _confidence_shock_array(confidence_shock, extra_values),
         off_ratings,
@@ -1662,19 +1675,19 @@ def run_historical_rating_kernel(
         start_prior_gain_ratios,
         start_prior_stats,
         start_prior_label_games,
-        performance,
-        performance_valid,
-        participation_weight,
-        offense_update_prior_strength,
-        projected_participation_weight,
-        (
+        _read_only(performance),
+        _read_only(performance_valid),
+        _read_only(participation_weight),
+        _read_only(offense_update_prior_strength),
+        _read_only(projected_participation_weight),
+        _read_only(
             projected_participation_weight
             if projected_defense_weight is None
             else projected_defense_weight
         ),
-        defense_weight,
-        defense_performance,
-        defense_performance_valid,
+        _read_only(defense_weight),
+        _read_only(defense_performance),
+        _read_only(defense_performance_valid),
         extra_values,
         _confidence_shock_array(confidence_shock, extra_values),
         off_ratings,

@@ -80,6 +80,15 @@ and put steals 7% low.
   seen in the future). A change to rating or feature state or to new-entity
   starts keeps it passing, and a new state-changing option or generator is
   covered by adding a case to its `CASES`, not by a new test.
+- A fit recovers known answers: `tests/ratings/test_fit_known_answer.py` fits
+  every term of production-shaped ratings (log and linear target, split and
+  unsplit, weighted MSE and binomial, precision update) from a neutral seed on
+  synthetic data with known effects. Each term must reach its effect, and the
+  fitted generator must publish the loss the fit reported. db5c5cd left every
+  fitted term at 0.0 with no test failing; this catches that in under a
+  second. A change to the coefficient fit, its replay or the compiled predictor
+  keeps it passing, and a new loss, target family or fitted-term kind adds a
+  case to its `CASES`, not a new test.
 - Empirical-history generators must prove persisted next-event feature parity,
   same-event label invariance, and read-only repeated/reordered future calls;
   shape/schema tests alone are insufficient.
@@ -95,10 +104,11 @@ and put steals 7% low.
   the user asks for a commit, PR, or isolated branch workflow.
 - Run the focused tests of what you change while developing. A `git push`
   runs only the seconds-fast `invariant-tests-pre-push` hook (future/history
-  parity, saved-state compatibility); never skip it with `--no-verify`, except
-  the `dev/*` push of a dev build below. The
-  full suite runs in GitHub Actions on every push to main and every PR
-  (`.github/workflows/tests.yml`); never run it locally before a push.
+  parity, saved-state compatibility, known-answer fits); never skip it with
+  `--no-verify`, except the `dev/*` push of a dev build below. The full suite
+  runs on the exact commit a monorepo pin moves to (its Spot run,
+  `pinned-spforge-suite`; a failure refuses the ship). GitHub Actions jobs do
+  not start, so CI is no gate. Never run the full suite locally before a push.
 - Try an unverified change as an unchecked dev build first; run the full
   checks only on the version you keep. Any spforge change whose effect on a
   model is not yet shown starts as a dev build: `scripts/dev_build.sh NAME`
@@ -111,7 +121,7 @@ and put steals 7% low.
   monorepo's update-spforge skill has the full route. A dev build never
   becomes a release: monorepo main refuses a pin that is not on spforge main,
   and promotion refuses a run that installed one. Once a dev-build run has
-  shown the change is good, push it to main the checked way (pre-push hook, CI,
+  shown the change is good, push it to main the checked way (pre-push hook,
   version bump) and pin that release. When it leads nowhere, remove it with
   `~/bin/agent_cleanup dev-build --repo ~/code/player-performance-ratings NAME`
   (it keeps a bundle as evidence); never delete `dev/*` by hand.
