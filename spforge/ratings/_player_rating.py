@@ -3446,6 +3446,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         targets are None."""
         if not self.use_off_def_split:
             return None
+        if self.defense_prediction_uses_observed_team_mixture:
+            # The observed mixture's defense expectation is the offense
+            # predictor on the attacking rows the defender faced, each read in
+            # its offense slots (the defending rating in the opponent slot):
+            # its terms are the offense rows' terms, centered at the offense
+            # centers, so there is no separate defense population to center.
+            return None
         if self.defense_context_side != "own" or self.defense_prediction_uses_team_mixture:
             raise ValueError("Per-side centering supports the own-context defense prediction only")
         kernel_result = self._run_prepared_historical_rating_kernel(prepared_input)

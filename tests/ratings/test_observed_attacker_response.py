@@ -20,6 +20,7 @@ from spforge.ratings._compiled_performance_predictor import (
 )
 from spforge.ratings.performance_calibration import calibration_source_recipe
 from spforge.ratings.player_performance_predictor import PerformancePredictor
+from spforge.ratings.predicted_performance_optimizer import PredictedPerformanceOptimizer
 
 
 def _generator(**overrides):
@@ -469,3 +470,34 @@ def test_saved_future_reads_no_observed_population_and_does_not_mutate_state():
     keys = ["game", "team", "player"]
     assert expected.sort(keys).equals(saved.future_transform(future.reverse()).sort(keys))
     assert pickle.dumps(saved) == before
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_replayed_fit_centers_a_computed_term_without_defense_gaps(shared):
+    """The observed mixture reads the defense expectation from the attacking
+    offense rows (their terms, at the offense centers): the replayed fit centers
+    a computed term once, with no separate defense population to center."""
+    history = _algorithm_history("g", datetime(2024, 1, 1))
+    generator = _generator(
+        defense_context_side="opponent",
+        defense_prediction_uses_observed_team_mixture=True,
+        shared_defense_credit=shared,
+        performance_predictor=PerformancePredictor(
+            coefficients={"opponent_team_rating": 0.6, "player_rating": 1.0},
+            target_model="log",
+            intercept=-2.0,
+            fit_intercept=False,
+            requires_centered_target_mean=False,
+        ),
+        performance_coefficients=None,
+    )
+    result = PredictedPerformanceOptimizer(
+        rating_generator=generator,
+        max_iterations=2,
+        fit_features=["opponent_team_rating"],
+        fit_intercept=False,
+    ).optimize(history)
+
+    assert np.isfinite(result.coefficients["opponent_team_rating"])
+    fitted = result.rating_generator.performance_predictor
+    assert not fitted.defense_center_gaps
