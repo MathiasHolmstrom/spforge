@@ -1068,11 +1068,14 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         if df.height == 0:
             return df
         raw = df.get_column(expectation_columns[0]).cast(pl.Float64).to_numpy().copy()
-        # UTC nanoseconds since the epoch, as whole days.
-        day = (
-            _history_dates(df, self.column_names.start_date).cast(pl.Int64).to_numpy()
-            // 86_400_000_000_000
-        )
+        pooled = bool(getattr(self, "expectation_level_offset_pooled", False))
+        # UTC nanoseconds since the epoch, as whole days; pooled: the start
+        # instant itself, so an expectation uses every earlier event's outcome
+        # (as the rating does) and a fit up to any instant serves the same
+        # expectation its history emits, also with several events on one day.
+        day = _history_dates(df, self.column_names.start_date).cast(pl.Int64).to_numpy()
+        if not pooled:
+            day = day // 86_400_000_000_000
         # The rows the offset applies to: any finite expectation on a linear target.
         positive = np.isfinite(raw) if linear else np.isfinite(raw) & (raw > 0.0)
         if logistic:
@@ -1123,7 +1126,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             rate,
             logistic,
             linear,
-            bool(getattr(self, "expectation_level_offset_pooled", False)),
+            pooled,
         )
         self._expectation_level_offsets = offsets
         return df.with_columns(pl.Series(column, adjusted) for column in expectation_columns)
@@ -2385,8 +2388,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             and float(expectation_level_offset_rate) >= 0.0
         ):
             raise ValueError("expectation_level_offset_rate must be finite and nonnegative")
-        if int(expectation_level_offset_bins) < 2:
-            raise ValueError("expectation_level_offset_bins must be at least 2")
+        if int(expectation_level_offset_bins) < 1:
+            raise ValueError(
+                "expectation_level_offset_bins must be at least 1 (1: one league-wide level)"
+            )
         self.expectation_level_offset_rate = float(expectation_level_offset_rate)
         self.expectation_level_offset_bins = int(expectation_level_offset_bins)
         # Log or linear target: pool a date's update rows per level into one
