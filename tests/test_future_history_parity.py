@@ -173,6 +173,20 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[pl.DataFrame], pl.DataFra
         lambda f: f,
         True,
     ),
+    "player_pooled_level_offset": (
+        _player_rating(
+            {"start_rating_group": "group"},
+            expectation_level_offset_rate=0.2,
+            expectation_level_offset_bins=2,
+            expectation_level_offset_pooled=True,
+            features_out=[
+                RatingKnownFeatures.PLAYER_OFF_RATING,
+                RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE,
+            ],
+        ),
+        lambda f: f,
+        True,
+    ),
     "team_rating": (_team_rating, _team_rows, True),
     "lag": (
         lambda: LagTransformer(features=["perf"], lag_length=2, granularity=["player"]),

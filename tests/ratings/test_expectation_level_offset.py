@@ -153,12 +153,12 @@ def test_the_offset_requires_valid_settings():
         _generator(rate=1.0, target_model="logistic").fit_transform(_history(days=5))
     with pytest.raises(ValueError, match="nonnegative"):
         _generator(rate=-0.1)
-    with pytest.raises(ValueError, match="at least 2"):
+    with pytest.raises(ValueError, match="at least 1"):
         PlayerPerformanceRatingGenerator(
             performance_column="rate",
             rating_change_multiplier_offense=0.01,
             rating_change_multiplier_defense=0.01,
-            expectation_level_offset_bins=1,
+            expectation_level_offset_bins=0,
         )
 
 
