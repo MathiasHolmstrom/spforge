@@ -15,7 +15,7 @@ db5c5cd (0.13.35) failed both log-target cases: its first per-standard-deviation
 L-BFGS-B could not backtrack from the infinite loss and returned its start, so every free term stayed exactly 0.0
 (NBA 3PA per usage shipped with opponent_team_rating, is_home and is_playoffs dead). The previous release learned
 them. The fix is the per-configuration switch backtrack_infeasible (default off reproduces db5c5cd's output), so
-the log-target cases fit with it on, as a rating adopting it does.
+the log-target cases fit with it on, as a rating adopting it does; with it off, a search stuck at its start raises.
 """
 
 from __future__ import annotations
@@ -168,15 +168,12 @@ def _published_loss(
     return float(-np.average(log_likelihood, weights=weights))
 
 
-@pytest.mark.parametrize("case", sorted(CASES))
-def test_fit_recovers_every_known_term_and_publishes_what_it_fit(case):
-    spec = CASES[case]
-    terms = list(spec["bounds"])
-    generator = PlayerPerformanceRatingGenerator(
+def _generator(spec: dict) -> PlayerPerformanceRatingGenerator:
+    return PlayerPerformanceRatingGenerator(
         performance_column="perf",
         column_names=COLUMNS,
         performance_predictor="difference",
-        performance_coefficients={"player_rating": 1.0, **dict.fromkeys(terms, 0.0)},
+        performance_coefficients={"player_rating": 1.0, **dict.fromkeys(spec["bounds"], 0.0)},
         intercept=0.0,
         reference_rating=float("nan"),
         requires_centered_target_mean=False,
@@ -184,8 +181,14 @@ def test_fit_recovers_every_known_term_and_publishes_what_it_fit(case):
         **spec["generator"],
     )
 
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_fit_recovers_every_known_term_and_publishes_what_it_fit(case):
+    spec = CASES[case]
+    terms = list(spec["bounds"])
+
     result = PredictedPerformanceOptimizer(
-        rating_generator=generator, fit_features=terms, replay_workers=1, **spec["fit"]
+        rating_generator=_generator(spec), fit_features=terms, replay_workers=1, **spec["fit"]
     ).optimize(LEAGUE)
 
     for term, (low, high) in spec["bounds"].items():
@@ -194,3 +197,18 @@ def test_fit_recovers_every_known_term_and_publishes_what_it_fit(case):
     assert _published_loss(result.rating_generator, LEAGUE, spec["fit"]["loss"]) == pytest.approx(
         result.loss_history[-1], rel=1e-6
     )
+
+
+def test_fit_refuses_a_search_stuck_at_its_start_without_backtracking():
+    """db5c5cd's input with backtrack_infeasible at its default (off): the search meets an infeasible replay and
+    cannot leave its start, so the fit raises instead of returning every term at its seed."""
+    spec = CASES["log_split_precision"]
+    fit = {key: value for key, value in spec["fit"].items() if key != "backtrack_infeasible"}
+
+    with pytest.raises(ValueError, match="stopped at its start"):
+        PredictedPerformanceOptimizer(
+            rating_generator=_generator(spec),
+            fit_features=list(spec["bounds"]),
+            replay_workers=1,
+            **fit,
+        ).optimize(LEAGUE)

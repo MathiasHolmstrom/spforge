@@ -413,6 +413,22 @@ class PredictedPerformanceOptimizer:
                 callback=record_accepted,
                 options=options,
             )
+        # Without the backtrack, a search that met an infeasible replay and
+        # never left its start returns every fitted term at its seed: a dead
+        # fit that would publish as if fitted (db5c5cd: NBA 3PA per usage held
+        # opponent_team_rating, is_home and is_playoffs at 0.0). It is refused.
+        if (
+            not self.backtrack_infeasible
+            and np.array_equal(result.x, initial_values)
+            and any(math.isinf(value) for value in evaluated.values())
+        ):
+            stuck = [feature_names[index] for index in free_coefficient_indices]
+            raise ValueError(
+                "Coefficient fit stopped at its start: a search step reached coefficients whose "
+                "replay has no finite loss (a log-link prediction at or below zero), L-BFGS-B "
+                f"cannot backtrack from it, and every fitted term would keep its seed ({stuck}). "
+                "Fit with backtrack_infeasible=True (selection.optimizer_kwargs)."
+            )
         final_loss = objective(result.x) if self.backtrack_infeasible else float(result.fun) * scale
         if not math.isfinite(final_loss):
             raise ValueError("Coefficient fit ended at a non-finite replayed loss")
