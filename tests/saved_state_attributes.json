@@ -1,5 +1,5 @@
 {
- "version": "0.13.39",
+ "version": "0.13.40",
  "classes": {
   "spforge.data_structures.ColumnNames": [
    "defense_participation_weight",
@@ -64,6 +64,8 @@
    "_feature_history_end",
    "_features_out",
    "_historical_only_output_schema",
+   "_league_level_index",
+   "_league_level_state",
    "_participation_weight_max",
    "_performance_features",
    "_performance_mean_last_sample_count",
@@ -101,6 +103,7 @@
    "auto_scale_participation_weights",
    "auto_scale_performance",
    "calibrate_offset_residual",
+   "center_opponent_on_league",
    "column_names",
    "confidence_days_ago_multiplier",
    "confidence_max_days",
