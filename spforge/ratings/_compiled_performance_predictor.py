@@ -608,6 +608,7 @@ def _team_entity_side_change(
     zero_inflated_probability: float,
     weights: np.ndarray,
     prior_strength: float,
+    arithmetic_log_step: bool = False,
 ) -> tuple[int, float, float]:
     """The team component's precision step from its players' participation-weighted working residual.
 
@@ -624,10 +625,14 @@ def _team_entity_side_change(
     start = side_starts[side]
     residual_sum = 0.0
     weight_sum = 0.0
+    observed_sum = 0.0
+    expected_sum = 0.0
     for item in range(side_lengths[side]):
         occurrence = start + item
         weight = participation_weight[occurrence]
         if performance_valid[occurrence] and math.isfinite(weight) and weight > 0.0:
+            observed_sum += weight * performance[occurrence]
+            expected_sum += weight * out_pred_off[output_start + item]
             residual_sum += weight * _working_residual(
                 performance[occurrence],
                 out_pred_off[output_start + item],
@@ -638,6 +643,14 @@ def _team_entity_side_change(
     if weight_sum <= 0.0:
         return -1, 0.0, 0.0
     step = weight_sum / (weights[team] + prior_strength + weight_sum)
+    if arithmetic_log_step and target_model_id == 2:
+        # The rating's rate-space step at team level: the team's expected
+        # total moves a share ``step`` of the way to its observed total. The
+        # players' mean working residual is unbounded as a rare shooter's
+        # expectation shrinks; the ratio of totals is not.
+        if not expected_sum > 0.0:
+            return -1, 0.0, 0.0
+        return team, math.log1p(step * (observed_sum - expected_sum) / expected_sum), weight_sum
     return team, step * residual_sum / weight_sum, weight_sum
 
 
@@ -6596,6 +6609,7 @@ def _run_historical_rating_kernel(
                 zero_inflated_probability,
                 team_entity_weights,
                 team_entity_prior_strength,
+                arithmetic_log_step,
             )
             if team >= 0:
                 pending_team_ids[pending_team_count] = team
