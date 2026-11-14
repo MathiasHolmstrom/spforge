@@ -616,7 +616,9 @@ class PredictedPerformanceOptimizer:
         intercept: float,
     ) -> float:
         """The loss of a complete chronological replay with these coefficients steering every update."""
-        if self.loss == "weighted_mse":
+        # The weighted-MSE kernel has no team entity; with one, score the same
+        # offense rows (participation-weighted squared error) on the replay.
+        if self.loss == "weighted_mse" and not getattr(working_generator, "team_entity_enabled", False):
             return self._evaluate_prepared_weighted_mse_loss(
                 working_generator=working_generator,
                 prepared_sample_input=prepared_sample_input,
@@ -641,6 +643,10 @@ class PredictedPerformanceOptimizer:
         )
         if not targets.size:
             raise ValueError("No predicted performance samples were collected")
+        if self.loss == "weighted_mse":
+            error = predictions - targets
+            weight_sum = float(np.sum(weights))
+            return float(np.sum(weights * error * error) / weight_sum) if weight_sum else math.inf
         return self._binomial_loss(predictions, targets, weights)
 
     def _evaluate_prepared_weighted_mse_loss(
