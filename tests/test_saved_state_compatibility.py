@@ -20,8 +20,8 @@ import copy
 import json
 import pickle
 import sys
+import tomllib
 from collections.abc import Callable, Iterator
-from importlib.metadata import version
 from pathlib import Path
 
 import polars as pl
@@ -144,7 +144,11 @@ if __name__ == "__main__" and sys.argv[1:] == ["--record"]:
     MANIFEST.write_text(
         json.dumps(
             {
-                "version": version("spforge"),
+                # The release being recorded is this checkout's; the installed
+                # metadata may be another checkout's (a worktree runs the primary .venv).
+                "version": tomllib.loads((MANIFEST.parents[1] / "pyproject.toml").read_text())[
+                    "project"
+                ]["version"],
                 "classes": {k: sorted(v) for k, v in sorted(_attributes_now().items())},
             },
             indent=1,
