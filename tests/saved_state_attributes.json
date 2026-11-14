@@ -1,5 +1,5 @@
 {
- "version": "0.13.25",
+ "version": "0.13.36",
  "classes": {
   "spforge.data_structures.ColumnNames": [
    "defense_participation_weight",
@@ -125,6 +125,7 @@
    "defense_update_participation_weight_multipliers",
    "defense_weighted_team_rating",
    "expectation_level_offset_bins",
+   "expectation_level_offset_pooled",
    "expectation_level_offset_rate",
    "extra_granularity",
    "kwargs",
