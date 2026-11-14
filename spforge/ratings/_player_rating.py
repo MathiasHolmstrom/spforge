@@ -236,13 +236,14 @@ def _expectation_level_offset_pass(
     the observed outcome (fixed point: the level's mean outcome). Otherwise
     the offset is on the log rate.
 
-    ``pooled`` (log or linear target): a date's update rows are pooled per
-    level into one step that moves the level's expected total ``f`` of the way
-    to its observed total, ``f = rate * W / (1 + rate * W)`` with ``W`` the
-    date's summed update weight. Same fixed point as the per-row step, but a
-    date with many rows can never swing the offset past it (the per-row step
-    moves ``rate * W`` against one stale expectation), and a zero outcome
-    stays finite on the log rate."""
+    ``pooled``: a date's update rows are pooled per level into one step that
+    moves the level's expected total ``f`` of the way to its observed total,
+    ``f = rate * W / (1 + rate * W)`` with ``W`` the date's summed update
+    weight (logistic: the level's mean expected share moves ``f`` of the way
+    to its mean observed share, taken on the log-odds). Same fixed point as
+    the per-row step, but a date with many rows can never swing the offset
+    past it (the per-row step moves ``rate * W`` against one stale
+    expectation), and a zero outcome stays finite on the log rate."""
     adjusted = raw.copy()
     scores = np.zeros(raw.shape[0], dtype=np.float64)
     n = order.shape[0]
@@ -261,7 +262,7 @@ def _expectation_level_offset_pass(
                     adjusted[i] = raw[i] + offsets[levels[i]]
                 else:
                     adjusted[i] = raw[i] * math.exp(offsets[levels[i]])
-        if pooled and not logistic:
+        if pooled:
             nlev = offsets.shape[0]
             total_w = np.zeros(nlev, dtype=np.float64)
             total_o = np.zeros(nlev, dtype=np.float64)
@@ -277,7 +278,14 @@ def _expectation_level_offset_pass(
                     continue
                 step = rate * total_w[lev]
                 f = step / (1.0 + step)
-                if linear:
+                if logistic:
+                    share = total_e[lev] / total_w[lev]
+                    moved = share + f * (total_o[lev] / total_w[lev] - share)
+                    if 0.0 < share < 1.0 and 0.0 < moved < 1.0:
+                        offsets[lev] += (math.log(moved) - math.log1p(-moved)) - (
+                            math.log(share) - math.log1p(-share)
+                        )
+                elif linear:
                     offsets[lev] += f * (total_o[lev] - total_e[lev]) / total_w[lev]
                 elif total_e[lev] > 0.0:
                     offsets[lev] += math.log1p(f * (total_o[lev] / total_e[lev] - 1.0))
