@@ -225,6 +225,7 @@ def _expectation_level_offset_pass(
     rate: float,
     logistic: bool,
     linear: bool,
+    pooled: bool,
 ) -> np.ndarray:
     """``logistic``: the offset is on the log-odds and a row moves its level's
     expected share ``rate * weight`` of the way to the observed share (the
@@ -233,7 +234,15 @@ def _expectation_level_offset_pass(
     whose fixed point is the level's mean outcome. ``linear``: the offset is
     added in target units and a row moves it ``rate * weight`` of the way to
     the observed outcome (fixed point: the level's mean outcome). Otherwise
-    the offset is on the log rate."""
+    the offset is on the log rate.
+
+    ``pooled`` (log or linear target): a date's update rows are pooled per
+    level into one step that moves the level's expected total ``f`` of the way
+    to its observed total, ``f = rate * W / (1 + rate * W)`` with ``W`` the
+    date's summed update weight. Same fixed point as the per-row step, but a
+    date with many rows can never swing the offset past it (the per-row step
+    moves ``rate * W`` against one stale expectation), and a zero outcome
+    stays finite on the log rate."""
     adjusted = raw.copy()
     scores = np.zeros(raw.shape[0], dtype=np.float64)
     n = order.shape[0]
@@ -252,6 +261,28 @@ def _expectation_level_offset_pass(
                     adjusted[i] = raw[i] + offsets[levels[i]]
                 else:
                     adjusted[i] = raw[i] * math.exp(offsets[levels[i]])
+        if pooled and not logistic:
+            nlev = offsets.shape[0]
+            total_w = np.zeros(nlev, dtype=np.float64)
+            total_o = np.zeros(nlev, dtype=np.float64)
+            total_e = np.zeros(nlev, dtype=np.float64)
+            for k in range(start, stop):
+                i = order[k]
+                if update[i]:
+                    total_w[levels[i]] += weight[i]
+                    total_o[levels[i]] += weight[i] * outcome[i]
+                    total_e[levels[i]] += weight[i] * adjusted[i]
+            for lev in range(nlev):
+                if total_w[lev] <= 0.0:
+                    continue
+                step = rate * total_w[lev]
+                f = step / (1.0 + step)
+                if linear:
+                    offsets[lev] += f * (total_o[lev] - total_e[lev]) / total_w[lev]
+                elif total_e[lev] > 0.0:
+                    offsets[lev] += math.log1p(f * (total_o[lev] / total_e[lev] - 1.0))
+            start = stop
+            continue
         for k in range(start, stop):
             i = order[k]
             if update[i]:
@@ -1092,6 +1123,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             rate,
             logistic,
             linear,
+            bool(getattr(self, "expectation_level_offset_pooled", False)),
         )
         self._expectation_level_offsets = offsets
         return df.with_columns(pl.Series(column, adjusted) for column in expectation_columns)
@@ -2182,6 +2214,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_reversion_period_months: int = 12,
         expectation_level_offset_rate: float = 0.0,
         expectation_level_offset_bins: int = 10,
+        expectation_level_offset_pooled: bool = False,
         rating_transition_shift_column: str | None = None,
         rating_transition_shifts: dict[str, float] | None = None,
         defense_rating_transition_shifts: dict[str, float] | None = None,
@@ -2356,6 +2389,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise ValueError("expectation_level_offset_bins must be at least 2")
         self.expectation_level_offset_rate = float(expectation_level_offset_rate)
         self.expectation_level_offset_bins = int(expectation_level_offset_bins)
+        # Log or linear target: pool a date's update rows per level into one
+        # bounded step (``_expectation_level_offset_pass``). Off keeps the per-row step.
+        self.expectation_level_offset_pooled = bool(expectation_level_offset_pooled)
         self._expectation_level_edges: np.ndarray | None = None
         self._expectation_level_offsets: np.ndarray | None = None
         self.rating_reversion_period_column = rating_reversion_period_column
@@ -2461,6 +2497,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state.setdefault("expectation_level_offset_rate", 0.0)
         state.setdefault("rating_reversion_defense_retention", None)
         state.setdefault("expectation_level_offset_bins", 10)
+        state.setdefault("expectation_level_offset_pooled", False)
         state.setdefault("_expectation_level_edges", None)
         state.setdefault("_expectation_level_offsets", None)
         # Saved before the team entity existed: off.
