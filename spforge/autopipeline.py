@@ -116,7 +116,16 @@ class _OnlyOutputColumns(BaseEstimator, TransformerMixin):
             self.transformer.fit(X, y, **fit_params)
         return self
 
+    def fit_transform(self, X, y=None, **fit_params):
+        self.fit(X, y, **fit_params)
+        if getattr(self.transformer, "cross_fit_splits", None):
+            return self._transform(X, self.transformer.cross_fitted_predictions(X, y))
+        return self._transform(X, None)
+
     def transform(self, X):
+        return self._transform(X, None)
+
+    def _transform(self, X, prediction):
         cols = list(self.output_cols) if self.output_cols is not None else []
         # Inject extra context columns (e.g. scenario_id) that were stripped by an
         # enclosing ColumnTransformer's integer-index column selection (set at fit time).
@@ -133,7 +142,11 @@ class _OnlyOutputColumns(BaseEstimator, TransformerMixin):
                     else:
                         # vals indexed by original position — align by integer index
                         X[col] = pd.Series(vals, index=idx)
-        Z = self.transformer.transform(X)
+        Z = (
+            self.transformer.transform(X)
+            if prediction is None
+            else self.transformer.transform(X, _prediction=prediction)
+        )
 
         if hasattr(Z, "columns"):
             if cols:
@@ -273,6 +286,7 @@ class AutoPipeline(BaseEstimator):
         numeric_features: list[str] | None = None,
         remainder: str = "drop",
         fit_metadata_columns: list[str] | None = None,
+        tune_predictor_transformers: bool = False,
     ):
         self.estimator_features = estimator_features
         self.feature_names = estimator_features  # Internal compat
@@ -293,6 +307,7 @@ class AutoPipeline(BaseEstimator):
         self.numeric_features = numeric_features
         self.remainder = remainder
         self.fit_metadata_columns = fit_metadata_columns
+        self.tune_predictor_transformers = tune_predictor_transformers
         if fit_metadata_columns and granularity:
             raise ValueError("Fit metadata is not supported with aggregated estimator granularity")
         if set(fit_metadata_columns or []) & set(estimator_features):
@@ -318,7 +333,51 @@ class AutoPipeline(BaseEstimator):
 
     def __setstate__(self, state):
         state.setdefault("fit_metadata_columns", None)
+        state.setdefault("tune_predictor_transformers", False)
         super().__setstate__(state)
+
+    def _tunable_predictor_estimators(self) -> dict[str, Any]:
+        """Each predictor transformer's own estimator, by ``predictor_transformer_<index>``, when
+        ``tune_predictor_transformers`` exposes them to a parameter search."""
+        if not getattr(self, "tune_predictor_transformers", False):
+            return {}
+        estimators = {}
+        for idx, transformer in enumerate(self.predictor_transformers or []):
+            estimator = getattr(transformer, "estimator", None)
+            if (
+                estimator is not None
+                and hasattr(estimator, "get_params")
+                and hasattr(estimator, "set_params")
+            ):
+                estimators[f"predictor_transformer_{idx}"] = estimator
+        return estimators
+
+    def get_params(self, deep: bool = True) -> dict[str, Any]:
+        params = super().get_params(deep=deep)
+        if deep:
+            for name, estimator in self._tunable_predictor_estimators().items():
+                params[name] = estimator
+                params.update(
+                    {
+                        f"{name}__{key}": value
+                        for key, value in estimator.get_params(deep=True).items()
+                    }
+                )
+        return params
+
+    def set_params(self, **params):
+        tunable = self._tunable_predictor_estimators()
+        routed: dict[str, dict[str, Any]] = {}
+        rest = {}
+        for key, value in params.items():
+            head, _, tail = key.partition("__")
+            if head in tunable and tail:
+                routed.setdefault(head, {})[tail] = value
+            else:
+                rest[key] = value
+        for head, values in routed.items():
+            tunable[head].set_params(**values)
+        return super().set_params(**rest) if rest else self
 
     def _compute_context_features(self) -> list[str]:
         """Auto-compute context features from estimator and granularity.

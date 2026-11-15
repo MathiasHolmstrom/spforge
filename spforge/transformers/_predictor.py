@@ -4,6 +4,7 @@ import narwhals.stable.v2 as nw
 import numpy as np
 import pandas as pd
 from sklearn.base import clone
+from sklearn.model_selection import KFold
 
 from spforge.transformers._base import PredictorTransformer
 
@@ -33,12 +34,24 @@ class EstimatorTransformer(PredictorTransformer):
     Transformer that fits an estimator and appends its predictions as a new column.
     """
 
+    cross_fit_splits: int | None = None
+
     def __init__(
-        self, estimator: Any, prediction_column_name: str, features: list[str] | None = None
+        self,
+        estimator: Any,
+        prediction_column_name: str,
+        features: list[str] | None = None,
+        cross_fit_splits: int | None = None,
     ):
+        """``cross_fit_splits`` (default None: the training rows receive the in-sample
+        predictions of the estimator fitted on all of them) makes ``fit_transform``
+        return out-of-fold predictions from that many contiguous folds of the training
+        rows, so a downstream estimator learns from predictions like the ones it will
+        see on new rows. ``transform`` always uses the estimator fitted on all rows."""
         self.estimator = estimator
         self.prediction_column_name = prediction_column_name
         self.features = features
+        self.cross_fit_splits = cross_fit_splits
 
         self.estimator_ = None
         self.features_ = None
@@ -52,12 +65,26 @@ class EstimatorTransformer(PredictorTransformer):
         self.estimator_.fit(X=_estimator_frame(X, self.features_), y=y)
         return self
 
+    def cross_fitted_predictions(self, X, y) -> np.ndarray:
+        """Out-of-fold predictions for the training rows (``cross_fit_splits`` contiguous folds)."""
+        frame = _estimator_frame(nw.from_native(X), self.features_)
+        y_arr = np.asarray(y)
+        out = np.empty(len(frame), dtype=float)
+        for train_idx, valid_idx in KFold(n_splits=int(self.cross_fit_splits)).split(frame):
+            est = clone(self.estimator).fit(X=frame.iloc[train_idx], y=y_arr[train_idx])
+            out[valid_idx] = est.predict(X=frame.iloc[valid_idx])
+        return out
+
     @nw.narwhalify
-    def transform(self, X):
+    def transform(self, X, _prediction=None):
         if self.estimator_ is None or self.features_ is None:
             raise RuntimeError("EstimatorTransformer is not fitted")
 
-        prediction = self.estimator_.predict(X=_estimator_frame(X, self.features_))
+        prediction = (
+            self.estimator_.predict(X=_estimator_frame(X, self.features_))
+            if _prediction is None
+            else _prediction
+        )
         return X.with_columns(
             nw.new_series(
                 name=self.prediction_column_name,
