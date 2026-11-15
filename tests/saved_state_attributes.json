@@ -1,5 +1,5 @@
 {
- "version": "0.13.42",
+ "version": "0.13.43",
  "classes": {
   "spforge.data_structures.ColumnNames": [
    "defense_participation_weight",
