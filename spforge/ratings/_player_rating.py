@@ -511,6 +511,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         confidence_max_days: int = 90,
         confidence_value_denom: float = 140,
         confidence_max_sum: float = 150,
+        offense_confidence_game_decay: float = 0.0,
+        offense_confidence_game_variance: float = 0.0,
         confidence_weight: float = 0.9,
         features_out: list[RatingKnownFeatures] | None = None,
         non_predictor_features_out: list[RatingKnownFeatures | RatingUnknownFeatures] | None = None,
@@ -773,6 +775,13 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 for multiplier in multipliers.values()
             ):
                 raise ValueError(f"{name} must be finite and non-negative")
+        # Per-game decay of the accumulated offense evidence (0: today's capped sum).
+        self.offense_confidence_game_decay = float(offense_confidence_game_decay)
+        if not 0.0 <= self.offense_confidence_game_decay < 1.0:
+            raise ValueError("offense_confidence_game_decay must be in [0, 1)")
+        self.offense_confidence_game_variance = float(offense_confidence_game_variance)
+        if not 0.0 <= self.offense_confidence_game_variance < float("inf"):
+            raise ValueError("offense_confidence_game_variance must be finite and >= 0")
         # Positions whose offense rating is a running shrunk mean: a row's raw
         # observation count is its weight and it moves the rating by
         # count / (accumulated observations + k) of its residual. Other rows
@@ -954,6 +963,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         state.setdefault("start_prior_label_games", None)
         # Saved before per-position precision updates existed: none.
         state.setdefault("offense_update_prior_strength", None)
+        state.setdefault("offense_confidence_game_decay", 0.0)
+        state.setdefault("offense_confidence_game_variance", 0.0)
         state.setdefault("offense_update_participation_weight_multipliers", None)
         # Saved before declared confidence shocks existed: none.
         state.setdefault("confidence_shocks", {})
@@ -3005,7 +3016,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if self.rating_reversion_min_count < 0.0:
             raise ValueError("rating_reversion_min_count must be non-negative")
         if self.rating_reversion_anchor not in REVERSION_ANCHOR_CODES:
-            raise ValueError("rating_reversion_anchor must be 'history', 'population' or 'zero'")
+            raise ValueError(
+                "rating_reversion_anchor must be 'history', 'population', 'zero' or 'history_relative'"
+            )
         if self.rating_reversion_configured and not self.rating_reversion_period_column:
             raise ValueError(
                 "rating_reversion_period_column is required when rating reversion is configured"
@@ -3625,6 +3638,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            offense_confidence_game_decay=float(getattr(self, "offense_confidence_game_decay", 0.0)),
+            offense_confidence_game_variance=float(getattr(self, "offense_confidence_game_variance", 0.0)),
             **self._period_reversion_kernel_kwargs(
                 reversion_state,
                 prepared_input.rating_reversion_period,
@@ -3903,6 +3918,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            offense_confidence_game_decay=float(getattr(self, "offense_confidence_game_decay", 0.0)),
+            offense_confidence_game_variance=float(getattr(self, "offense_confidence_game_variance", 0.0)),
             **self._period_reversion_kernel_kwargs(
                 reversion_state,
                 prepared_input.rating_reversion_period,
@@ -4516,6 +4533,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            offense_confidence_game_decay=float(getattr(self, "offense_confidence_game_decay", 0.0)),
+            offense_confidence_game_variance=float(getattr(self, "offense_confidence_game_variance", 0.0)),
             **self._period_reversion_kernel_kwargs(
                 reversion_state,
                 rating_reversion_period,
@@ -5156,6 +5175,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            offense_confidence_game_decay=float(getattr(self, "offense_confidence_game_decay", 0.0)),
+            offense_confidence_game_variance=float(getattr(self, "offense_confidence_game_variance", 0.0)),
             **self._period_reversion_kernel_kwargs(
                 reversion_state,
                 rating_reversion_period,
@@ -5478,6 +5499,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
+            offense_confidence_game_decay=float(getattr(self, "offense_confidence_game_decay", 0.0)),
+            offense_confidence_game_variance=float(getattr(self, "offense_confidence_game_variance", 0.0)),
             **self._period_reversion_kernel_kwargs(
                 reversion_state,
                 np.asarray(rating_reversion_period_values, dtype=np.int64),
