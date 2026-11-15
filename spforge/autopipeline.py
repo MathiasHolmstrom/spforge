@@ -15,7 +15,7 @@ from sklearn.pipeline import Pipeline as SkPipeline
 from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, OrdinalEncoder, StandardScaler
 
 from spforge.estimator import GroupByEstimator
-from spforge.saved_state import RestoresInitParameters
+from spforge.saved_state import FromDefault, RestoresInitParameters
 from spforge.scorer import Filter, apply_filters
 from spforge.transformers import PredictorTransformer
 from spforge.transformers._other_transformer import ConvertDataFrameToCategoricalTransformer
@@ -255,6 +255,12 @@ def _get_importance_estimator_inner(estimator) -> tuple[Any, str] | None:
 
 
 class AutoPipeline(RestoresInitParameters, BaseEstimator):
+    # Constructor defaults __init__ stores in another form (spforge/saved_state.py).
+    _saved_state_defaults = {
+        "granularity": FromDefault(lambda d: [] if d is None else d),
+        "filters": FromDefault(lambda d: [] if d is None else d),
+    }
+
     def __init__(
         self,
         estimator: Any,

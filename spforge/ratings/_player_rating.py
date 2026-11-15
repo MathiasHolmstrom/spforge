@@ -94,6 +94,7 @@ from spforge.ratings.utils import (
     add_team_rating,
     add_team_rating_projected,
 )
+from spforge.saved_state import FromDefault
 
 PLAYER_STATS = "__PLAYER_STATS"
 _SCALED_PW = "__scaled_participation_weight__"
@@ -507,6 +508,14 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
       - player offense vs opponent TEAM defense
       - player defense vs opponent TEAM offense
     """
+
+    # Constructor defaults __init__ stores in another form (spforge/saved_state.py).
+    _saved_state_defaults = {
+        "confidence_shocks": FromDefault(lambda d: dict(d or {})),
+        "extra_granularity": FromDefault(lambda d: list(d) if d else []),
+        "rating_transition_shifts": FromDefault(lambda d: dict(d or {})),
+        "defense_rating_transition_shifts": FromDefault(lambda d: dict(d or {})),
+    }
 
     # Optional period-transition shifts; a fitted state saved without them has none.
     rating_transition_shift_column: str | None = None

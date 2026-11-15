@@ -61,8 +61,10 @@ and put steals 7% low.
   state a fresh fit of its configuration holds (a monorepo equivalence check
   compares exactly that). A constructor parameter added after a release is
   supplied on load by `RestoresInitParameters` (`spforge/saved_state.py`,
-  inherited by every feature generator, rating, pipeline and `AutoPipeline`):
-  never write a `setdefault` for one. A class's own `__setstate__` keeps only
+  inherited by every feature generator, rating, pipeline and `AutoPipeline`)
+  with its signature default; nothing is constructed on load. Never write a
+  `setdefault` for one; an `__init__` that stores a default in another form
+  declares it in `_saved_state_defaults` (`FromDefault`, `Derived`). A class's own `__setstate__` keeps only
   what is not a constructor default (fitted or derived attributes, renamed
   fields, explicit refusals of obsolete state) and ends with
   `super().__setstate__`. `tests/test_saved_state_compatibility.py` enforces

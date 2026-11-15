@@ -2,30 +2,58 @@
 
 spforge's rule is that a new constructor option defaults to today's behaviour,
 so a state saved before the option existed holds the configuration its
-default describes. ``RestoresInitParameters`` supplies every spforge
-constructor parameter missing from a loaded state with the value ``__init__``
-itself stores for its default: it constructs the class from the state's
-configuration (what the state lacks at its default) and copies the missing
-values from it, so a normalised default (``None`` stored as ``{}``) loads
-exactly as a fresh fit holds it. No option needs a hand-written
-``__setstate__`` line; ``tests/test_saved_state_compatibility.py`` checks it on
-every release.
+default describes. ``RestoresInitParameters`` supplies every constructor
+parameter missing from a loaded state with its signature default, for each
+parameter the spforge ``__init__`` stores under its own name
+(``self.<name> = ...``). Nothing is constructed on load. No option needs a
+hand-written ``__setstate__`` line; ``tests/test_saved_state_compatibility.py``
+checks on every release that each option loads to the value a fresh fit holds
+(an ``__init__`` that stores a default in another form, ``None`` as ``{}``,
+fails it until the class declares that form in ``_saved_state_defaults``:
+``FromDefault(fn)``, the form ``fn`` gives the signature default, as
+``__init__`` normalises it, or ``Derived(fn)``, computed from the loaded state).
 
-Only parameters ``__init__`` stores under their own name are supplied;
-renamed or derived fields and refusals of obsolete state stay in the class's
-own ``__setstate__``, which runs first and ends with ``super().__setstate__``.
-
-A subclass defined outside spforge is supplied the parameters of its nearest
-concrete spforge class, built from that class's configuration; its own
-parameters are its owner's to restore.
+A class's own ``__setstate__`` keeps what is not a constructor default
+(fitted or derived attributes, renamed fields, refusals of obsolete state),
+runs first and ends with ``super().__setstate__``. A subclass defined outside
+spforge is supplied the parameters of its nearest concrete spforge class; its
+own parameters are its owner's to restore.
 """
 
 from __future__ import annotations
 
+import copy
 import inspect
+import re
+import textwrap
 from typing import Any
 
-_STORED_PARAMETERS: dict[type, frozenset[str]] = {}
+_SUPPLIED: dict[type, dict[str, Any]] = {}
+
+
+class FromDefault:
+    """A ``_saved_state_defaults`` entry: ``fn(signature default)``, as ``__init__`` stores it."""
+
+    def __init__(self, fn):
+        self.fn = fn
+
+
+class Derived:
+    """A ``_saved_state_defaults`` entry computed from the loaded state (``fn(state)``)."""
+
+    def __init__(self, fn):
+        self.fn = fn
+
+
+def _declared_defaults(cls: type) -> dict[str, Any]:
+    """``_saved_state_defaults`` across the hierarchy, the most derived class winning."""
+    declared: dict[str, Any] = {}
+    for klass in reversed(cls.__mro__):
+        declared.update(klass.__dict__.get("_saved_state_defaults", {}))
+    return declared
+
+
+_ASSIGNED = re.compile(r"\bself\.([A-Za-z_]\w*)\s*(?::[^=\n]*)?=(?!=)")
 
 
 def _init_parameters(cls: type) -> dict[str, inspect.Parameter]:
@@ -68,55 +96,52 @@ def _spforge_constructor(cls: type) -> type | None:
     return None
 
 
-def _is_default(value: Any, default: Any) -> bool:
-    if value is default:
-        return True
-    try:
-        return bool(type(value) is type(default) and value == default)
-    except Exception:
-        return False
-
-
-def construct_at_defaults(cls: type, state: dict[str, Any]):
-    """``cls`` configured as the state is, every parameter the state lacks at its default."""
-    kwargs = {}
-    for name, parameter in init_parameters_of_constructor(cls).items():
-        if name not in state:
-            if parameter.default is inspect.Parameter.empty:
-                raise RuntimeError(
-                    f"{cls.__name__}: obsolete saved state; cannot supply constructor parameters "
-                    f"on load without its required {name!r}; rebuild"
-                )
+def _assigned_in_init(cls: type) -> set[str]:
+    """Attribute names the spforge ``__init__``s of ``cls`` assign on ``self``."""
+    names: set[str] = set()
+    for klass in cls.__mro__:
+        init = klass.__dict__.get("__init__")
+        if init is None or not klass.__module__.startswith("spforge."):
             continue
-        if not _is_default(state[name], parameter.default):
-            kwargs[name] = state[name]
-    try:
-        return cls(**kwargs)
-    except Exception as exc:
-        raise RuntimeError(
-            f"{cls.__name__}: obsolete saved state; its configuration no longer constructs "
-            f"({type(exc).__name__}: {exc}); rebuild"
-        ) from exc
+        names.update(_ASSIGNED.findall(textwrap.dedent(inspect.getsource(init))))
+    return names
+
+
+def supplied_defaults(cls: type) -> dict[str, Any]:
+    """The constructor defaults a loaded ``cls`` state is supplied with, by parameter name."""
+    if cls not in _SUPPLIED:
+        owner = _spforge_constructor(cls)
+        if owner is None:
+            _SUPPLIED[cls] = {}
+        else:
+            assigned = _assigned_in_init(owner)
+            declared = _declared_defaults(cls)
+            _SUPPLIED[cls] = {
+                name: (
+                    declared[name].fn(parameter.default)
+                    if isinstance(declared.get(name), FromDefault)
+                    else declared.get(name, parameter.default)
+                )
+                for name, parameter in init_parameters_of_constructor(owner).items()
+                if name in declared
+                or (
+                    name in assigned
+                    and parameter.default is not inspect.Parameter.empty
+                    # A property stores the value under another name: its setter restores it.
+                    and not isinstance(inspect.getattr_static(owner, name, None), property)
+                )
+            }
+    return _SUPPLIED[cls]
 
 
 def with_init_parameters(cls: type, state: dict[str, Any]) -> dict[str, Any]:
-    """``state`` plus every spforge constructor parameter it lacks, as ``__init__`` stores it."""
-    owner = _spforge_constructor(cls)
-    if owner is None:
-        return state
-    parameters = init_parameters_of_constructor(owner)
-    missing = [name for name in parameters if name not in state]
-    stored = _STORED_PARAMETERS.get(owner)
-    if stored is not None:
-        missing = [name for name in missing if name in stored]
-    if not missing:
-        return state
-    fresh = construct_at_defaults(owner, state)
-    stored = _STORED_PARAMETERS.setdefault(
-        owner, frozenset(n for n in parameters if n in vars(fresh))
-    )
-    supplied = {name: vars(fresh)[name] for name in missing if name in stored}
-    return {**state, **supplied} if supplied else state
+    """``state`` plus every spforge constructor default it lacks."""
+    missing = {
+        name: default.fn(state) if isinstance(default, Derived) else copy.deepcopy(default)
+        for name, default in supplied_defaults(cls).items()
+        if name not in state
+    }
+    return {**state, **missing} if missing else state
 
 
 class RestoresInitParameters:

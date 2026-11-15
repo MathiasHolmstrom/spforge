@@ -25,6 +25,7 @@ from spforge.ratings.league_identifier import LeagueIdentifer2
 from spforge.ratings.player_performance_predictor import (
     create_performance_predictor,
 )
+from spforge.saved_state import Derived, FromDefault
 
 MATCH_CONTRIBUTION_TO_SUM_VALUE = 1
 EXPECTED_MEAN_CONFIDENCE_SUM = 30
@@ -52,6 +53,14 @@ def resolve_defense_update_multiplier(
 
 
 class RatingGenerator(FeatureGenerator):
+    # Constructor defaults __init__ stores in another form (spforge/saved_state.py).
+    _saved_state_defaults = {
+        "confidence_value_denom": FromDefault(float),
+        "confidence_max_sum": FromDefault(float),
+        "non_predictor_features_out": FromDefault(lambda d: list(d or [])),
+        "output_suffix": Derived(lambda state: state["performance_column"]),
+    }
+
     def __init__(
         self,
         performance_column: str,
