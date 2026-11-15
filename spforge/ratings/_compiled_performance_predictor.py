@@ -1297,6 +1297,32 @@ def _read_only(values: np.ndarray) -> np.ndarray:
     return view
 
 
+def _league_weights(
+    offense_update_only: np.ndarray | None, participation_weight: np.ndarray
+) -> np.ndarray:
+    """Each row's weight as a league game: its participation weight, 0 on an update-only row
+    (offense_update_flag_column: it moves the entity's rating, it is not a league game). It
+    weights the row in the teammate population and in the coefficient fit's replay loss.
+    None given: every row's participation weight (unchanged)."""
+    weights = np.asarray(participation_weight, dtype=np.float64)
+    if offense_update_only is None:
+        return weights
+    mask = np.asarray(offense_update_only, dtype=np.bool_)
+    if mask.shape != weights.shape:
+        raise ValueError("offense_update_only needs one value per row")
+    return np.where(mask, 0.0, weights)
+
+
+def _prediction_exponents(values: np.ndarray | None, like: np.ndarray) -> np.ndarray:
+    """Each row's offense_update_prediction_exponent; none given: 0 on every row (unchanged)."""
+    if values is None:
+        return np.zeros(like.shape[0], dtype=np.float64)
+    values = np.asarray(values, dtype=np.float64)
+    if values.shape != (like.shape[0],) or not np.isfinite(values).all():
+        raise ValueError("offense_update_prediction_exponent needs one finite value per row")
+    return values
+
+
 def run_weighted_mse_loss_kernel(
     *,
     compiled_predictor: CompiledPerformancePredictor,
@@ -1319,6 +1345,7 @@ def run_weighted_mse_loss_kernel(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
+    offense_update_prediction_exponent: np.ndarray | None = None,
     projected_participation_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
@@ -1395,6 +1422,7 @@ def run_weighted_mse_loss_kernel(
     teammate_feature_column: int = -1,
     teammate_population: np.ndarray | None = None,
     teammate_log: bool = True,
+    offense_update_only: np.ndarray | None = None,
     shared_defense_credit: bool = False,
     defense_prediction_uses_opponent_role: bool = False,
     defense_prediction_uses_team_mixture: bool = False,
@@ -1451,6 +1479,7 @@ def run_weighted_mse_loss_kernel(
         _read_only(performance_valid),
         _read_only(participation_weight),
         _read_only(offense_update_prior_strength),
+        _read_only(_prediction_exponents(offense_update_prediction_exponent, participation_weight)),
         _read_only(projected_participation_weight),
         _read_only(
             projected_participation_weight
@@ -1535,6 +1564,7 @@ def run_weighted_mse_loss_kernel(
         int(teammate_feature_column),
         _teammate_population_array(teammate_population, teammate_feature_column),
         bool(teammate_log),
+        _read_only(_league_weights(offense_update_only, participation_weight)),
         *_start_value_arrays(off_start_values, def_start_values),
         bool(defense_opponent_context),
         _defense_context_weight_array(
@@ -1564,6 +1594,7 @@ def run_historical_rating_kernel(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
+    offense_update_prediction_exponent: np.ndarray | None = None,
     projected_participation_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
@@ -1641,6 +1672,7 @@ def run_historical_rating_kernel(
     teammate_feature_column: int = -1,
     teammate_population: np.ndarray | None = None,
     teammate_log: bool = True,
+    offense_update_only: np.ndarray | None = None,
     shared_defense_credit: bool = False,
     defense_prediction_uses_opponent_role: bool = False,
     defense_prediction_uses_team_mixture: bool = False,
@@ -1724,6 +1756,7 @@ def run_historical_rating_kernel(
         _read_only(performance_valid),
         _read_only(participation_weight),
         _read_only(offense_update_prior_strength),
+        _read_only(_prediction_exponents(offense_update_prediction_exponent, participation_weight)),
         _read_only(projected_participation_weight),
         _read_only(
             projected_participation_weight
@@ -1816,6 +1849,7 @@ def run_historical_rating_kernel(
         int(teammate_feature_column),
         _teammate_population_array(teammate_population, teammate_feature_column),
         bool(teammate_log),
+        _read_only(_league_weights(offense_update_only, participation_weight)),
         *_start_value_arrays(off_start_values, def_start_values),
         *_team_entity_kernel_args(team_entity),
         bool(defense_opponent_context),
@@ -1851,6 +1885,7 @@ def predict_match_player_changes(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
+    offense_update_prediction_exponent: np.ndarray | None = None,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
@@ -1895,6 +1930,7 @@ def predict_match_player_changes(
         performance_valid,
         participation_weight,
         offense_update_prior_strength,
+        _prediction_exponents(offense_update_prediction_exponent, participation_weight),
         defense_weight,
         defense_performance,
         defense_performance_valid,
@@ -2047,6 +2083,7 @@ def _run_weighted_mse_direct_kernel(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
+    offense_update_prediction_exponent: np.ndarray,
     projected_participation_weight: np.ndarray,
     projected_defense_weight: np.ndarray,
     defense_weight: np.ndarray,
@@ -2128,6 +2165,7 @@ def _run_weighted_mse_direct_kernel(
     teammate_feature_column: int,
     teammate_population: np.ndarray,
     teammate_log: bool,
+    league_weight: np.ndarray,
     off_start_values: np.ndarray,
     def_start_values: np.ndarray,
     defense_opponent_context: bool = False,
@@ -2468,6 +2506,7 @@ def _run_weighted_mse_direct_kernel(
                 teammate_feature_column,
                 teammate_population,
                 teammate_log,
+                league_weight,
             )
         side1_off_rating, side1_def_rating = _side_team_rating(
             side1,
@@ -2589,7 +2628,9 @@ def _run_weighted_mse_direct_kernel(
             performance,
             performance_valid,
             participation_weight,
+            league_weight,
             offense_update_prior_strength,
+            offense_update_prediction_exponent,
             projected_participation_weight,
             defense_weight,
             defense_performance,
@@ -2660,7 +2701,9 @@ def _run_weighted_mse_direct_kernel(
             performance,
             performance_valid,
             participation_weight,
+            league_weight,
             offense_update_prior_strength,
+            offense_update_prediction_exponent,
             projected_participation_weight,
             defense_weight,
             defense_performance,
@@ -2868,7 +2911,9 @@ def _accumulate_side_weighted_mse(
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
+    league_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
+    offense_update_prediction_exponent: np.ndarray,
     projected_participation_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
@@ -3048,10 +3093,10 @@ def _accumulate_side_weighted_mse(
 
         if (
             performance_valid[occurrence_index]
-            and math.isfinite(participation_weight[occurrence_index])
-            and participation_weight[occurrence_index] > 0.0
+            and math.isfinite(league_weight[occurrence_index])
+            and league_weight[occurrence_index] > 0.0
         ):
-            sample_weight = participation_weight[occurrence_index]
+            sample_weight = league_weight[occurrence_index]
             error = pred_off - performance[occurrence_index]
             weighted_error_sum += sample_weight * error * error
             weight_sum += sample_weight
@@ -3095,7 +3140,11 @@ def _accumulate_side_weighted_mse(
                 confidence_weight,
             )
             off_change = _rating_step(
-                performance[occurrence_index],
+                _update_target(
+                    performance[occurrence_index],
+                    pred_off,
+                    offense_update_prediction_exponent[occurrence_index],
+                ),
                 pred_off,
                 target_model_id,
                 zero_inflated_probability,
@@ -3198,6 +3247,7 @@ def _run_weighted_mse_loss_kernel(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
+    offense_update_prediction_exponent: np.ndarray,
     projected_participation_weight: np.ndarray,
     projected_defense_weight: np.ndarray,
     defense_weight: np.ndarray,
@@ -3278,6 +3328,7 @@ def _run_weighted_mse_loss_kernel(
     teammate_feature_column: int,
     teammate_population: np.ndarray,
     teammate_log: bool,
+    league_weight: np.ndarray,
     off_start_values: np.ndarray,
     def_start_values: np.ndarray,
     defense_opponent_context: bool = False,
@@ -3311,6 +3362,7 @@ def _run_weighted_mse_loss_kernel(
         performance_valid,
         participation_weight,
         offense_update_prior_strength,
+        offense_update_prediction_exponent,
         projected_participation_weight,
         projected_defense_weight,
         defense_weight,
@@ -3392,6 +3444,7 @@ def _run_weighted_mse_loss_kernel(
         teammate_feature_column,
         teammate_population,
         teammate_log,
+        league_weight,
         off_start_values,
         def_start_values,
         defense_opponent_context,
@@ -4264,6 +4317,7 @@ def _queue_side_updates(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
+    offense_update_prediction_exponent: np.ndarray,
     projected_participation_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
@@ -4468,7 +4522,11 @@ def _queue_side_updates(
                 confidence_weight,
             )
             off_change = _rating_step(
-                performance[occurrence_index],
+                _update_target(
+                    performance[occurrence_index],
+                    pred_off,
+                    offense_update_prediction_exponent[occurrence_index],
+                ),
                 pred_off,
                 target_model_id,
                 zero_inflated_probability,
@@ -4791,6 +4849,20 @@ def _logistic_share_step(target: float, score: float, step: float) -> float:
             "A target-space logistic step of 1 cannot move a rating to a share of 0 or 1"
         )
     return log_share - log_complement - score
+
+
+@njit(cache=True)
+def _update_target(target: float, prediction: float, exponent: float) -> float:
+    """The target an update moves toward: ``target * prediction ** exponent``.
+
+    A row of another kind of game (``offense_update_flag_column``) carries the
+    exponent ``k`` of its fitted level, ``E**(1 - k)`` for a regular expectation
+    ``E``: moving the log rating toward ``target * E**k`` from ``E`` is moving
+    it toward ``target`` from that level. Every other row carries 0: unchanged.
+    """
+    if exponent == 0.0:
+        return target
+    return target * prediction**exponent
 
 
 @njit(cache=True)
@@ -5909,6 +5981,7 @@ def _run_historical_rating_kernel(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
+    offense_update_prediction_exponent: np.ndarray,
     projected_participation_weight: np.ndarray,
     projected_defense_weight: np.ndarray,
     defense_weight: np.ndarray,
@@ -5997,6 +6070,7 @@ def _run_historical_rating_kernel(
     teammate_feature_column: int,
     teammate_population: np.ndarray,
     teammate_log: bool,
+    league_weight: np.ndarray,
     off_start_values: np.ndarray,
     def_start_values: np.ndarray,
     side_team_entity: np.ndarray,
@@ -6407,6 +6481,7 @@ def _run_historical_rating_kernel(
                 teammate_feature_column,
                 teammate_population,
                 teammate_log,
+                league_weight,
             )
         side1_off_rating, side1_def_rating = _side_team_rating(
             side1,
@@ -6568,6 +6643,7 @@ def _run_historical_rating_kernel(
             performance_valid,
             participation_weight,
             offense_update_prior_strength,
+            offense_update_prediction_exponent,
             projected_participation_weight,
             defense_weight,
             defense_performance,
@@ -6643,6 +6719,7 @@ def _run_historical_rating_kernel(
             performance_valid,
             participation_weight,
             offense_update_prior_strength,
+            offense_update_prediction_exponent,
             projected_participation_weight,
             defense_weight,
             defense_performance,
@@ -7606,6 +7683,7 @@ def _fill_teammate_feature(
     feature_column: int,
     population: np.ndarray,
     log_form: bool,
+    population_weight: np.ndarray,
 ) -> None:
     """Each player's teammate term from the teammates' projected-weighted mean pre-match rating.
 
@@ -7613,6 +7691,8 @@ def _fill_teammate_feature(
     level); ``teammates_rating`` is that mean minus the population level.
     Only pre-match state and projected participation: known before the
     match, the same in history and serving. The player himself is left out.
+    Each row joins the population with ``population_weight``: its realized
+    participation, 0 on an update-only row (``offense_update_only``).
     """
     if population[_TEAMMATE_DAY] != day_number:
         population[_TEAMMATE_LEVEL_SUM] += population[_TEAMMATE_DAY_SUM]
@@ -7649,7 +7729,7 @@ def _fill_teammate_feature(
             extra_values[occurrence, feature_column] = teammates - level
         else:
             extra_values[occurrence, feature_column] = 0.0
-        realized = participation_weight[occurrence]
+        realized = population_weight[occurrence]
         if realized > 0.0:
             population[_TEAMMATE_DAY_SUM] += realized * rating
             population[_TEAMMATE_DAY_WEIGHT] += realized
@@ -8101,6 +8181,7 @@ def _predict_match_player_changes(
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
+    offense_update_prediction_exponent: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
     defense_performance_valid: np.ndarray,
@@ -8199,7 +8280,9 @@ def _predict_match_player_changes(
                 confidence_weight,
             )
             off_change = _rating_step(
-                performance[index],
+                _update_target(
+                    performance[index], pred_off, offense_update_prediction_exponent[index]
+                ),
                 pred_off,
                 target_model_id,
                 zero_inflated_probability,

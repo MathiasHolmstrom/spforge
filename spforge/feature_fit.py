@@ -87,6 +87,10 @@ class FeatureHistoryContract:
     # one), and each positive column stays strictly positive.
     historical_probability_groups: tuple[tuple[str, ...], ...] = ()
     historical_positive_columns: tuple[str, ...] = ()
+    # Historical-only columns that are not outcomes: row identity and filters
+    # completed history carries and future requests do not (e.g. which rows
+    # only update a rating). A counterfactual keeps them factual.
+    historical_structure_columns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

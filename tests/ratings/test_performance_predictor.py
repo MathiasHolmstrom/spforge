@@ -1,4 +1,5 @@
 import copy
+import math
 import pickle
 
 import numpy as np
@@ -8,7 +9,9 @@ import pytest
 from polars.testing import assert_frame_equal
 
 import spforge.ratings._compiled_performance_predictor as compiled_performance_predictor
+from spforge import FeatureGeneratorPipeline
 from spforge.data_structures import ColumnNames
+from spforge.feature_generator import RollingWindowTransformer
 from spforge.ratings import (
     PerformancePredictor,
     PlayerPerformanceRatingGenerator,
@@ -2744,6 +2747,199 @@ def test_performance_rating_generator__offense_update_weight_multiplier_per_posi
     assert default["wa"] != pytest.approx(0.5)
 
 
+def test_offense_update_flag_multiplier__scales_only_flagged_rows_and_default_is_unchanged():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        update_match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+    )
+    frame = pl.DataFrame(
+        {
+            "pid": ["a", "b", "c", "d"] * 3,
+            "tid": ["A", "A", "B", "B"] * 3,
+            "mid": ["M1"] * 4 + ["M2"] * 4 + ["M3"] * 4,
+            "dt": ["2024-01-01"] * 4 + ["2024-01-08"] * 4 + ["2024-01-15"] * 4,
+            "perf": [1.0, 0.0, 0.0, 1.0] * 3,
+            "pw": [40.0] * 12,
+            "ppw": [40.0] * 12,
+            "pre": [False] * 4 + [True] * 4 + [False] * 4,
+        }
+    )
+
+    def ratings(**kwargs) -> pl.DataFrame:
+        generator = PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            performance_predictor="difference",
+            performance_coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            sigmoid=False,
+            requires_centered_target_mean=False,
+            fit_intercept=False,
+            use_off_def_split=True,
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.0,
+            confidence_weight=0.0,
+            scale_participation_weights=True,
+            auto_scale_participation_weights=False,
+            features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+            **kwargs,
+        )
+        calibrate_on_earlier_evidence(generator, calibration_rows)
+        return generator.fit_transform(frame).select("mid", "pid", "player_off_rating_perf")
+
+    calibration_rows = frame
+    default = ratings()
+    # Flagged rows are not calibration evidence: declaring the column calibrates as the
+    # history without them, and multiplier 1 updates as an undeclared column does.
+    calibration_rows = frame.filter(~pl.col("pre"))
+    assert_frame_equal(ratings(offense_update_flag_column="pre"), ratings())
+    calibration_rows = frame
+    frozen = ratings(offense_update_flag_column="pre", offense_update_flag_multiplier=0.0)
+    m2 = frozen.filter(pl.col("mid") == "M2")["player_off_rating_perf"].to_list()
+    m3 = frozen.filter(pl.col("mid") == "M3")["player_off_rating_perf"].to_list()
+    # A flagged match with a zero multiplier leaves every rating where it was.
+    assert m3 == pytest.approx(m2)
+    assert default.filter(pl.col("mid") == "M3")[
+        "player_off_rating_perf"
+    ].to_list() != pytest.approx(m2)
+
+
+def test_offense_update_flag_performance_scale__updates_flagged_rows_with_scaled_performance():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        update_match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+    )
+    frame = pl.DataFrame(
+        {
+            "pid": ["a", "b", "c", "d"] * 3,
+            "tid": ["A", "A", "B", "B"] * 3,
+            "mid": ["M1"] * 4 + ["M2"] * 4 + ["M3"] * 4,
+            "dt": ["2024-01-01"] * 4 + ["2024-01-08"] * 4 + ["2024-01-15"] * 4,
+            "perf": [0.3, 0.2, 0.25, 0.15] * 3,
+            "pw": [40.0] * 12,
+            "ppw": [40.0] * 12,
+            "pre": [False] * 4 + [True] * 4 + [False] * 4,
+        }
+    )
+    scaled_by_hand = frame.with_columns(
+        pl.when(pl.col("pre")).then(pl.col("perf") * 0.8).otherwise(pl.col("perf")).alias("perf")
+    )
+
+    def ratings(source: pl.DataFrame, **kwargs) -> pl.DataFrame:
+        generator = PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            performance_predictor="difference",
+            performance_coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            sigmoid=False,
+            requires_centered_target_mean=False,
+            fit_intercept=False,
+            use_off_def_split=True,
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.0,
+            confidence_weight=0.0,
+            scale_participation_weights=True,
+            auto_scale_participation_weights=False,
+            features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+            offense_update_flag_column="pre",
+            **kwargs,
+        )
+        calibrate_on_earlier_evidence(generator, frame)
+        return generator.fit_transform(source).select("mid", "pid", "player_off_rating_perf")
+
+    default = ratings(frame)
+    assert_frame_equal(ratings(frame, offense_update_flag_performance_scale=1.0), default)
+    scaled = ratings(frame, offense_update_flag_performance_scale=0.8)
+    # The flagged rows update as if they had performed at 0.8 times their observed level.
+    assert_frame_equal(scaled, ratings(scaled_by_hand))
+    before_flagged = pl.col("mid") != "M3"
+    assert_frame_equal(scaled.filter(before_flagged), default.filter(before_flagged))
+    assert scaled.filter(~before_flagged)["player_off_rating_perf"].to_list() != pytest.approx(
+        default.filter(~before_flagged)["player_off_rating_perf"].to_list()
+    )
+    with pytest.raises(ValueError, match="needs an offense_update_flag_column"):
+        PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.0,
+            offense_update_flag_performance_scale=0.8,
+        )
+
+
+def test_pipeline_update_only_rows__reach_only_the_leading_rating():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        update_match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+    )
+    frame = pl.DataFrame(
+        {
+            "pid": ["a", "b", "c", "d"] * 3,
+            "tid": ["A", "A", "B", "B"] * 3,
+            "mid": ["M1"] * 4 + ["M2"] * 4 + ["M3"] * 4,
+            "dt": ["2024-01-01"] * 4 + ["2024-01-08"] * 4 + ["2024-01-15"] * 4,
+            "perf": [1.0, 0.0, 0.0, 1.0] + [0.0, 1.0, 1.0, 0.0] + [1.0, 0.0, 0.0, 1.0],
+            "pw": [40.0] * 12,
+            "ppw": [40.0] * 12,
+            "pre": [False] * 4 + [True] * 4 + [False] * 4,
+        }
+    )
+
+    def run(update_only: str | None, rows: pl.DataFrame) -> pl.DataFrame:
+        rating = PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            performance_predictor="difference",
+            performance_coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            sigmoid=False,
+            requires_centered_target_mean=False,
+            fit_intercept=False,
+            use_off_def_split=True,
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.0,
+            confidence_weight=0.0,
+            scale_participation_weights=True,
+            auto_scale_participation_weights=False,
+            features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+        )
+        calibrate_on_earlier_evidence(rating, rows)
+        rolling = RollingWindowTransformer(features=["perf"], window=3, granularity=["pid"])
+        pipeline = FeatureGeneratorPipeline(
+            feature_generators=[rating, rolling], column_names=cn, update_only_column=update_only
+        )
+        return pipeline.fit_transform(rows)
+
+    with_rows = run("pre", frame)
+    without = run(None, frame.filter(~pl.col("pre")))
+    assert with_rows["mid"].to_list() == ["M1"] * 4 + ["M3"] * 4
+    rolling_column = next(c for c in with_rows.columns if c.startswith("rolling"))
+    # Later steps never see the flagged rows; the rating learned from them.
+    assert with_rows[rolling_column].to_list() == without[rolling_column].to_list()
+    assert with_rows.filter(pl.col("mid") == "M3")[
+        "player_off_rating_perf"
+    ].to_list() != pytest.approx(
+        without.filter(pl.col("mid") == "M3")["player_off_rating_perf"].to_list()
+    )
+    assert_frame_equal(run(None, frame.drop("pre")), run(None, frame).drop("pre"))
+
+
 def test_predicted_performance_optimizer__parallel_replays_match_serial_and_keep_input(
     monkeypatch,
 ):
@@ -2808,3 +3004,322 @@ def test_predicted_performance_optimizer__parallel_replays_match_serial_and_keep
             value = getattr(before, name)
             if isinstance(value, np.ndarray):
                 np.testing.assert_array_equal(getattr(prepared, name), value)
+
+
+def test_offense_update_flag_performance_exponent__flagged_rows_update_against_their_level():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        update_match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+    )
+    frame = pl.DataFrame(
+        {
+            "pid": ["a", "b", "c", "d"] * 4,
+            "tid": ["A", "A", "B", "B"] * 4,
+            "mid": [m for m in ("M1", "M2", "M3", "M4") for _ in range(4)],
+            "dt": [
+                d
+                for d in ("2024-01-01", "2024-01-08", "2024-01-15", "2024-01-22")
+                for _ in range(4)
+            ],
+            "perf": [
+                0.3,
+                0.1,
+                0.25,
+                0.15,
+                0.32,
+                0.12,
+                0.2,
+                0.18,
+                0.28,
+                0.11,
+                0.24,
+                0.16,
+                0.3,
+                0.1,
+                0.22,
+                0.17,
+            ],
+            "pw": [40.0] * 16,
+            "ppw": [40.0] * 16,
+            "pre": [False] * 4 + [True] * 4 + [False] * 8,
+        }
+    )
+
+    def generator(**kwargs) -> PlayerPerformanceRatingGenerator:
+        return PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            performance_predictor="difference",
+            performance_coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            sigmoid=False,
+            requires_centered_target_mean=False,
+            fit_intercept=False,
+            use_off_def_split=False,
+            target_model="log",
+            rating_change_multiplier_offense=0.05,
+            confidence_weight=0.0,
+            scale_participation_weights=True,
+            auto_scale_participation_weights=False,
+            features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+            non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
+            offense_update_flag_column="pre",
+            **kwargs,
+        )
+
+    def ratings(**kwargs) -> pl.DataFrame:
+        rating = generator(**kwargs)
+        calibrate_on_earlier_evidence(rating, frame)
+        return rating.fit_transform(frame).select("mid", "pid", "player_off_rating_perf")
+
+    default = ratings()
+    assert_frame_equal(ratings(offense_update_flag_performance_exponent=0.0), default)
+    mapped = ratings(offense_update_flag_performance_exponent=0.3)
+    before = pl.col("mid").is_in(["M1", "M2"])
+    assert_frame_equal(mapped.filter(before), default.filter(before))
+    assert mapped.filter(~before)["player_off_rating_perf"].to_list() != pytest.approx(
+        default.filter(~before)["player_off_rating_perf"].to_list()
+    )
+    # The update of flagged row M2 moves toward perf * (E / S)**k from E, S the calibrated
+    # mean level: by hand, replace M2's performance with that target (E from the default run).
+    predicted = generator()
+    calibrate_on_earlier_evidence(predicted, frame)
+    level = math.exp(predicted._performance_predictor.reference_rating)
+    expected = predicted.fit_transform(frame).filter(pl.col("mid") == "M2")[
+        "player_predicted_performance_perf"
+    ]
+    by_hand = frame.with_columns(
+        pl.when(pl.col("pre"))
+        .then(pl.col("perf") * (pl.Series([0.0] * 4 + list(expected) + [0.0] * 8) / level).pow(0.3))
+        .otherwise(pl.col("perf"))
+        .alias("perf")
+    )
+    rating = generator()
+    calibrate_on_earlier_evidence(rating, frame)
+    assert_frame_equal(
+        mapped, rating.fit_transform(by_hand).select("mid", "pid", "player_off_rating_perf")
+    )
+    with pytest.raises(ValueError, match="needs an offense_update_flag_column"):
+        PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            rating_change_multiplier_offense=0.05,
+            use_off_def_split=False,
+            offense_update_flag_performance_exponent=0.3,
+        )
+
+
+def test_offense_update_flag_fit_performance_mapping__fits_the_flagged_rows_gap_to_the_following_unflagged_error():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        update_match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+    )
+    rng = np.random.default_rng(3)
+    players = [f"p{i}" for i in range(8)]
+    level = dict(zip(players, np.linspace(0.12, 0.3, 8), strict=True))
+    rows = []
+    for m in range(24):
+        flagged = m % 6 == 0
+        for i, pid in enumerate(players):
+            true = level[pid]
+            # Flagged games compress the level toward 0.2 and lift it by 10%.
+            mean = 1.1 * 0.2 * (true / 0.2) ** 0.6 if flagged else true
+            rows.append(
+                {
+                    "pid": pid,
+                    "tid": "A" if i < 4 else "B",
+                    "mid": f"M{m:02d}",
+                    "dt": f"2024-{1 + m // 4:02d}-{1 + 7 * (m % 4):02d}",
+                    "perf": float(mean * math.exp(rng.normal(0.0, 0.05))),
+                    "pw": 40.0,
+                    "ppw": 40.0,
+                    "pre": flagged,
+                }
+            )
+    frame = pl.DataFrame(rows)
+
+    def generator(**kwargs) -> PlayerPerformanceRatingGenerator:
+        return PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            performance_predictor="difference",
+            performance_coefficients={"player_rating": 1.0},
+            intercept=0.0,
+            sigmoid=False,
+            requires_centered_target_mean=False,
+            fit_intercept=False,
+            use_off_def_split=False,
+            target_model="log",
+            rating_change_multiplier_offense=0.1,
+            confidence_weight=0.0,
+            scale_participation_weights=True,
+            auto_scale_participation_weights=False,
+            features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+            offense_update_flag_column="pre",
+            **kwargs,
+        )
+
+    fitted = generator(offense_update_flag_fit_performance_mapping=True)
+    calibrate_on_earlier_evidence(fitted, frame)
+    fitted_out = fitted.fit_transform(frame).select("mid", "pid", "player_off_rating_perf")
+    # The flagged games' 10% lift over what the following unflagged games realize.
+    assert 0.0 < fitted.offense_update_flag_fitted_log_shift < 2 * math.log(1.1)
+    assert fitted.offense_update_flag_fitted_exponent > 0.0
+    assert math.isfinite(fitted.offense_update_flag_fitted_newcomer_shift)
+    plain_flagged = generator()
+    calibrate_on_earlier_evidence(plain_flagged, frame)
+    as_observed = plain_flagged.fit_transform(frame).select("mid", "pid", "player_off_rating_perf")
+    first_flagged = pl.col("mid") <= "M00"
+    assert_frame_equal(fitted_out.filter(first_flagged), as_observed.filter(first_flagged))
+    assert not fitted_out.equals(as_observed)
+    unflagged = generator(offense_update_flag_fit_performance_mapping=True)
+    calibrate_on_earlier_evidence(unflagged, frame)
+    unflagged_out = unflagged.fit_transform(frame.with_columns(pl.lit(False).alias("pre")))
+    assert unflagged.offense_update_flag_fitted_exponent == 0.0
+    plain = generator()
+    calibrate_on_earlier_evidence(plain, frame)
+    assert_frame_equal(
+        unflagged_out.select("mid", "pid", "player_off_rating_perf"),
+        plain.fit_transform(frame.with_columns(pl.lit(False).alias("pre"))).select(
+            "mid", "pid", "player_off_rating_perf"
+        ),
+    )
+    with pytest.raises(ValueError, match="replaces a declared performance scale"):
+        generator(
+            offense_update_flag_fit_performance_mapping=True,
+            offense_update_flag_performance_exponent=0.2,
+        )
+    newcomer_only = generator(
+        offense_update_flag_fit_performance_mapping=True, offense_update_flag_fit_newcomer_only=True
+    )
+    calibrate_on_earlier_evidence(newcomer_only, frame)
+    newcomer_only.fit_transform(frame)
+    # Only the newcomer term is fitted: an established entity's flagged rows update as observed.
+    assert newcomer_only.offense_update_flag_fitted_log_shift == 0.0
+    assert newcomer_only.offense_update_flag_fitted_exponent == 0.0
+    assert newcomer_only.offense_update_flag_fitted_newcomer_shift != 0.0
+    with pytest.raises(ValueError, match="needs offense_update_flag_fit_performance_mapping"):
+        generator(offense_update_flag_fit_newcomer_only=True)
+
+
+def test_offense_update_flag_column__update_only_rows_stay_out_of_the_teammate_population():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        update_match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+    )
+    league = ["a", "b", "c", "d"]
+    others = ["e", "f", "g", "h"]
+    frame = pl.DataFrame(
+        {
+            "pid": others + league + others + league,
+            "tid": ["C", "C", "D", "D", "A", "A", "B", "B"] * 2,
+            "mid": ["M0"] * 4 + ["M1"] * 4 + ["M2"] * 4 + ["M3"] * 4,
+            "dt": ["2024-01-01"] * 4 + ["2024-01-08"] * 4 + ["2024-01-15"] * 4 + ["2024-01-22"] * 4,
+            "perf": [1.0, 1.0, 0.0, 0.0] + [1.0, 0.0, 0.0, 1.0] * 3,
+            "pw": [40.0] * 8 + [40.0, 40.0, 4.0, 4.0] + [40.0] * 4,
+            "ppw": [40.0] * 8 + [40.0, 40.0, 4.0, 4.0] + [40.0] * 4,
+            "pre": [False] * 8 + [True] * 4 + [False] * 4,
+        }
+    )
+
+    def m3_predictions(rows: pl.DataFrame, **kwargs) -> list[float]:
+        generator = PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            performance_predictor="difference",
+            performance_coefficients={"player_rating": 1.0, "teammates_rating": -0.5},
+            intercept=0.0,
+            sigmoid=False,
+            requires_centered_target_mean=False,
+            fit_intercept=False,
+            use_off_def_split=True,
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.0,
+            confidence_weight=0.0,
+            scale_participation_weights=True,
+            auto_scale_participation_weights=False,
+            features_out=[RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE],
+            **kwargs,
+        )
+        calibrate_on_earlier_evidence(generator, league_games)
+        result = generator.fit_transform(rows).filter(pl.col("mid") == "M3").sort("pid")
+        return result["player_expected_performance_perf"].to_list()
+
+    league_games = frame.filter(~pl.col("pre"))
+    without_flagged_match = m3_predictions(league_games, offense_update_flag_column="pre")
+    flagged = m3_predictions(frame, offense_update_flag_column="pre")
+    as_league_game = m3_predictions(frame)
+    # The flagged match moves e-h's ratings, but the level a-d's teammates are measured
+    # against is the league games' level: as if the flagged match were not there.
+    assert flagged == pytest.approx(without_flagged_match)
+    assert as_league_game != pytest.approx(without_flagged_match)
+
+
+def test_offense_update_flag_column__update_only_rows_fit_no_coefficient():
+    cn = ColumnNames(
+        player_id="pid",
+        team_id="tid",
+        match_id="mid",
+        update_match_id="mid",
+        start_date="dt",
+        participation_weight="pw",
+        projected_participation_weight="ppw",
+    )
+    league = ["a", "b", "c", "d"]
+    others = ["e", "f", "g", "h"]
+    frame = pl.DataFrame(
+        {
+            "pid": others + league + others + league,
+            "tid": ["C", "C", "D", "D", "A", "A", "B", "B"] * 2,
+            "mid": ["M0"] * 4 + ["M1"] * 4 + ["M2"] * 4 + ["M3"] * 4,
+            "dt": ["2024-01-01"] * 4 + ["2024-01-08"] * 4 + ["2024-01-15"] * 4 + ["2024-01-22"] * 4,
+            "perf": [0.6, 0.6, 0.4, 0.4] + [0.6, 0.4, 0.4, 0.6] + [3.0] * 4 + [0.6, 0.4, 0.4, 0.6],
+            "pw": [40.0] * 16,
+            "ppw": [40.0] * 16,
+            "pre": [False] * 8 + [True] * 4 + [False] * 4,
+        }
+    )
+
+    def fitted(rows: pl.DataFrame) -> tuple[float, dict[str, float]]:
+        generator = PlayerPerformanceRatingGenerator(
+            performance_column="perf",
+            column_names=cn,
+            performance_predictor="difference",
+            performance_coefficients={"player_rating": 1.0, "teammates_rating": -0.5},
+            sigmoid=False,
+            requires_centered_target_mean=False,
+            use_off_def_split=True,
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.0,
+            confidence_weight=0.0,
+            scale_participation_weights=True,
+            auto_scale_participation_weights=False,
+            features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+            offense_update_flag_column="pre",
+        )
+        result = PredictedPerformanceOptimizer(
+            rating_generator=generator, fit_features=[], fit_intercept=True, replay_workers=1
+        ).optimize(rows)
+        return result.intercept, result.coefficients
+
+    # The flagged match's outlying performances move e-h's ratings only; the intercept is
+    # fitted on the league games as if the flagged match were not there.
+    with_flagged = fitted(frame)
+    league_only = fitted(frame.filter(~pl.col("pre")))
+    assert with_flagged[0] == pytest.approx(league_only[0])
+    assert with_flagged[1] == pytest.approx(league_only[1])

@@ -10,6 +10,7 @@ from narwhals.typing import IntoFrameT
 
 from spforge.base_feature_generator import FeatureGenerator, StatelessFeatureGenerator
 from spforge.data_structures import ColumnNames
+from spforge.ratings._base import RatingGenerator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         feature_generators: list[FeatureGenerator],
         column_names: ColumnNames | None,
         auto_aggregate_to_team: bool = False,
+        update_only_column: str | None = None,
     ):
         invalid = [
             type(generator).__name__
@@ -55,6 +57,25 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         self.column_names = column_names
         self.feature_generators = feature_generators
         self.auto_aggregate_to_team = bool(auto_aggregate_to_team)
+        # Historical rows flagged by this boolean column (e.g. preseason games) only update the
+        # pipeline's leading rating generators: they leave the frame after the last of them, so
+        # no later step and no output row sees them. Off (None) by default.
+        self.update_only_column = update_only_column
+        if update_only_column is not None and not self._leading_rating_count():
+            raise ValueError(
+                "update_only_column requires the pipeline to start with a rating generator"
+            )
+
+    # Saved before update-only rows existed: none.
+    update_only_column: str | None = None
+
+    def _leading_rating_count(self) -> int:
+        count = 0
+        for generator in self.feature_generators:
+            if not isinstance(generator, RatingGenerator):
+                break
+            count += 1
+        return count
 
     @property
     def scenario_identity_columns(self) -> tuple[str, ...]:
@@ -212,6 +233,20 @@ class FeatureGeneratorPipeline(FeatureGenerator):
                 "Historical fit inputs cannot replace configured column-name contracts"
             )
         produced = set()
+        update_only = getattr(self, "update_only_column", None) if historical else None
+        leading_ratings = FeatureGeneratorPipeline._leading_rating_count(self) if update_only else 0
+        if update_only is not None:
+            if not leading_ratings:
+                raise ValueError(
+                    "update_only_column requires the pipeline to start with a rating generator"
+                )
+            if update_only not in df.columns:
+                raise ValueError(f"update_only_column {update_only!r} is missing from the rows")
+            native = df.to_native()
+            if isinstance(native, pl.LazyFrame):
+                native = native.select(update_only).collect()
+            if native[update_only].null_count():
+                raise ValueError(f"update_only_column {update_only!r} has missing values")
 
         for index, transformer in enumerate(self.feature_generators, start=1):
             started = perf_counter()
@@ -234,6 +269,8 @@ class FeatureGeneratorPipeline(FeatureGenerator):
                     f"Invalid pipeline outputs: missing={sorted(missing)}, duplicate={sorted(duplicates)}"
                 )
             produced.update(transformer.features_out)
+            if update_only is not None and index == leading_ratings:
+                df = df.filter(~nw.col(update_only).cast(nw.Boolean))
             if historical:
                 _LOGGER.info(
                     "%s fit %d/%d %s: rows=%s features=%d seconds=%.3f",
