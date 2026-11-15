@@ -2940,6 +2940,17 @@ def test_pipeline_update_only_rows__reach_only_the_leading_rating():
     assert_frame_equal(run(None, frame.drop("pre")), run(None, frame).drop("pre"))
 
 
+def test_pipeline_saved_before_update_only_rows__loads_to_a_fresh_fit_state():
+    cn = ColumnNames(player_id="pid", team_id="tid", match_id="mid", start_date="dt")
+    rolling = RollingWindowTransformer(features=["perf"], window=3, granularity=["pid"])
+    fresh = FeatureGeneratorPipeline(feature_generators=[rolling], column_names=cn)
+    saved = copy.copy(fresh)
+    del saved.__dict__["update_only_column"]
+    loaded = pickle.loads(pickle.dumps(saved))
+    assert loaded.__dict__["update_only_column"] is None
+    assert loaded.__dict__.keys() == fresh.__dict__.keys()
+
+
 def test_predicted_performance_optimizer__parallel_replays_match_serial_and_keep_input(
     monkeypatch,
 ):
