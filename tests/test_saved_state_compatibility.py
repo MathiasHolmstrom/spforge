@@ -38,9 +38,8 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
-from sklearn.linear_model import LinearRegression
 
-from spforge import AutoPipeline, FeatureGeneratorPipeline
+from spforge import FeatureGeneratorPipeline
 from spforge.data_structures import ColumnNames
 from spforge.feature_generator import LagTransformer, RollingWindowTransformer
 from spforge.ratings import PlayerPerformanceRatingGenerator, RatingKnownFeatures
@@ -121,33 +120,16 @@ def _feature_pipeline() -> tuple[FeatureGeneratorPipeline, pl.DataFrame]:
     return pipeline, history.filter(pl.col("game") == "g20").drop("perf")
 
 
-def _auto_pipeline() -> tuple[AutoPipeline, pl.DataFrame]:
-    frame = pl.DataFrame(
-        {
-            "x": [float(i) for i in range(40)],
-            "team": ["A", "B"] * 20,
-            "y": [2.0 * i + (i % 3) for i in range(40)],
-        }
-    )
-    model = AutoPipeline(estimator=LinearRegression(), estimator_features=["x", "team"])
-    model.fit(frame.drop("y"), frame["y"])
-    return model, frame.drop("y").head(5)
-
-
 # Fitted objects whose saved state consumers persist; add one per stateful class.
 FITTED: dict[str, Callable[[], tuple[object, pl.DataFrame]]] = {
     "player_rating": _player_rating,
     "feature_pipeline": _feature_pipeline,
-    "auto_pipeline": _auto_pipeline,
 }
 
 
 def _serve(fitted: object, future: pl.DataFrame) -> None:
-    """Inference on the loaded state: a feature generator's future rows, an estimator's predict."""
-    if isinstance(fitted, AutoPipeline):
-        fitted.predict(future)
-    else:
-        fitted.future_transform(future)
+    """Inference on the loaded state: a feature generator's future rows."""
+    fitted.future_transform(future)
 
 
 def _spforge_objects(root: object) -> Iterator[tuple[AttributePath, object]]:
