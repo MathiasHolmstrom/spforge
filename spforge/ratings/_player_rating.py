@@ -2514,9 +2514,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         # any date serves the levels its history emits. Off keeps the edges of
         # the first fit's early quarter, whose boundary moves with where the
         # history ends.
-        self.expectation_level_offset_earlier_levels = bool(
-            expectation_level_offset_earlier_levels
-        )
+        self.expectation_level_offset_earlier_levels = bool(expectation_level_offset_earlier_levels)
         self._expectation_level_reference: np.ndarray | None = None
         self._expectation_level_edges: np.ndarray | None = None
         self._expectation_level_offsets: np.ndarray | None = None

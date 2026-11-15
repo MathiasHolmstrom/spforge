@@ -1,5 +1,5 @@
 {
- "version": "0.13.43",
+ "version": "0.13.44",
  "classes": {
   "spforge.data_structures.ColumnNames": [
    "defense_participation_weight",
@@ -57,6 +57,7 @@
    "_entity_start_values",
    "_expectation_level_edges",
    "_expectation_level_offsets",
+   "_expectation_level_reference",
    "_feature_entity_history_end",
    "_feature_fit_receipt",
    "_feature_history_contract_version",
@@ -128,6 +129,7 @@
    "defense_update_participation_weight_multipliers",
    "defense_weighted_team_rating",
    "expectation_level_offset_bins",
+   "expectation_level_offset_earlier_levels",
    "expectation_level_offset_pooled",
    "expectation_level_offset_rate",
    "extra_granularity",
