@@ -309,6 +309,84 @@ def _expectation_level_offset_pass(
     return adjusted
 
 
+def _earlier_expectation_levels(
+    reference: np.ndarray,
+    day: np.ndarray,
+    raw: np.ndarray,
+    positive: np.ndarray,
+    bins: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Each row's level: its expectation's quantile bin among ``reference``
+    (every earlier fit's expectations, sorted) and the positive expectations
+    of the rows' strictly earlier days, ``min(bins - 1, bins * rank // n)``
+    with ``rank`` the number of those at or below it. Also whether a row has
+    any earlier expectation, and the reference extended by every positive row."""
+    values = raw[positive]
+    pool = np.unique(np.concatenate([reference, values]))
+    reference_codes = np.searchsorted(pool, reference)
+    row_codes = np.searchsorted(pool, np.where(positive, raw, pool[0] if pool.size else 0.0))
+    levels, ranked = _earlier_levels_pass(
+        reference_codes.astype(np.int64),
+        row_codes.astype(np.int64),
+        np.argsort(day, kind="stable").astype(np.int64),
+        day,
+        positive,
+        pool.shape[0],
+        bins,
+    )
+    return levels, ranked, np.sort(np.concatenate([reference, values]))
+
+
+@njit(cache=True)
+def _earlier_levels_pass(
+    reference_codes: np.ndarray,
+    row_codes: np.ndarray,
+    order: np.ndarray,
+    day: np.ndarray,
+    positive: np.ndarray,
+    n_codes: int,
+    bins: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    # Fenwick tree over the value codes: counts of the expectations inserted so far.
+    tree = np.zeros(n_codes + 1, dtype=np.int64)
+    inserted = 0
+    for code in reference_codes:
+        j = code + 1
+        while j <= n_codes:
+            tree[j] += 1
+            j += j & -j
+        inserted += 1
+    levels = np.zeros(row_codes.shape[0], dtype=np.int64)
+    ranked = np.zeros(row_codes.shape[0], dtype=np.bool_)
+    n = order.shape[0]
+    start = 0
+    while start < n:
+        stop = start
+        while stop < n and day[order[stop]] == day[order[start]]:
+            stop += 1
+        if inserted > 0:
+            for k in range(start, stop):
+                i = order[k]
+                if positive[i]:
+                    rank = 0
+                    j = row_codes[i] + 1
+                    while j > 0:
+                        rank += tree[j]
+                        j -= j & -j
+                    levels[i] = min(bins - 1, (bins * rank) // inserted)
+                    ranked[i] = True
+        for k in range(start, stop):
+            i = order[k]
+            if positive[i]:
+                j = row_codes[i] + 1
+                while j <= n_codes:
+                    tree[j] += 1
+                    j += j & -j
+                inserted += 1
+        start = stop
+    return levels, ranked
+
+
 @dataclass(slots=True)
 class EncodedPredictionSampleInput:
     row_indices: np.ndarray
@@ -1091,8 +1169,29 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             positive &= raw < 1.0
         if fresh:
             self._expectation_level_edges = None
+            self._expectation_level_reference = None
             self._expectation_level_offsets = None
-        if self._expectation_level_edges is None:
+        if getattr(self, "expectation_level_offset_earlier_levels", False):
+            if self._expectation_level_offsets is None:
+                if not learn:
+                    raise ValueError(
+                        "expectation level offset has no fitted levels; fit history first"
+                    )
+                self._expectation_level_offsets = np.zeros(
+                    int(self.expectation_level_offset_bins), dtype=np.float64
+                )
+            reference = self._expectation_level_reference
+            if reference is None:
+                reference = np.empty(0, dtype=np.float64)
+            levels, ranked, reference = _earlier_expectation_levels(
+                reference, day, raw, positive, int(self.expectation_level_offset_bins)
+            )
+            if learn:
+                self._expectation_level_reference = reference
+            # A row with no earlier expectation has no level: emitted as is,
+            # and its outcome moves no offset.
+            positive = positive & ranked
+        elif self._expectation_level_edges is None:
             if not learn:
                 raise ValueError("expectation level offset has no fitted levels; fit history first")
             if not positive.any():
@@ -1105,9 +1204,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 raw[early], np.linspace(0.0, 1.0, bins + 1)[1:-1]
             ).astype(np.float64)
             self._expectation_level_offsets = np.zeros(bins, dtype=np.float64)
-        levels = np.searchsorted(
-            self._expectation_level_edges, np.where(positive, raw, 0.0)
-        ).astype(np.int64)
+        if not getattr(self, "expectation_level_offset_earlier_levels", False):
+            levels = np.searchsorted(
+                self._expectation_level_edges, np.where(positive, raw, 0.0)
+            ).astype(np.int64)
         if learn and self.performance_column in df.columns:
             outcome = df.get_column(self.performance_column).cast(pl.Float64).to_numpy()
             weight = self._expectation_level_update_weight(df)
@@ -1155,6 +1255,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     def _reset_rating_state(self) -> None:
         """Clear all accumulated rating state for re-processing."""
         self._expectation_level_edges = None
+        self._expectation_level_reference = None
         self._expectation_level_offsets = None
         self._player_off_ratings = {}
         self._player_def_ratings = {}
@@ -2227,6 +2328,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         expectation_level_offset_rate: float = 0.0,
         expectation_level_offset_bins: int = 10,
         expectation_level_offset_pooled: bool = False,
+        expectation_level_offset_earlier_levels: bool = False,
         rating_transition_shift_column: str | None = None,
         rating_transition_shifts: dict[str, float] | None = None,
         defense_rating_transition_shifts: dict[str, float] | None = None,
@@ -2407,6 +2509,15 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         # Log or linear target: pool a date's update rows per level into one
         # bounded step (``_expectation_level_offset_pass``). Off keeps the per-row step.
         self.expectation_level_offset_pooled = bool(expectation_level_offset_pooled)
+        # On: a row's level is its expectation's quantile among the
+        # expectations of every earlier date (instant, pooled), so a fit up to
+        # any date serves the levels its history emits. Off keeps the edges of
+        # the first fit's early quarter, whose boundary moves with where the
+        # history ends.
+        self.expectation_level_offset_earlier_levels = bool(
+            expectation_level_offset_earlier_levels
+        )
+        self._expectation_level_reference: np.ndarray | None = None
         self._expectation_level_edges: np.ndarray | None = None
         self._expectation_level_offsets: np.ndarray | None = None
         self.rating_reversion_period_column = rating_reversion_period_column
@@ -2523,6 +2634,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state.setdefault("rating_reversion_defense_retention", None)
         state.setdefault("expectation_level_offset_bins", 10)
         state.setdefault("expectation_level_offset_pooled", False)
+        state.setdefault("expectation_level_offset_earlier_levels", False)
+        state.setdefault("_expectation_level_reference", None)
         state.setdefault("_expectation_level_edges", None)
         state.setdefault("_expectation_level_offsets", None)
         # Saved before the team entity existed: off.
