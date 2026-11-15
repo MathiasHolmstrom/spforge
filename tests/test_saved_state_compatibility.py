@@ -17,7 +17,16 @@ so a new option needs no hand-written ``__setstate__`` line and cannot be
 forgotten. A stored pipeline equal to production's must load equal; an
 equivalence check compares exactly this state.
 
-Record the manifest at each release (version bump)::
+``test_the_last_release_computes_what_it_did`` closes the rest: spforge may not
+change what an existing configuration computes (``AGENTS.md``, "What an agent
+may change"). ``saved_state_release.pkl`` holds, per case, the object the last
+release fitted (pickled by that release's code) and the rows it computed. The
+current code must load that object and serve the same rows from it, and a fresh
+fit must compute the same rows. Only a correctness fix changes them, and it
+says so by re-recording: the diff of the recorded rows is the change every
+model reading spforge will see.
+
+Record both files at each release (version bump)::
 
     python -m tests.test_saved_state_compatibility --record
 """
@@ -38,8 +47,9 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
+from sklearn.linear_model import LinearRegression
 
-from spforge import FeatureGeneratorPipeline
+from spforge import AutoPipeline, FeatureGeneratorPipeline
 from spforge.data_structures import ColumnNames
 from spforge.feature_generator import LagTransformer, RollingWindowTransformer
 from spforge.ratings import PlayerPerformanceRatingGenerator, RatingKnownFeatures
@@ -50,6 +60,7 @@ from spforge.saved_state import (
 from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
 MANIFEST = Path(__file__).with_name("saved_state_attributes.json")
+RELEASED = Path(__file__).with_name("saved_state_release.pkl")
 AttributePath = tuple[str, ...]
 
 
@@ -91,8 +102,8 @@ def _player_rating() -> tuple[PlayerPerformanceRatingGenerator, pl.DataFrame]:
     )
     history = _history()
     calibrate_on_earlier_evidence(generator, history.filter(pl.col("game") == "g1"))
-    generator.fit_transform(history.filter(pl.col("game") != "g20"))
-    return generator, history.filter(pl.col("game") == "g20").drop("perf")
+    fit_rows = generator.fit_transform(history.filter(pl.col("game") != "g20"))
+    return generator, history.filter(pl.col("game") == "g20").drop("perf"), fit_rows
 
 
 def _feature_pipeline() -> tuple[FeatureGeneratorPipeline, pl.DataFrame]:
@@ -116,20 +127,43 @@ def _feature_pipeline() -> tuple[FeatureGeneratorPipeline, pl.DataFrame]:
     )
     history = _history()
     calibrate_on_earlier_evidence(rating, history.filter(pl.col("game") == "g1"))
-    pipeline.fit_transform(history.filter(pl.col("game") != "g20"))
-    return pipeline, history.filter(pl.col("game") == "g20").drop("perf")
+    fit_rows = pipeline.fit_transform(history.filter(pl.col("game") != "g20"))
+    return pipeline, history.filter(pl.col("game") == "g20").drop("perf"), fit_rows
 
+
+def _auto_pipeline() -> tuple[AutoPipeline, pl.DataFrame, pl.DataFrame]:
+    """A trainer's estimator pipeline: every stored model is one."""
+    frame = pl.DataFrame(
+        {
+            "x": [float(i) for i in range(40)],
+            "team": ["A", "B"] * 20,
+            "y": [2.0 * i + (i % 3) for i in range(40)],
+        }
+    )
+    model = AutoPipeline(estimator=LinearRegression(), estimator_features=["x", "team"])
+    model.fit(frame.drop("y"), frame["y"])
+    train = frame.drop("y")
+    return model, train.head(5), pl.DataFrame({"prediction": model.predict(train)})
+
+
+Case = Callable[[], tuple[object, pl.DataFrame, pl.DataFrame]]
 
 # Fitted objects whose saved state consumers persist; add one per stateful class.
-FITTED: dict[str, Callable[[], tuple[object, pl.DataFrame]]] = {
+# Each returns (fitted object, rows to serve, the rows its fit computed).
+FITTED: dict[str, Case] = {
     "player_rating": _player_rating,
     "feature_pipeline": _feature_pipeline,
 }
+# What each release must keep computing: every FITTED case and the estimator
+# pipeline every stored model is (its loading has its own __setstate__).
+COMPUTED: dict[str, Case] = {**FITTED, "auto_pipeline": _auto_pipeline}
 
 
-def _serve(fitted: object, future: pl.DataFrame) -> None:
-    """Inference on the loaded state: a feature generator's future rows."""
-    fitted.future_transform(future)
+def _serve(fitted: object, future: pl.DataFrame) -> pl.DataFrame:
+    """Inference on the loaded state: a feature generator's future rows, an estimator's predictions."""
+    if isinstance(fitted, AutoPipeline):
+        return pl.DataFrame({"prediction": fitted.predict(future)})
+    return fitted.future_transform(future)
 
 
 def _spforge_objects(root: object) -> Iterator[tuple[AttributePath, object]]:
@@ -191,7 +225,7 @@ def _state_differences(a: object, b: object, path: str = "$") -> list[str]:
 def _attributes_now() -> dict[str, set[str]]:
     classes: dict[str, set[str]] = {}
     for build in FITTED.values():
-        fitted, _ = build()
+        fitted, _, _ = build()
         for _, obj in _spforge_objects(fitted):
             classes.setdefault(_class_name(obj), set()).update(vars(obj))
     return classes
@@ -200,7 +234,7 @@ def _attributes_now() -> dict[str, set[str]]:
 @pytest.mark.parametrize("fitted", sorted(FITTED))
 def test_state_saved_by_the_last_release_still_loads(fitted):
     released_attributes = json.loads(MANIFEST.read_text())["classes"]
-    generator, future = FITTED[fitted]()
+    generator, future, _ = FITTED[fitted]()
     unhandled = []
     for path, obj in list(_spforge_objects(generator)):
         # A class the release did not have cannot be in its saved state.
@@ -228,22 +262,85 @@ def test_state_saved_by_the_last_release_still_loads(fitted):
     )
 
 
+def _same_rows(computed: pl.DataFrame, recorded: pl.DataFrame) -> str | None:
+    """None when two computations agree up to float rounding, else where they differ."""
+    if set(computed.columns) != set(recorded.columns) or computed.height != recorded.height:
+        return f"columns {sorted(computed.columns)} x {computed.height} rows != {sorted(recorded.columns)} x {recorded.height}"
+    for name in recorded.columns:
+        a, b = computed[name], recorded[name]
+        if a.dtype.is_float() and b.dtype.is_float():
+            same = np.allclose(a.to_numpy(), b.to_numpy(), rtol=1e-9, atol=1e-12, equal_nan=True)
+        else:
+            same = a.dtype == b.dtype and a.equals(b)
+        if not same:
+            return f"column {name!r}"
+    return None
+
+
+@pytest.mark.parametrize("case", sorted(COMPUTED))
+def test_the_last_release_computes_what_it_did(case):
+    """A release may not change what an existing configuration computes, stored or refitted.
+
+    The last release's fitted object, loaded by this code, must serve the rows it
+    served then; a fresh fit of the same configuration must compute the rows that
+    release computed. A correctness fix re-records (module docstring).
+    """
+    released = pickle.loads(RELEASED.read_bytes())
+    assert case in released, f"{case}: no released computation; record it with --record"
+    recorded = released[case]
+    _, future, fit_rows = COMPUTED[case]()
+    failures = []
+    try:
+        served = _serve(recorded["fitted"], future)
+    except Exception as exc:
+        failures.append(f"the released state no longer serves: {type(exc).__name__}: {exc}")
+    else:
+        if why := _same_rows(served, recorded["served"]):
+            failures.append(f"the released state serves different rows: {why}")
+    refitted, _, _ = COMPUTED[case]()
+    if why := _same_rows(fit_rows, recorded["fit"]):
+        failures.append(f"a fresh fit computes different rows: {why}")
+    if why := _same_rows(_serve(refitted, future), recorded["served"]):
+        failures.append(f"a fresh fit serves different rows: {why}")
+    assert not failures, (
+        f"{case}: this code changes what the last release ({recorded['version']}) computes:\n"
+        + "\n".join(failures)
+    )
+
+
+def _release_version() -> str:
+    # The release being recorded is this checkout's; the installed
+    # metadata may be another checkout's (a worktree runs the primary .venv).
+    return tomllib.loads((MANIFEST.parents[1] / "pyproject.toml").read_text())["project"]["version"]
+
+
+def _released_computations() -> dict[str, dict[str, object]]:
+    computed = {}
+    for name, build in sorted(COMPUTED.items()):
+        fitted, future, fit_rows = build()
+        computed[name] = {
+            "version": _release_version(),
+            # Pickled before serving, as a trainer stores it.
+            "fitted": pickle.loads(pickle.dumps(fitted)),
+            "fit": fit_rows,
+            "served": _serve(fitted, future),
+        }
+    return computed
+
+
 if __name__ == "__main__" and sys.argv[1:] == ["--record"]:
     MANIFEST.write_text(
         json.dumps(
             {
-                # The release being recorded is this checkout's; the installed
-                # metadata may be another checkout's (a worktree runs the primary .venv).
-                "version": tomllib.loads((MANIFEST.parents[1] / "pyproject.toml").read_text())[
-                    "project"
-                ]["version"],
+                "version": _release_version(),
                 "classes": {k: sorted(v) for k, v in sorted(_attributes_now().items())},
             },
             indent=1,
         )
         + "\n"
     )
-    print(f"recorded {MANIFEST}")
+    RELEASED.write_bytes(pickle.dumps(_released_computations()))
+    print(f"recorded {MANIFEST} and {RELEASED}")
 
 
 def _fitted_with_explicit_parameters(build):
@@ -257,7 +354,7 @@ def _fitted_with_explicit_parameters(build):
 
     RestoresInitParameters.__new__ = record
     try:
-        fitted, future = build()
+        fitted, future, _ = build()
     finally:
         # Deleting an assigned __new__ leaves CPython's slot rejecting constructor
         # arguments; a plain object.__new__ is what the class had.

@@ -139,8 +139,12 @@ and put steals 7% low.
 - When the user requests a PR version bump, increment the patch version relative
   to `origin/main` in both `pyproject.toml` and the local spforge entry in
   `uv.lock`.
-- Every release (version bump) records the released fitted-state attributes:
+- Every release (version bump) records the released fitted-state attributes
+  and computations (`saved_state_attributes.json`, `saved_state_release.pkl`):
   `python -m tests.test_saved_state_compatibility --record`, committed with it.
+  `test_the_last_release_computes_what_it_did` fails any change to what the
+  last release's stored objects serve or a fresh fit computes; only a
+  correctness fix re-records, and says so in its commit.
 - Do not commit IDE settings, caches, bytecode, or temporary agent files.
 
 Module-level `AGENTS.md` files contain only the extra invariants for their
