@@ -328,8 +328,11 @@ class PredictedPerformanceOptimizer:
         evaluated: dict[bytes, float] = {}
         # A gradient's replays run on worker threads, each replaying on its own
         # generator copy (a replay writes its coefficients into the generator)
-        # over the shared, read-only prepared input; the calling thread replays
-        # on the working generator.
+        # and its own prepared input: the kernel writes a computed context term
+        # (the teammate term) into the input's context values before reading
+        # them, so replays sharing one array read each other's terms and the
+        # same coefficients scored differently from run to run. The calling
+        # thread replays on the working generator and input.
         replica = threading.local()
 
         def objective(values: np.ndarray) -> float:
@@ -337,11 +340,12 @@ class PredictedPerformanceOptimizer:
             if key in evaluated:
                 return evaluated[key]
             generator = getattr(replica, "generator", working_generator)
+            replay_input = getattr(replica, "prepared_input", prepared_sample_input)
             resolved_coefficients, resolved_intercept = unpack(values)
             try:
                 loss = self._replayed_loss(
                     working_generator=generator,
-                    prepared_sample_input=prepared_sample_input,
+                    prepared_sample_input=replay_input,
                     feature_names=feature_names,
                     coefficient_values=resolved_coefficients,
                     intercept=resolved_intercept,
@@ -387,6 +391,10 @@ class PredictedPerformanceOptimizer:
 
                 def adopt_replica() -> None:
                     replica.generator = replicas.pop()
+                    replica.prepared_input = replace(
+                        prepared_sample_input,
+                        extra_values=prepared_sample_input.extra_values.copy(),
+                    )
 
                 pool = stack.enter_context(
                     ThreadPoolExecutor(max_workers=n_workers, initializer=adopt_replica)
