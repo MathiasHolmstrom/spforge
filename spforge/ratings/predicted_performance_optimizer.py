@@ -628,16 +628,22 @@ class PredictedPerformanceOptimizer:
             "log_teammates_rating": "log_player_rating",
             "teammates_rating": "player_rating",
         }
-        teammate = next((name for name in names if name in own_terms), None)
-        if teammate is None:
+        log_form = "log_teammates_rating" in feature_names
+        own_terms["opponents_offense_rating"] = "log_player_rating" if log_form else "player_rating"
+        computed = [name for name in names if name in own_terms]
+        if not computed:
             return None
-        own = dict(zip(feature_names, coefficient_values, strict=True)).get(own_terms[teammate])
-        if own is None or own <= 0.0:
-            raise ValueError(
-                f"{teammate} needs the own {own_terms[teammate]} term with a positive coefficient"
-            )
+        values = dict(zip(feature_names, coefficient_values, strict=True))
+        lower: dict[str, float] = {}
+        for term in computed:
+            own = values.get(own_terms[term])
+            if own is None or own <= 0.0:
+                raise ValueError(
+                    f"{term} needs the own {own_terms[term]} term with a positive coefficient"
+                )
+            lower[term] = -float(own)
         bounds: list[tuple[float | None, float | None]] = [
-            (-float(own), None) if name == teammate else (None, None) for name in names
+            (lower[name], None) if name in lower else (None, None) for name in names
         ]
         if self.fit_intercept:
             bounds.append((None, None))

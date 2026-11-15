@@ -251,7 +251,11 @@ def _skewness(values: np.ndarray) -> float:
 
 # Context terms the rating's kernels compute from the rating state itself
 # (never a source column): fitted only by the replayed coefficient fit.
-COMPUTED_PERFORMANCE_FEATURES = frozenset({"log_teammates_rating", "teammates_rating"})
+# ``opponents_offense_rating`` is the opposing side's projected-weighted mean offense rating against the same
+# population level, in the teammate term's form.
+TEAMMATE_PERFORMANCE_FEATURES = frozenset({"log_teammates_rating", "teammates_rating"})
+OPPONENT_PERFORMANCE_FEATURE = "opponents_offense_rating"
+COMPUTED_PERFORMANCE_FEATURES = TEAMMATE_PERFORMANCE_FEATURES | {OPPONENT_PERFORMANCE_FEATURE}
 
 
 def _solve_weighted_least_squares(
