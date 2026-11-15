@@ -1381,6 +1381,11 @@ def run_weighted_mse_loss_kernel(
     rating_reversion_defense_retention: float,
     offense_game_retention: float,
     offense_game_retention_power: float,
+    offense_game_retention_shift: float,
+    offense_game_retention_own_period: bool,
+    offense_game_retention_mean_preserving: bool,
+    rating_reversion_power: float,
+    offense_observation_power: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -1524,6 +1529,11 @@ def run_weighted_mse_loss_kernel(
         rating_reversion_defense_retention,
         offense_game_retention,
         offense_game_retention_power,
+        offense_game_retention_shift,
+        offense_game_retention_own_period,
+        offense_game_retention_mean_preserving,
+        rating_reversion_power,
+        offense_observation_power,
         rating_reversion_min_periods,
         rating_reversion_min_count,
         rating_reversion_population_anchor,
@@ -1638,6 +1648,11 @@ def run_historical_rating_kernel(
     rating_reversion_defense_retention: float,
     offense_game_retention: float,
     offense_game_retention_power: float,
+    offense_game_retention_shift: float,
+    offense_game_retention_own_period: bool,
+    offense_game_retention_mean_preserving: bool,
+    rating_reversion_power: float,
+    offense_observation_power: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -1809,6 +1824,11 @@ def run_historical_rating_kernel(
         rating_reversion_defense_retention,
         offense_game_retention,
         offense_game_retention_power,
+        offense_game_retention_shift,
+        offense_game_retention_own_period,
+        offense_game_retention_mean_preserving,
+        rating_reversion_power,
+        offense_observation_power,
         rating_reversion_min_periods,
         rating_reversion_min_count,
         rating_reversion_population_anchor,
@@ -2136,6 +2156,11 @@ def _run_weighted_mse_direct_kernel(
     rating_reversion_defense_retention: float,
     offense_game_retention: float,
     offense_game_retention_power: float,
+    offense_game_retention_shift: float,
+    offense_game_retention_own_period: bool,
+    offense_game_retention_mean_preserving: bool,
+    rating_reversion_power: float,
+    offense_observation_power: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -2452,6 +2477,10 @@ def _run_weighted_mse_direct_kernel(
             rating_reversion_defense_retention,
             offense_game_retention,
             offense_game_retention_power,
+            offense_game_retention_shift,
+            offense_game_retention_own_period,
+            offense_game_retention_mean_preserving,
+            rating_reversion_power,
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
@@ -2497,6 +2526,10 @@ def _run_weighted_mse_direct_kernel(
             rating_reversion_defense_retention,
             offense_game_retention,
             offense_game_retention_power,
+            offense_game_retention_shift,
+            offense_game_retention_own_period,
+            offense_game_retention_mean_preserving,
+            rating_reversion_power,
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
@@ -2659,6 +2692,7 @@ def _run_weighted_mse_direct_kernel(
             league_weight,
             offense_update_prior_strength,
             offense_update_prediction_exponent,
+            offense_observation_power,
             projected_participation_weight,
             defense_weight,
             defense_performance,
@@ -2732,6 +2766,7 @@ def _run_weighted_mse_direct_kernel(
             league_weight,
             offense_update_prior_strength,
             offense_update_prediction_exponent,
+            offense_observation_power,
             projected_participation_weight,
             defense_weight,
             defense_performance,
@@ -2944,6 +2979,7 @@ def _accumulate_side_weighted_mse(
     league_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
     offense_update_prediction_exponent: np.ndarray,
+    offense_observation_power: float,
     projected_participation_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
@@ -3181,7 +3217,9 @@ def _accumulate_side_weighted_mse(
                 _newcomer_step(
                     _offense_step_numba(
                         mult_off,
-                        participation_weight[occurrence_index],
+                        _observation_evidence(
+                            participation_weight[occurrence_index], offense_observation_power
+                        ),
                         off_confidence[player_index],
                         offense_update_prior_strength[occurrence_index],
                         arithmetic_log_step,
@@ -3196,7 +3234,9 @@ def _accumulate_side_weighted_mse(
                 math.isfinite(participation_weight[occurrence_index])
                 and participation_weight[occurrence_index] > 0.0
             ):
-                off_confidence_weight = participation_weight[occurrence_index]
+                off_confidence_weight = _observation_evidence(
+                    participation_weight[occurrence_index], offense_observation_power
+                )
 
         def_change = 0.0
         def_confidence_weight = 0.0
@@ -3312,6 +3352,11 @@ def _run_weighted_mse_loss_kernel(
     rating_reversion_defense_retention: float,
     offense_game_retention: float,
     offense_game_retention_power: float,
+    offense_game_retention_shift: float,
+    offense_game_retention_own_period: bool,
+    offense_game_retention_mean_preserving: bool,
+    rating_reversion_power: float,
+    offense_observation_power: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -3431,6 +3476,11 @@ def _run_weighted_mse_loss_kernel(
         rating_reversion_defense_retention,
         offense_game_retention,
         offense_game_retention_power,
+        offense_game_retention_shift,
+        offense_game_retention_own_period,
+        offense_game_retention_mean_preserving,
+        rating_reversion_power,
+        offense_observation_power,
         rating_reversion_min_periods,
         rating_reversion_min_count,
         rating_reversion_population_anchor,
@@ -4089,6 +4139,10 @@ def _apply_period_reversion_for_side(
     defense_retention: float,
     offense_game_retention: float,
     offense_game_retention_power: float,
+    offense_game_retention_shift: float,
+    offense_game_retention_own_period: bool,
+    offense_game_retention_mean_preserving: bool,
+    rating_reversion_power: float,
     min_periods: int,
     min_count: float,
     population_anchor: int,
@@ -4154,6 +4208,37 @@ def _apply_period_reversion_for_side(
                         # already predict, so the level reverts to them.
                         off_anchor = 0.0
                         def_anchor = 0.0
+                    elif (
+                        population_anchor == _REVERSION_ANCHOR_POPULATION
+                        and rating_reversion_power > 0.0
+                    ):
+                        # rating_reversion_power p: the offense reversion acts on
+                        # the rate raised to p, exp(p * rating), toward the
+                        # population's active mean of it (0: the log rating
+                        # toward the mean log rating, today's reversion).
+                        league_index = player_league_indices[player_index]
+                        off_anchor = _active_population_power_mean(
+                            current_day,
+                            league_index,
+                            player_league_indices,
+                            pool_off_ratings,
+                            pool_off_last_day,
+                            max_days_ago_league_entities,
+                            off_ratings[player_index],
+                            rating_reversion_power,
+                        )
+                        if has_defense_state:
+                            def_anchor = _cached_active_population_mean(
+                                current_day,
+                                league_index,
+                                player_league_indices,
+                                pool_def_ratings,
+                                pool_def_last_day,
+                                defense_max_days_ago_league_entities,
+                                def_ratings[player_index],
+                                population_def_sums,
+                                population_def_counts,
+                            )
                     elif population_anchor == _REVERSION_ANCHOR_POPULATION:
                         # The active mean of the entity's start population: a
                         # mean-reverting level returns toward its population.
@@ -4230,9 +4315,21 @@ def _apply_period_reversion_for_side(
                             )
                             off_confidence[player_index] = max(0.0, 1.0 / variance - prior_strength)
                     previous_off = off_ratings[player_index]
-                    off_ratings[player_index] = (
-                        retention * previous_off + (1.0 - retention) * off_anchor
-                    )
+                    if (
+                        population_anchor == _REVERSION_ANCHOR_POPULATION
+                        and rating_reversion_power > 0.0
+                    ):
+                        off_ratings[player_index] = (
+                            math.log(
+                                retention * math.exp(rating_reversion_power * previous_off)
+                                + (1.0 - retention) * math.exp(rating_reversion_power * off_anchor)
+                            )
+                            / rating_reversion_power
+                        )
+                    else:
+                        off_ratings[player_index] = (
+                            retention * previous_off + (1.0 - retention) * off_anchor
+                        )
                     if pool_is_live:
                         _shift_active_population_sum(
                             player_index,
@@ -4311,7 +4408,19 @@ def _apply_period_reversion_for_side(
             # rate toward the mean active rate.
             game_level = 0.0
             power = offense_game_retention_power
-            if population_anchor == _REVERSION_ANCHOR_ZERO:
+            own_count = current_period_count[player_index]
+            if offense_game_retention_own_period:
+                # offense_game_retention_own_period: the pull's target is the
+                # player's own level this period, the count-weighted mean of its
+                # pregame ratings so far (no pull before its first counted game).
+                # Shifting every rating shifts every target equally, so the pull
+                # damps in-season movement without moving the rating scale.
+                power = 0.0
+                if own_count > 0.0 and population_anchor != _REVERSION_ANCHOR_HISTORY_RELATIVE:
+                    game_level = current_period_off_rating_sum[player_index] / own_count
+                else:
+                    game_level = off_ratings[player_index]
+            elif population_anchor == _REVERSION_ANCHOR_ZERO:
                 pass
             elif power > 0.0:
                 game_level = _active_population_power_mean(
@@ -4337,8 +4446,51 @@ def _apply_period_reversion_for_side(
                     population_off_sums,
                     population_off_counts,
                 )
+            # offense_game_retention_shift d: the pull's target sits d (rating
+            # units) above its population level, so the level the pull leaves is
+            # learned, not set by the scale p (0: the population level, today's).
+            if (
+                population_anchor != _REVERSION_ANCHOR_ZERO
+                and not offense_game_retention_own_period
+            ):
+                game_level += offense_game_retention_shift
             previous_off = off_ratings[player_index]
-            if power > 0.0:
+            if (
+                offense_game_retention_mean_preserving
+                and not offense_game_retention_own_period
+                and population_anchor == _REVERSION_ANCHOR_POPULATION
+            ):
+                # offense_game_retention_mean_preserving: the pull shrinks the
+                # log rating's deviations by g and re-centres them so that the
+                # population's mean active rate is unchanged (an identity: were
+                # every member pulled at once, mean exp(r') = mean exp(r)):
+                # r' = g r + log mean exp(r) - log mean exp(g r). No level
+                # parameter; only g is fitted.
+                league_index = player_league_indices[player_index]
+                mean_log_rate = _active_population_power_mean(
+                    current_day,
+                    league_index,
+                    player_league_indices,
+                    pool_off_ratings,
+                    pool_off_last_day,
+                    max_days_ago_league_entities,
+                    previous_off,
+                    1.0,
+                )
+                shrunk_mean_log_rate = offense_game_retention * _active_population_power_mean(
+                    current_day,
+                    league_index,
+                    player_league_indices,
+                    pool_off_ratings,
+                    pool_off_last_day,
+                    max_days_ago_league_entities,
+                    previous_off,
+                    offense_game_retention,
+                )
+                off_ratings[player_index] = (
+                    offense_game_retention * previous_off + mean_log_rate - shrunk_mean_log_rate
+                )
+            elif power > 0.0:
                 off_ratings[player_index] = (
                     math.log(
                         offense_game_retention * math.exp(power * previous_off)
@@ -4523,6 +4675,7 @@ def _queue_side_updates(
     participation_weight: np.ndarray,
     offense_update_prior_strength: np.ndarray,
     offense_update_prediction_exponent: np.ndarray,
+    offense_observation_power: float,
     projected_participation_weight: np.ndarray,
     defense_weight: np.ndarray,
     defense_performance: np.ndarray,
@@ -4738,7 +4891,9 @@ def _queue_side_updates(
                 _newcomer_step(
                     _offense_step_numba(
                         mult_off,
-                        participation_weight[occurrence_index],
+                        _observation_evidence(
+                            participation_weight[occurrence_index], offense_observation_power
+                        ),
                         off_confidence[player_index],
                         offense_update_prior_strength[occurrence_index],
                         arithmetic_log_step,
@@ -4753,7 +4908,9 @@ def _queue_side_updates(
                 math.isfinite(participation_weight[occurrence_index])
                 and participation_weight[occurrence_index] > 0.0
             ):
-                off_confidence_weight = participation_weight[occurrence_index]
+                off_confidence_weight = _observation_evidence(
+                    participation_weight[occurrence_index], offense_observation_power
+                )
 
         def_change = 0.0
         def_confidence_weight = 0.0
@@ -6227,6 +6384,11 @@ def _run_historical_rating_kernel(
     rating_reversion_defense_retention: float,
     offense_game_retention: float,
     offense_game_retention_power: float,
+    offense_game_retention_shift: float,
+    offense_game_retention_own_period: bool,
+    offense_game_retention_mean_preserving: bool,
+    rating_reversion_power: float,
+    offense_observation_power: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -6620,6 +6782,10 @@ def _run_historical_rating_kernel(
             rating_reversion_defense_retention,
             offense_game_retention,
             offense_game_retention_power,
+            offense_game_retention_shift,
+            offense_game_retention_own_period,
+            offense_game_retention_mean_preserving,
+            rating_reversion_power,
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
@@ -6665,6 +6831,10 @@ def _run_historical_rating_kernel(
             rating_reversion_defense_retention,
             offense_game_retention,
             offense_game_retention_power,
+            offense_game_retention_shift,
+            offense_game_retention_own_period,
+            offense_game_retention_mean_preserving,
+            rating_reversion_power,
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
@@ -6865,6 +7035,7 @@ def _run_historical_rating_kernel(
             participation_weight,
             offense_update_prior_strength,
             offense_update_prediction_exponent,
+            offense_observation_power,
             projected_participation_weight,
             defense_weight,
             defense_performance,
@@ -6941,6 +7112,7 @@ def _run_historical_rating_kernel(
             participation_weight,
             offense_update_prior_strength,
             offense_update_prediction_exponent,
+            offense_observation_power,
             projected_participation_weight,
             defense_weight,
             defense_performance,
@@ -8330,6 +8502,20 @@ def _bounded_step_numba(multiplier: float, weight: float) -> float:
     above 1 would overshoot the observation and oscillate; it is capped at 1.
     """
     return min(multiplier * weight, 1.0)
+
+
+@njit(cache=True)
+def _observation_evidence(weight: float, power: float) -> float:
+    """The evidence a game of ``weight`` observations adds to the offense update.
+
+    offense_observation_power a: a game of n observations counts n ** a, both in
+    its step n ** a / (S + k + n ** a) and in the accumulated S. Below 1 a
+    high-volume game moves the rating less and a low-volume game more, relative
+    to today's n (1: today's update, a pure count).
+    """
+    if power == 1.0 or not (weight > 0.0):
+        return weight
+    return weight**power
 
 
 @njit(cache=True)

@@ -2713,6 +2713,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_reversion_defense_retention: float | None = None,
         offense_game_retention: float = 1.0,
         offense_game_retention_power: float = 0.0,
+        offense_observation_power: float = 1.0,
+        rating_reversion_power: float = 0.0,
+        offense_game_retention_shift: float = 0.0,
+        offense_game_retention_own_period: bool = False,
+        offense_game_retention_mean_preserving: bool = False,
         rating_reversion_lookback_periods: int = 3,
         rating_reversion_min_periods: int = 2,
         rating_reversion_min_count: float = 0.0,
@@ -2926,6 +2931,34 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             and 0.0 <= self.offense_game_retention_power <= 1.0
         ):
             raise ValueError("offense_game_retention_power must be in [0, 1]")
+        # A game of n observations adds n ** a evidence to the offense update
+        # (its step and accumulated precision); 1 is today's count.
+        self.offense_observation_power = float(offense_observation_power)
+        if not (
+            math.isfinite(self.offense_observation_power)
+            and 0.0 < self.offense_observation_power <= 2.0
+        ):
+            raise ValueError("offense_observation_power must be in (0, 2]")
+        # The population reversion's scale for the offense rating: it moves
+        # exp(p * rating) toward its population's mean (0: the log rating toward
+        # the mean log rating, today's reversion; 1: the rate toward the mean rate).
+        self.rating_reversion_power = float(rating_reversion_power)
+        if not (
+            math.isfinite(self.rating_reversion_power) and 0.0 <= self.rating_reversion_power <= 1.0
+        ):
+            raise ValueError("rating_reversion_power must be in [0, 1]")
+        # The per-game pull's target above its population's level, in rating
+        # units (0: the population's level).
+        self.offense_game_retention_shift = float(offense_game_retention_shift)
+        if not math.isfinite(self.offense_game_retention_shift):
+            raise ValueError("offense_game_retention_shift must be finite")
+        # The per-game pull's target: the player's own level this period (the
+        # count-weighted mean of its pregame ratings so far) instead of its
+        # population's level (False, today's).
+        self.offense_game_retention_own_period = bool(offense_game_retention_own_period)
+        # The per-game pull shrinks log deviations by g and re-centres them so
+        # the population's mean active rate is unchanged (identity constraint).
+        self.offense_game_retention_mean_preserving = bool(offense_game_retention_mean_preserving)
         self.rating_reversion_defense_retention = (
             None
             if rating_reversion_defense_retention is None
@@ -3036,6 +3069,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state.setdefault("rating_reversion_defense_retention", None)
         state.setdefault("offense_game_retention", 1.0)
         state.setdefault("offense_game_retention_power", 0.0)
+        state.setdefault("offense_observation_power", 1.0)
+        state.setdefault("rating_reversion_power", 0.0)
+        state.setdefault("offense_game_retention_shift", 0.0)
+        state.setdefault("offense_game_retention_own_period", False)
+        state.setdefault("offense_game_retention_mean_preserving", False)
         state.setdefault("expectation_level_offset_bins", 10)
         state.setdefault("expectation_level_offset_pooled", False)
         state.setdefault("expectation_level_offset_earlier_levels", False)
@@ -3713,7 +3751,20 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             "rating_reversion_retention": self.rating_reversion_retention,
             "rating_reversion_defense_retention": self._effective_rating_reversion_defense_retention,
             "offense_game_retention": float(getattr(self, "offense_game_retention", 1.0)),
-            "offense_game_retention_power": float(getattr(self, "offense_game_retention_power", 0.0)),
+            "offense_game_retention_power": float(
+                getattr(self, "offense_game_retention_power", 0.0)
+            ),
+            "offense_observation_power": float(getattr(self, "offense_observation_power", 1.0)),
+            "rating_reversion_power": float(getattr(self, "rating_reversion_power", 0.0)),
+            "offense_game_retention_shift": float(
+                getattr(self, "offense_game_retention_shift", 0.0)
+            ),
+            "offense_game_retention_own_period": bool(
+                getattr(self, "offense_game_retention_own_period", False)
+            ),
+            "offense_game_retention_mean_preserving": bool(
+                getattr(self, "offense_game_retention_mean_preserving", False)
+            ),
             "rating_reversion_min_periods": self.rating_reversion_min_periods,
             "rating_reversion_min_count": self.rating_reversion_min_count,
             "rating_reversion_population_anchor": REVERSION_ANCHOR_CODES[
@@ -4167,8 +4218,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
-            offense_confidence_game_decay=float(getattr(self, "offense_confidence_game_decay", 0.0)),
-            offense_confidence_game_variance=float(getattr(self, "offense_confidence_game_variance", 0.0)),
+            offense_confidence_game_decay=float(
+                getattr(self, "offense_confidence_game_decay", 0.0)
+            ),
+            offense_confidence_game_variance=float(
+                getattr(self, "offense_confidence_game_variance", 0.0)
+            ),
             **self._period_reversion_kernel_kwargs(
                 reversion_state,
                 prepared_input.rating_reversion_period,
@@ -4449,8 +4504,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
-            offense_confidence_game_decay=float(getattr(self, "offense_confidence_game_decay", 0.0)),
-            offense_confidence_game_variance=float(getattr(self, "offense_confidence_game_variance", 0.0)),
+            offense_confidence_game_decay=float(
+                getattr(self, "offense_confidence_game_decay", 0.0)
+            ),
+            offense_confidence_game_variance=float(
+                getattr(self, "offense_confidence_game_variance", 0.0)
+            ),
             **self._period_reversion_kernel_kwargs(
                 reversion_state,
                 prepared_input.rating_reversion_period,
@@ -5077,8 +5136,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
-            offense_confidence_game_decay=float(getattr(self, "offense_confidence_game_decay", 0.0)),
-            offense_confidence_game_variance=float(getattr(self, "offense_confidence_game_variance", 0.0)),
+            offense_confidence_game_decay=float(
+                getattr(self, "offense_confidence_game_decay", 0.0)
+            ),
+            offense_confidence_game_variance=float(
+                getattr(self, "offense_confidence_game_variance", 0.0)
+            ),
             **self._period_reversion_kernel_kwargs(
                 reversion_state,
                 rating_reversion_period,
@@ -5721,8 +5784,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
-            offense_confidence_game_decay=float(getattr(self, "offense_confidence_game_decay", 0.0)),
-            offense_confidence_game_variance=float(getattr(self, "offense_confidence_game_variance", 0.0)),
+            offense_confidence_game_decay=float(
+                getattr(self, "offense_confidence_game_decay", 0.0)
+            ),
+            offense_confidence_game_variance=float(
+                getattr(self, "offense_confidence_game_variance", 0.0)
+            ),
             **self._period_reversion_kernel_kwargs(
                 reversion_state,
                 rating_reversion_period,
@@ -6047,8 +6114,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             confidence_max_days=float(self.confidence_max_days),
             confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
             confidence_max_sum=float(self.confidence_max_sum),
-            offense_confidence_game_decay=float(getattr(self, "offense_confidence_game_decay", 0.0)),
-            offense_confidence_game_variance=float(getattr(self, "offense_confidence_game_variance", 0.0)),
+            offense_confidence_game_decay=float(
+                getattr(self, "offense_confidence_game_decay", 0.0)
+            ),
+            offense_confidence_game_variance=float(
+                getattr(self, "offense_confidence_game_variance", 0.0)
+            ),
             **self._period_reversion_kernel_kwargs(
                 reversion_state,
                 np.asarray(rating_reversion_period_values, dtype=np.int64),
