@@ -3221,6 +3221,18 @@ def test_offense_update_flag_fit_performance_mapping__fits_the_flagged_rows_gap_
     assert newcomer_only.offense_update_flag_fitted_newcomer_shift != 0.0
     with pytest.raises(ValueError, match="needs offense_update_flag_fit_performance_mapping"):
         generator(offense_update_flag_fit_newcomer_only=True)
+    no_shift = generator(
+        offense_update_flag_fit_performance_mapping=True, offense_update_flag_fit_shift=False
+    )
+    calibrate_on_earlier_evidence(no_shift, frame)
+    no_shift_out = no_shift.fit_transform(frame).select("mid", "pid", "player_off_rating_perf")
+    # The shift is held at 0; the exponent and newcomer term are still fitted.
+    assert no_shift.offense_update_flag_fitted_log_shift == 0.0
+    assert no_shift.offense_update_flag_fitted_exponent != 0.0
+    assert math.isfinite(no_shift.offense_update_flag_fitted_newcomer_shift)
+    assert not no_shift_out.equals(fitted_out)
+    with pytest.raises(ValueError, match="fit_shift=False needs"):
+        generator(offense_update_flag_fit_shift=False)
 
 
 def test_offense_update_flag_column__update_only_rows_stay_out_of_the_teammate_population():

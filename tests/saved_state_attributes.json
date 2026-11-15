@@ -154,6 +154,7 @@
    "offense_update_flag_column",
    "offense_update_flag_fit_newcomer_only",
    "offense_update_flag_fit_performance_mapping",
+   "offense_update_flag_fit_shift",
    "offense_update_flag_fitted_exponent",
    "offense_update_flag_fitted_log_shift",
    "offense_update_flag_fitted_newcomer_shift",

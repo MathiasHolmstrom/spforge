@@ -649,6 +649,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         offense_update_flag_performance_exponent: float = 0.0,
         offense_update_flag_fit_performance_mapping: bool = False,
         offense_update_flag_fit_newcomer_only: bool = False,
+        offense_update_flag_fit_shift: bool = True,
         defense_event_credit_column: str | None = None,
         defense_event_credit_multiplier: float = 0.0,
         auto_scale_defense_performance: bool = False,
@@ -990,6 +991,17 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         ):
             raise ValueError(
                 "offense_update_flag_fit_newcomer_only needs offense_update_flag_fit_performance_mapping"
+            )
+        # False holds the fitted mapping's shift at 0 (exponent and newcomer term still fitted):
+        # a flagged row at the calibrated mean level S, the exponent's pivot, updates as
+        # observed, and the exponent alone moves rows above and below it.
+        self.offense_update_flag_fit_shift = bool(offense_update_flag_fit_shift)
+        if (
+            not self.offense_update_flag_fit_shift
+            and not self.offense_update_flag_fit_performance_mapping
+        ):
+            raise ValueError(
+                "offense_update_flag_fit_shift=False needs offense_update_flag_fit_performance_mapping"
             )
         self.offense_update_flag_fitted_log_shift = 0.0
         self.offense_update_flag_fitted_exponent = 0.0
@@ -1844,19 +1856,20 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
     @staticmethod
     def _flag_mapping_coefficients(
-        rows: pl.DataFrame, reference: float, newcomer_only: bool = False
+        rows: pl.DataFrame, reference: float, newcomer_only: bool = False, shift: bool = True
     ) -> np.ndarray:
         """(intercept, slope, newcomer) with performance / (expectation * target) =
         exp(intercept + slope * (log expectation - reference) + newcomer * n): the update moves
         on the rate ratio, so the weighted mean ratio is 1 given the regressors (log-link score
         equations, Newton steps from the log fit; a log fit leaves a noisy row's mean ratio
-        above 1). ``newcomer_only`` fits the newcomer term alone (intercept and slope 0)."""
+        above 1). ``newcomer_only`` fits the newcomer term alone (intercept and slope 0);
+        ``shift`` False holds the intercept at 0."""
         e = rows["e"].to_numpy()
         y = np.log(rows["p"].to_numpy()) - np.log(e) - np.log(rows["r"].to_numpy())
         x = np.log(e) - reference
         w = rows["w"].to_numpy()
         columns = [np.ones_like(x), x, rows["n"].to_numpy()]
-        fitted = [2] if newcomer_only else [0, 1, 2]
+        fitted = [2] if newcomer_only else ([0, 1, 2] if shift else [1, 2])
         design = np.column_stack([columns[i] for i in fitted])
         gram = design.T @ (design * w[:, None])
         coefficients, *_ = np.linalg.lstsq(gram, design.T @ (w * y), rcond=None)
@@ -1947,7 +1960,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             return
         reference = float(self._performance_predictor.reference_rating)
         newcomer_only = bool(getattr(self, "offense_update_flag_fit_newcomer_only", False))
-        coefficients = self._flag_mapping_coefficients(rows, reference, newcomer_only)
+        shift = bool(getattr(self, "offense_update_flag_fit_shift", True))
+        coefficients = self._flag_mapping_coefficients(rows, reference, newcomer_only, shift)
         # The mapping reads each flagged row's expectation, which its own earlier flagged
         # updates move (an entity with few games most): refit on the expectations a replay
         # with the mapping applied emits, until the mapping reproduces itself.
@@ -1959,7 +1973,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 .join(mapped.select(_FLAG_MAPPING_ROW, "e"), on=_FLAG_MAPPING_ROW, how="left")
                 .filter(pl.col("e") > 0)
             )
-            refit = self._flag_mapping_coefficients(refit_rows, reference, newcomer_only)
+            refit = self._flag_mapping_coefficients(refit_rows, reference, newcomer_only, shift)
             change = float(np.max(np.abs(refit - coefficients)))
             coefficients = refit
             if change < _FLAG_MAPPING_FIXED_POINT_TOLERANCE:
