@@ -1,5 +1,5 @@
 {
- "version": "0.13.48",
+ "version": "0.13.49",
  "classes": {
   "spforge.autopipeline.AutoPipeline": [
    "_cat_feats",
@@ -182,6 +182,7 @@
    "league_identifier",
    "min_rating_change_multiplier_ratio",
    "non_predictor_features_out",
+   "offense_game_retention",
    "offense_update_flag_column",
    "offense_update_flag_fit_newcomer_only",
    "offense_update_flag_fit_performance_mapping",

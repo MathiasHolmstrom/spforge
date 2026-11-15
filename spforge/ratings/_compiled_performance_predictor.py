@@ -1377,6 +1377,7 @@ def run_weighted_mse_loss_kernel(
     reversion_history_count: np.ndarray,
     rating_reversion_retention: float,
     rating_reversion_defense_retention: float,
+    offense_game_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -1516,6 +1517,7 @@ def run_weighted_mse_loss_kernel(
         reversion_history_count,
         rating_reversion_retention,
         rating_reversion_defense_retention,
+        offense_game_retention,
         rating_reversion_min_periods,
         rating_reversion_min_count,
         rating_reversion_population_anchor,
@@ -1626,6 +1628,7 @@ def run_historical_rating_kernel(
     reversion_history_count: np.ndarray,
     rating_reversion_retention: float,
     rating_reversion_defense_retention: float,
+    offense_game_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -1793,6 +1796,7 @@ def run_historical_rating_kernel(
         reversion_history_count,
         rating_reversion_retention,
         rating_reversion_defense_retention,
+        offense_game_retention,
         rating_reversion_min_periods,
         rating_reversion_min_count,
         rating_reversion_population_anchor,
@@ -2116,6 +2120,7 @@ def _run_weighted_mse_direct_kernel(
     reversion_history_count: np.ndarray,
     rating_reversion_retention: float,
     rating_reversion_defense_retention: float,
+    offense_game_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -2426,6 +2431,7 @@ def _run_weighted_mse_direct_kernel(
             reversion_history_count,
             rating_reversion_retention,
             rating_reversion_defense_retention,
+            offense_game_retention,
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
@@ -2469,6 +2475,7 @@ def _run_weighted_mse_direct_kernel(
             reversion_history_count,
             rating_reversion_retention,
             rating_reversion_defense_retention,
+            offense_game_retention,
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
@@ -3280,6 +3287,7 @@ def _run_weighted_mse_loss_kernel(
     reversion_history_count: np.ndarray,
     rating_reversion_retention: float,
     rating_reversion_defense_retention: float,
+    offense_game_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -3395,6 +3403,7 @@ def _run_weighted_mse_loss_kernel(
         reversion_history_count,
         rating_reversion_retention,
         rating_reversion_defense_retention,
+        offense_game_retention,
         rating_reversion_min_periods,
         rating_reversion_min_count,
         rating_reversion_population_anchor,
@@ -4020,6 +4029,7 @@ def _apply_period_reversion_for_side(
     history_count: np.ndarray,
     retention: float,
     defense_retention: float,
+    offense_game_retention: float,
     min_periods: int,
     min_count: float,
     population_anchor: int,
@@ -4193,6 +4203,44 @@ def _apply_period_reversion_for_side(
             current_period_count[player_index] = 0.0
             current_period_off_rating_sum[player_index] = 0.0
             current_period_def_rating_sum[player_index] = 0.0
+
+        if offense_game_retention < 1.0 and previous_period >= 0:
+            # offense_game_retention g: before each game the offense rating keeps
+            # g of its deviation from the player's own level this period, the
+            # count-weighted mean of its pregame ratings so far (no pull before
+            # its first counted game of the period). Shifting every rating
+            # shifts every target equally, so the pull damps in-season movement
+            # without moving the rating scale. Under a precision update the
+            # precision follows the variance of that AR(1) level, as the period
+            # reversion does (1: no per-game pull, today's update).
+            own_count = current_period_count[player_index]
+            if own_count > 0.0:
+                previous_off = off_ratings[player_index]
+                own_level = current_period_off_rating_sum[player_index] / own_count
+                off_ratings[player_index] = (
+                    offense_game_retention * previous_off
+                    + (1.0 - offense_game_retention) * own_level
+                )
+                if pool_is_live:
+                    _shift_active_population_sum(
+                        player_index,
+                        off_ratings[player_index] - previous_off,
+                        current_day,
+                        player_league_indices,
+                        pool_off_last_day,
+                        max_days_ago_league_entities,
+                        population_off_sums,
+                        population_off_counts,
+                    )
+            prior_strength = offense_update_prior_strength[occurrence_index]
+            if not math.isnan(prior_strength):
+                variance = (
+                    offense_game_retention
+                    * offense_game_retention
+                    / (prior_strength + off_confidence[player_index])
+                    + (1.0 - offense_game_retention * offense_game_retention) / prior_strength
+                )
+                off_confidence[player_index] = max(0.0, 1.0 / variance - prior_strength)
 
         occurrence_count = rating_reversion_count[occurrence_index]
         if math.isfinite(occurrence_count) and occurrence_count > 0.0:
@@ -6014,6 +6062,7 @@ def _run_historical_rating_kernel(
     reversion_history_count: np.ndarray,
     rating_reversion_retention: float,
     rating_reversion_defense_retention: float,
+    offense_game_retention: float,
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
@@ -6401,6 +6450,7 @@ def _run_historical_rating_kernel(
             reversion_history_count,
             rating_reversion_retention,
             rating_reversion_defense_retention,
+            offense_game_retention,
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
@@ -6444,6 +6494,7 @@ def _run_historical_rating_kernel(
             reversion_history_count,
             rating_reversion_retention,
             rating_reversion_defense_retention,
+            offense_game_retention,
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,

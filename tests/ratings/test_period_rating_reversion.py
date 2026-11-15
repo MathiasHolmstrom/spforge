@@ -22,6 +22,7 @@ def _generator(
     period_start_month: int | None = None,
     period_months: int = 12,
     period_column: str = "season",
+    offense_game_retention: float = 1.0,
 ):
     return PlayerPerformanceRatingGenerator(
         performance_column="perf",
@@ -45,6 +46,7 @@ def _generator(
         rating_reversion_min_periods=2,
         rating_reversion_min_count=min_count,
         rating_reversion_anchor=anchor,
+        offense_game_retention=offense_game_retention,
         features_out=features_out
         or [
             RatingKnownFeatures.PLAYER_OFF_RATING,
@@ -283,6 +285,27 @@ def test_retention_one_is_exact_incumbent():
         "player_predicted_off_performance_perf",
     ]
     pl_testing.assert_frame_equal(configured.select(compare), incumbent.select(compare))
+
+
+def test_game_retention_pulls_toward_the_players_own_level_this_period():
+    history = _history()
+    incumbent = _fit(_generator(1.0), history)
+    pulled = _fit(_generator(1.0, offense_game_retention=0.7), history)
+
+    def high(frame: pl.DataFrame, game: str) -> float:
+        return frame.filter((pl.col("player") == "high") & (pl.col("game") == game))[
+            "player_off_rating_perf"
+        ][0]
+
+    assert high(pulled, "2020-1") == pytest.approx(high(incumbent, "2020-1"))
+    expected = 0.7 * high(incumbent, "2020-2") + 0.3 * high(incumbent, "2020-1")
+    assert high(pulled, "2020-2") == pytest.approx(expected)
+    assert high(pulled, "2020-2") != pytest.approx(high(incumbent, "2020-2"))
+
+
+def test_an_out_of_range_game_retention_is_rejected():
+    with pytest.raises(ValueError, match="offense_game_retention"):
+        _fit(_generator(1.0, offense_game_retention=0.0), _history())
 
 
 def test_neutral_generator_prepares_period_arrays_for_tuned_candidates():
