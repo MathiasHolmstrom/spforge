@@ -69,9 +69,24 @@ and put steals 7% low.
   what is not a constructor default (fitted or derived attributes, renamed
   fields, explicit refusals of obsolete state) and ends with
   `super().__setstate__`. `tests/test_saved_state_compatibility.py` enforces
-  both against the attributes recorded at the last release
-  (`saved_state_attributes.json`); a new stateful class adds a fitted case to
-  its `FITTED`.
+  both on the recorded cases below.
+- What released spforge computes is recorded and replayed
+  (`spforge/release_record.py`, `release_record.pkl`, installed with the
+  package): per case, the object a release fitted, pickled by that release,
+  and the rows its fit computed and it served. Every push to main replays it
+  (`test_the_last_release_computes_what_it_did`): each recorded object must
+  load and serve the same rows, and a fresh fit must compute them. The
+  monorepo judges a pin move by running the *old* pin's installed copy on the
+  new code, with every line it ran traced: a pin whose replay is identical
+  and whose changed lines the replay ran (or that only an option new to it
+  turns on) changes no model and blocks nothing. A recorded case is never
+  re-recorded (`--record` refuses a changed one), so a change to what a
+  recorded configuration computes is only ever a switch whose default
+  reproduces it. Adding such an option needs no step here. A new stateful
+  class or a configuration the monorepo relies on adds a case to `CASES` and
+  records it (`python -m spforge.release_record --record`, committed with
+  it); code no case runs is judged by the monorepo file by file, so a case
+  for it is what keeps its harmless changes from widening a release.
 - `FeatureGenerator.fit_transform` and `future_transform` are shared lifecycle
   entry points. Implement `_fit_transform` and `_transform_future` instead;
   do not bypass the templates by directly invoking their private hooks.
@@ -139,12 +154,6 @@ and put steals 7% low.
 - When the user requests a PR version bump, increment the patch version relative
   to `origin/main` in both `pyproject.toml` and the local spforge entry in
   `uv.lock`.
-- Every release (version bump) records the released fitted-state attributes
-  and computations (`saved_state_attributes.json`, `saved_state_release.pkl`):
-  `python -m tests.test_saved_state_compatibility --record`, committed with it.
-  `test_the_last_release_computes_what_it_did` fails any change to what the
-  last release's stored objects serve or a fresh fit computes; only a
-  correctness fix re-records, and says so in its commit.
 - Do not commit IDE settings, caches, bytecode, or temporary agent files.
 
 Module-level `AGENTS.md` files contain only the extra invariants for their

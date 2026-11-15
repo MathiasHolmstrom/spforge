@@ -1,0 +1,498 @@
+"""What released spforge computes, recorded so any later spforge can be judged by computation.
+
+spforge may not change what an existing configuration computes (``AGENTS.md``, "What an agent
+may change"). ``CASES`` are fitted configurations shaped like the ones its consumer runs (a
+rating, a stored feature pipeline, the estimator pipelines every stored model is).
+``release_record.pkl``, installed with the package, holds per case the object a release
+fitted (pickled by that release's code) and the rows it computed: its fit's rows and what the
+fitted object serves.
+
+``replay`` checks the code it imports against a record: each recorded object, loaded by this
+code, must serve the rows it served, and a fresh fit of the case must compute and serve the
+same rows. Run from an *older* release's installed copy of this file with a newer spforge first
+on ``sys.path``, it judges the newer code by the older release's own cases and record: a
+consumer moving its pin runs exactly that and learns, in seconds, whether the new pin computes
+what the old one did. ``trace=True`` (under ``NUMBA_DISABLE_JIT=1``, so kernels trace too) also
+returns the lines of the imported spforge the replay ran, so a consumer can tell which changed
+code the replay proves and which it never reached.
+
+A recorded case is never re-recorded: ``--record`` adds new cases and refuses when a recorded
+case's computation changed. Adding an option whose default reproduces today's output needs
+nothing here.
+
+    python -m spforge.release_record           # replay this code against the record
+    python -m spforge.release_record --record  # add the cases not recorded yet
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import math
+import pickle
+import sys
+import tomllib
+from collections.abc import Callable
+from datetime import date, timedelta
+from importlib.metadata import version
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+from lightgbm import LGBMClassifier
+from sklearn.linear_model import LinearRegression
+
+import spforge
+from spforge import AutoPipeline, FeatureGeneratorPipeline
+from spforge.data_structures import ColumnNames
+from spforge.feature_generator import (
+    LagTransformer,
+    RollingMeanDaysTransformer,
+    RollingWindowTransformer,
+)
+from spforge.ratings import (
+    PlayerPerformanceRatingGenerator,
+    PredictedPerformanceOptimizer,
+    RatingKnownFeatures,
+)
+
+RECORD = Path(__file__).with_name("release_record.pkl")
+
+_PLAYERS = (("a", "A", 0.6), ("b", "A", 0.4), ("c", "B", 0.5), ("d", "B", 0.3))
+
+
+def _columns():
+    return ColumnNames(player_id="player", team_id="team", match_id="game", start_date="date")
+
+
+def _games(month: str, wobble: float) -> pl.DataFrame:
+    return pl.DataFrame(
+        [
+            {
+                "player": player,
+                "team": team,
+                "game": f"{month}-g{day:02d}",
+                "date": f"{month}-{day:02d}",
+                # A deterministic wobble so ratings move and rolling windows differ by row.
+                "perf": perf + wobble * ((day * (index + 1)) % 5 - 2) / 10,
+            }
+            for day in range(1, 21)
+            for index, (player, team, perf) in enumerate(_PLAYERS)
+        ]
+    )
+
+
+def _rating():
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=_columns(),
+        rating_change_multiplier_offense=0.5,
+        rating_change_multiplier_defense=0.5,
+        performance_coefficients={"player_rating": 1.0},
+        features_out=[
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingKnownFeatures.PLAYER_DEF_RATING,
+            RatingKnownFeatures.TEAM_OFF_RATING_PROJECTED,
+        ],
+    )
+    # Its fixed state is learned on earlier games than any history row.
+    generator.fit_calibration(_games("2020-12", 0.5))
+    return generator
+
+
+def _history_and_future() -> tuple[pl.DataFrame, pl.DataFrame]:
+    history = _games("2021-01", 1.0)
+    last = history["game"].max()
+    return history.filter(pl.col("game") != last), history.filter(pl.col("game") == last).drop(
+        "perf"
+    )
+
+
+def _player_rating():
+    generator = _rating()
+    fit, future = _history_and_future()
+    return generator, future, generator.fit_transform(fit)
+
+
+def _feature_pipeline():
+    """A rating followed by lag and rolling features, as a stored lag pipeline holds them."""
+    pipeline = FeatureGeneratorPipeline(
+        feature_generators=[
+            _rating(),
+            LagTransformer(features=["perf"], lag_length=2, granularity=["player"]),
+            RollingWindowTransformer(features=["perf"], window=3, granularity=["player"]),
+            RollingMeanDaysTransformer(features=["perf"], days=5, granularity=["player"]),
+        ],
+        column_names=_columns(),
+    )
+    fit, future = _history_and_future()
+    return pipeline, future, pipeline.fit_transform(fit)
+
+
+def _estimator_frame() -> pl.DataFrame:
+    return pl.DataFrame(
+        {
+            "x": [float(i) for i in range(40)],
+            "z": [float((i * 7) % 11) for i in range(40)],
+            "team": ["A", "B", "C", "D"] * 10,
+            "y": [2.0 * i + (i % 3) - 0.5 * ((i * 7) % 11) for i in range(40)],
+        }
+    )
+
+
+def _auto_pipeline():
+    """A trainer's regression pipeline: a numeric and a categorical feature."""
+    frame = _estimator_frame()
+    model = AutoPipeline(estimator=LinearRegression(), estimator_features=["x", "team"])
+    model.fit(frame.drop("y"), frame["y"])
+    train = frame.drop("y")
+    return model, train.head(5), _served(model, train)
+
+
+def _auto_pipeline_classifier():
+    """A trainer's probability pipeline on a boosted classifier."""
+    frame = _estimator_frame()
+    label = (frame["y"] > frame["y"].median()).cast(pl.Int64)
+    model = AutoPipeline(
+        estimator=LGBMClassifier(
+            n_estimators=8,
+            num_leaves=4,
+            min_child_samples=2,
+            n_jobs=1,
+            random_state=0,
+            deterministic=True,
+            verbose=-1,
+        ),
+        estimator_features=["x", "z", "team"],
+    )
+    model.fit(frame.drop("y"), label)
+    train = frame.drop("y")
+    return model, train.head(5), _served(model, train)
+
+
+def _league() -> pl.DataFrame:
+    """A small league whose per-event rates carry known effects: player skill, opposing defense,
+    home, playoffs and a league environment (log effects), as rate ratings fit them."""
+    rng = np.random.default_rng(7)
+    teams, per_team, days, events = 8, 4, 64, 20
+    skill = rng.normal(math.log(0.3), 0.25, (teams, per_team))
+    defense = rng.normal(0.0, 0.25, teams)
+    rows = []
+    for day in range(days):
+        order = rng.permutation(teams)
+        for game, (a, b) in enumerate(zip(order[::2], order[1::2], strict=True)):
+            environment = float(rng.normal(0.0, 0.15))
+            playoffs = float(rng.random() < 0.2)
+            for team, opponent, home in ((a, b, 1.0), (b, a, 0.0)):
+                for player in range(per_team):
+                    log_rate = (
+                        skill[team, player]
+                        + defense[opponent]
+                        + math.log(1.08) * home
+                        + math.log(0.9) * playoffs
+                        + environment
+                    )
+                    value = max(rng.binomial(events, min(math.exp(log_rate), 0.95)) / events, 0.01)
+                    rows.append(
+                        {
+                            "pid": f"T{team}P{player}",
+                            "tid": f"T{team}",
+                            "mid": f"M{day:02d}_{game}",
+                            "dt": (date(2024, 1, 1) + timedelta(days=day)).isoformat(),
+                            "perf": value,
+                            "perf_against": value,
+                            "pw": float(events),
+                            "ppw": float(events),
+                            "dpw": 1.0,
+                            "pdpw": 1.0,
+                            "is_home": home,
+                            "is_playoffs": playoffs,
+                            "environment": environment,
+                        }
+                    )
+    return pl.DataFrame(rows)
+
+
+# Production rating shapes, each with every term fitted by the coefficient search the
+# orchestrator's tuner runs: (generator options, fit options).
+_FITTED_RATINGS = {
+    # Log target, split ratings, no intercept, precision update (NBA rate-per-usage ratings).
+    "log_split_precision": (
+        dict(
+            target_model="log",
+            use_off_def_split=True,
+            defense_performance_column="perf_against",
+            rating_change_multiplier_offense=0.19,
+            rating_change_multiplier_defense=0.02,
+            offense_update_prior_strength=20.0,
+            confidence_weight=0.0,
+            confidence_days_ago_multiplier=0.0,
+            confidence_max_sum=2000.0,
+            scale_participation_weights=False,
+            auto_scale_participation_weights=False,
+        ),
+        dict(loss="weighted_mse", fit_intercept=False, backtrack_infeasible=True),
+    ),
+    # Rate ratings fitted on the binomial loss.
+    "log_split_binomial": (
+        dict(
+            target_model="log",
+            use_off_def_split=True,
+            defense_performance_column="perf_against",
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.02,
+            scale_participation_weights=False,
+            auto_scale_participation_weights=False,
+        ),
+        dict(loss="binomial", fit_intercept=False, backtrack_infeasible=True),
+    ),
+    # Shooting-success shape: linear target, one rating per player, a fitted intercept.
+    "linear_unsplit_intercept": (
+        dict(
+            target_model="linear",
+            use_off_def_split=False,
+            rating_change_multiplier_offense=0.05,
+            scale_participation_weights=True,
+            auto_scale_participation_weights=False,
+        ),
+        dict(loss="weighted_mse", fit_intercept=True),
+    ),
+}
+
+
+def _fitted_rating(shape: str):
+    """A rating whose terms the coefficient search fitted, then fitted over history."""
+    options, fit = _FITTED_RATINGS[shape]
+    terms = ["opponent_team_rating", "is_home", "is_playoffs", "environment"]
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=ColumnNames(
+            player_id="pid",
+            team_id="tid",
+            match_id="mid",
+            start_date="dt",
+            participation_weight="pw",
+            projected_participation_weight="ppw",
+            defense_participation_weight="dpw",
+            projected_defense_participation_weight="pdpw",
+        ),
+        performance_predictor="difference",
+        performance_coefficients={"player_rating": 1.0, **dict.fromkeys(terms, 0.0)},
+        intercept=0.0,
+        reference_rating=float("nan"),
+        requires_centered_target_mean=False,
+        non_predictor_features_out=["player_predicted_performance"],
+        **options,
+    )
+    league = _league()
+    last = league["dt"].max()
+    history = league.filter(pl.col("dt") != last)
+    future = league.filter(pl.col("dt") == last).drop("perf", "perf_against")
+    fitted = (
+        PredictedPerformanceOptimizer(
+            rating_generator=generator, fit_features=terms, replay_workers=1, **fit
+        )
+        .optimize(history)
+        .rating_generator
+    )
+    return fitted, future, fitted.fit_transform(history)
+
+
+Case = Callable[[], tuple[object, pl.DataFrame, pl.DataFrame]]
+
+# Each returns (fitted object, rows to serve, the rows its fit computed). Add a case for any
+# configuration whose computation a consumer relies on; never change a recorded one.
+CASES: dict[str, Case] = {
+    "player_rating": _player_rating,
+    "feature_pipeline": _feature_pipeline,
+    "auto_pipeline": _auto_pipeline,
+    "auto_pipeline_classifier": _auto_pipeline_classifier,
+    **{
+        f"fitted_rating_{shape}": (lambda shape=shape: _fitted_rating(shape))
+        for shape in _FITTED_RATINGS
+    },
+}
+
+
+def _served(model, rows: pl.DataFrame) -> pl.DataFrame:
+    """An estimator pipeline's output: its predictions, and its probabilities when it has them."""
+    out = {"prediction": np.asarray(model.predict(rows), dtype=float)}
+    if hasattr(model.estimator, "predict_proba"):
+        probabilities = np.asarray(model.predict_proba(rows))
+        out |= {f"p{index}": probabilities[:, index] for index in range(probabilities.shape[1])}
+    return pl.DataFrame(out)
+
+
+def serve(fitted: object, future: pl.DataFrame) -> pl.DataFrame:
+    """Inference on loaded state: an estimator pipeline's output, a feature generator's future rows."""
+    if isinstance(fitted, AutoPipeline):
+        return _served(fitted, future)
+    return fitted.future_transform(future)
+
+
+def same_rows(computed: pl.DataFrame, recorded: pl.DataFrame) -> str | None:
+    """None when two computations agree up to float rounding, else where they differ."""
+    if set(computed.columns) != set(recorded.columns) or computed.height != recorded.height:
+        return (
+            f"columns {sorted(computed.columns)} x {computed.height} rows != "
+            f"{sorted(recorded.columns)} x {recorded.height}"
+        )
+    for name in recorded.columns:
+        a, b = computed[name], recorded[name]
+        if a.dtype.is_float() and b.dtype.is_float():
+            same = np.allclose(a.to_numpy(), b.to_numpy(), rtol=1e-9, atol=1e-12, equal_nan=True)
+        else:
+            same = a.dtype == b.dtype and a.equals(b)
+        if not same:
+            return f"column {name!r}"
+    return None
+
+
+def _frame_bytes(frame: pl.DataFrame) -> bytes:
+    buffer = io.BytesIO()
+    frame.write_ipc(buffer)
+    return buffer.getvalue()
+
+
+def _frame(data: bytes) -> pl.DataFrame:
+    return pl.read_ipc(io.BytesIO(data))
+
+
+def read_record(path: Path = RECORD) -> dict[str, dict]:
+    """``{case: {"version", "fitted" (pickle bytes), "fit", "served" (Arrow IPC bytes)}}``.
+    Bytes per case: an object a later spforge cannot load fails its own case only."""
+    return pickle.loads(path.read_bytes()) if path.exists() else {}
+
+
+def replay_case(name: str, recorded: dict) -> list[str]:
+    """Why this code does not compute what case ``name`` computed when ``recorded``; empty when it does."""
+    failures = []
+    try:
+        refitted, future, fit_rows = CASES[name]()
+        refitted_rows = serve(refitted, future)
+    except Exception as exc:  # noqa: BLE001 - a case the code can no longer fit is a change
+        return [f"{name}: the case no longer fits: {type(exc).__name__}: {exc}"]
+    try:
+        served = serve(pickle.loads(recorded["fitted"]), future)
+    except Exception as exc:  # noqa: BLE001 - a stored object the code can no longer serve is a change
+        failures.append(f"the recorded state no longer serves: {type(exc).__name__}: {exc}")
+    else:
+        if why := same_rows(served, _frame(recorded["served"])):
+            failures.append(f"the recorded state serves different rows: {why}")
+    if why := same_rows(fit_rows, _frame(recorded["fit"])):
+        failures.append(f"a fresh fit computes different rows: {why}")
+    if why := same_rows(refitted_rows, _frame(recorded["served"])):
+        failures.append(f"a fresh fit serves different rows: {why}")
+    return [f"{name}: {failure} (recorded by {recorded['version']})" for failure in failures]
+
+
+@contextlib.contextmanager
+def _tracing(prefix: str, executed: dict[str, set[int]]):
+    """Record each line (and each function start) run in files under ``prefix``, in every thread.
+
+    ``sys.monitoring`` disables an event at a location after its first report, so a hot loop
+    costs nothing after its first pass.
+    """
+    monitoring = sys.monitoring
+    tool = monitoring.COVERAGE_ID
+    monitoring.use_tool_id(tool, "spforge.release_record")
+
+    def line(code, number):
+        if code.co_filename.startswith(prefix):
+            executed.setdefault(code.co_filename, set()).add(number)
+        return monitoring.DISABLE
+
+    def start(code, _offset):
+        if code.co_filename.startswith(prefix):
+            executed.setdefault(code.co_filename, set()).add(code.co_firstlineno)
+        return monitoring.DISABLE
+
+    monitoring.register_callback(tool, monitoring.events.LINE, line)
+    monitoring.register_callback(tool, monitoring.events.PY_START, start)
+    monitoring.set_events(tool, monitoring.events.LINE | monitoring.events.PY_START)
+    try:
+        yield
+    finally:
+        monitoring.set_events(tool, 0)
+        monitoring.register_callback(tool, monitoring.events.LINE, None)
+        monitoring.register_callback(tool, monitoring.events.PY_START, None)
+        monitoring.free_tool_id(tool)
+
+
+def replay(path: Path = RECORD, *, trace: bool = False) -> dict:
+    """Replay every recorded case on the spforge this process imports.
+
+    ``{"spforge": <its package directory>, "cases": [...], "failures": [...], "executed":
+    {<file from the package's parent>: [lines]}}``; ``executed`` (with ``trace``) holds every
+    line of that spforge the replay ran. A compiled numba kernel runs no traceable line: trace
+    with ``NUMBA_DISABLE_JIT=1`` (the kernels then run as Python and reproduce the recorded rows).
+    """
+    root = Path(spforge.__file__).resolve().parent
+    prefix = f"{root}/"
+    executed: dict[str, set[int]] = {}
+    record = read_record(path)
+    failures: list[str] = []
+    with _tracing(prefix, executed) if trace else contextlib.nullcontext():
+        for name, recorded in sorted(record.items()):
+            if name not in CASES:
+                failures.append(f"{name}: recorded but no longer a case")
+                continue
+            failures.extend(replay_case(name, recorded))
+    return {
+        "spforge": str(root),
+        "cases": sorted(record),
+        "failures": failures,
+        "executed": {
+            Path(filename).resolve().relative_to(root.parent).as_posix(): sorted(found)
+            for filename, found in executed.items()
+            if Path(filename).resolve().is_relative_to(root)
+        },
+    }
+
+
+def _version() -> str:
+    # The checkout's version, not installed metadata (a worktree runs the primary .venv).
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    if pyproject.exists():
+        return tomllib.loads(pyproject.read_text())["project"]["version"]
+    return version("spforge")
+
+
+def record(path: Path = RECORD) -> list[str]:
+    """Record every case not recorded yet; refuse when a recorded case's computation changed."""
+    existing = read_record(path)
+    changed = [
+        failure for name in sorted(existing) for failure in replay_case(name, existing[name])
+    ]
+    if changed:
+        raise SystemExit(
+            "refused: this code changes what recorded cases compute. A recorded case is never "
+            "re-recorded: make the change a switch whose default reproduces it.\n"
+            + "\n".join(changed)
+        )
+    added = []
+    for name, build in sorted(CASES.items()):
+        if name in existing:
+            continue
+        fitted, future, fit_rows = build()
+        stored = pickle.dumps(fitted)  # Pickled before serving, as a trainer stores it.
+        existing[name] = {
+            "version": _version(),
+            "fitted": stored,
+            "fit": _frame_bytes(fit_rows),
+            "served": _frame_bytes(serve(pickle.loads(stored), future)),
+        }
+        added.append(name)
+    if added:
+        path.write_bytes(pickle.dumps(existing))
+    return added
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--record"]:
+        print(f"recorded {record() or 'nothing new'} in {RECORD}")
+    else:
+        result = replay(trace="--trace" in sys.argv[1:])
+        print(json.dumps(result))
+        sys.exit(1 if result["failures"] else 0)
