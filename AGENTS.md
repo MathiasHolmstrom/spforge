@@ -57,14 +57,18 @@ and put steals 7% low.
 - Preserve pandas and Polars support through the existing Narwhals boundaries.
 - Keep sklearn-compatible public interfaces and export public classes and enums
   from the owning module's `__init__.py`.
-- Fitted state saved by a released spforge keeps working. A parameter or
-  attribute added to a fitted class after a release is supplied on load
-  (`__setstate__`: a declared default, or derived like the column names) and
-  handled in `future_transform`; a state that genuinely cannot work is
-  rejected explicitly as obsolete, never by an AttributeError mid-transform.
-  `tests/test_saved_state_compatibility.py` enforces this against the
-  attributes recorded at the last release (`saved_state_attributes.json`);
-  a new stateful class adds a fitted case to its `FITTED`.
+- Fitted state saved by a released spforge keeps working and loads to the
+  state a fresh fit of its configuration holds (a monorepo equivalence check
+  compares exactly that). A constructor parameter added after a release is
+  supplied on load by `RestoresInitParameters` (`spforge/saved_state.py`,
+  inherited by every feature generator, rating, pipeline and `AutoPipeline`):
+  never write a `setdefault` for one. A class's own `__setstate__` keeps only
+  what is not a constructor default (fitted or derived attributes, renamed
+  fields, explicit refusals of obsolete state) and ends with
+  `super().__setstate__`. `tests/test_saved_state_compatibility.py` enforces
+  both against the attributes recorded at the last release
+  (`saved_state_attributes.json`); a new stateful class adds a fitted case to
+  its `FITTED`.
 - `FeatureGenerator.fit_transform` and `future_transform` are shared lifecycle
   entry points. Implement `_fit_transform` and `_transform_future` instead;
   do not bypass the templates by directly invoking their private hooks.

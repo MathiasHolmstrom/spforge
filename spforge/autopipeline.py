@@ -15,6 +15,7 @@ from sklearn.pipeline import Pipeline as SkPipeline
 from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, OrdinalEncoder, StandardScaler
 
 from spforge.estimator import GroupByEstimator
+from spforge.saved_state import RestoresInitParameters
 from spforge.scorer import Filter, apply_filters
 from spforge.transformers import PredictorTransformer
 from spforge.transformers._other_transformer import ConvertDataFrameToCategoricalTransformer
@@ -253,7 +254,7 @@ def _get_importance_estimator_inner(estimator) -> tuple[Any, str] | None:
     return None
 
 
-class AutoPipeline(BaseEstimator):
+class AutoPipeline(RestoresInitParameters, BaseEstimator):
     def __init__(
         self,
         estimator: Any,
@@ -315,10 +316,6 @@ class AutoPipeline(BaseEstimator):
         # they were not present during training (e.g. "scenario_id" for batched-scenario
         # inference). Set after loading a trained model; ignored during fit.
         self._extra_passthrough_columns: list[str] = []
-
-    def __setstate__(self, state):
-        state.setdefault("fit_metadata_columns", None)
-        super().__setstate__(state)
 
     def _compute_context_features(self) -> list[str]:
         """Auto-compute context features from estimator and granularity.

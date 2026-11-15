@@ -66,13 +66,6 @@ class FeatureGeneratorPipeline(FeatureGenerator):
                 "update_only_column requires the pipeline to start with a rating generator"
             )
 
-    def __setstate__(self, state):
-        # Saved before update-only rows existed: none. Supplied on load, so a stored pipeline
-        # loads to the same state a fresh fit of its configuration holds.
-        state = dict(state)
-        state.setdefault("update_only_column", None)
-        super().__setstate__(state)
-
     def _leading_rating_count(self) -> int:
         count = 0
         for generator in self.feature_generators:

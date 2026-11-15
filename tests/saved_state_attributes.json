@@ -1,6 +1,38 @@
 {
- "version": "0.13.46",
+ "version": "0.13.47",
  "classes": {
+  "spforge.autopipeline.AutoPipeline": [
+   "_cat_feats",
+   "_extra_passthrough_columns",
+   "_filter_feature_names",
+   "_fit_features",
+   "_predict_features",
+   "_predictor_transformer_context",
+   "_resolved_categorical_handling",
+   "_target_name",
+   "aggregation_weight",
+   "categorical_features",
+   "categorical_handling",
+   "context_feature_names",
+   "context_predictor_transformer_feature_names",
+   "drop_rows_where_target_is_nan",
+   "estimator",
+   "estimator_features",
+   "feature_names",
+   "filters",
+   "fit_metadata_columns",
+   "granularity",
+   "impute_missing_values",
+   "keep_granularity_as_features",
+   "max_target",
+   "min_target",
+   "numeric_features",
+   "predictor_transformers",
+   "remainder",
+   "sample_weight_column",
+   "scale_features",
+   "sklearn_pipeline"
+  ],
   "spforge.data_structures.ColumnNames": [
    "defense_participation_weight",
    "league",
@@ -21,6 +53,19 @@
   ],
   "spforge.feature_fit.FeatureFitReceipt": [
    "execution_id"
+  ],
+  "spforge.features_generator_pipeline.FeatureGeneratorPipeline": [
+   "_feature_entity_history_end",
+   "_feature_fit_receipt",
+   "_feature_history_contract_version",
+   "_feature_history_date_column",
+   "_feature_history_end",
+   "_features_out",
+   "_historical_only_output_schema",
+   "auto_aggregate_to_team",
+   "column_names",
+   "feature_generators",
+   "update_only_column"
   ],
   "spforge.ratings._player_rating.PlayerPerformanceRatingGenerator": [
    "DIFF_COL",

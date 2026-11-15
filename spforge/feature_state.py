@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
+from spforge.saved_state import RestoresInitParameters
 
-class FeatureState(ABC):
+
+class FeatureState(RestoresInitParameters, ABC):
     @property
     @abstractmethod
     def feature_children(self) -> tuple[FeatureState, ...]:

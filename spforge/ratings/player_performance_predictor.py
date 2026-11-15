@@ -10,6 +10,8 @@ import narwhals.stable.v2 as nw
 import numpy as np
 from threadpoolctl import threadpool_limits
 
+from spforge.saved_state import RestoresInitParameters
+
 DEFAULT_RATING_DIFFERENCE_COEF = 0.005757
 DEFAULT_REFERENCE_RATING_COEF = 0.0015
 DEFAULT_REFERENCE_RATING = 1000.0
@@ -265,7 +267,7 @@ def _solve_weighted_least_squares(
         return np.linalg.lstsq(x * root[:, None], target * root, rcond=None)[0]
 
 
-class PerformancePredictor:
+class PerformancePredictor(RestoresInitParameters):
     requires_centered_target_mean = True
 
     def __init__(
@@ -361,15 +363,10 @@ class PerformancePredictor:
             raise ValueError("coef is only defined when exactly one coefficient is configured")
         return next(iter(self.coefficients.values()))
 
-    def __setstate__(self, state: dict[str, Any]) -> None:
-        state.setdefault("feature_centers", {})
-        state.setdefault("defense_center_gaps", {})
-        self.__dict__.update(state)
-        self.validate_state()
-
-    def validate_state(self) -> None:
-        """Read current predictor state without repairing obsolete artifacts."""
-        required = {
+    # Fitted state a saved predictor must hold; one lacking any is refused, never
+    # supplied (a constructor option added later is supplied on load instead).
+    _REQUIRED_STATE = frozenset(
+        {
             "coefficients",
             "intercept",
             "sigmoid",
@@ -391,10 +388,25 @@ class PerformancePredictor:
             "target_diagnostics",
             "selected_target_model",
         }
-        if missing := required.difference(self.__dict__):
+    )
+
+    @classmethod
+    def _refuse_obsolete(cls, state: Mapping[str, Any]) -> None:
+        if missing := cls._REQUIRED_STATE.difference(state):
             raise ValueError(
                 f"obsolete performance predictor state; rebuild; missing={sorted(missing)}"
             )
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self._refuse_obsolete(state)
+        state.setdefault("feature_centers", {})
+        state.setdefault("defense_center_gaps", {})
+        super().__setstate__(state)
+        self.validate_state()
+
+    def validate_state(self) -> None:
+        """Read current predictor state without repairing obsolete artifacts."""
+        self._refuse_obsolete(self.__dict__)
         if not isinstance(self.coefficients, dict) or not self.coefficients:
             raise ValueError("Performance predictor state requires nonempty coefficients")
         if any(

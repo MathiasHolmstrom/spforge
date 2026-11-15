@@ -1116,39 +1116,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # start generator keeps its saved decision when loaded.
         state.pop("_start_min_count_for_percentiles", None)
         state.pop("_start_defense_min_count_for_percentiles", None)
-        # Saved before newcomer start priors existed: no prior.
-        state.setdefault("start_prior_column", None)
-        state.setdefault("start_prior_games", 0.0)
-        state.setdefault("arithmetic_log_step", False)
-        state.setdefault("start_newcomer_uncertainty", 0.0)
-        state.setdefault("start_prior_label_games", None)
-        # Saved before per-position precision updates existed: none.
-        state.setdefault("offense_update_prior_strength", None)
-        state.setdefault("offense_update_participation_weight_multipliers", None)
-        # Saved before flagged-row update multipliers existed: none.
-        state.setdefault("offense_update_flag_column", None)
-        state.setdefault("offense_update_flag_multiplier", 1.0)
-        state.setdefault("offense_update_flag_performance_scale", 1.0)
-        state.setdefault("offense_update_flag_performance_exponent", 0.0)
-        state.setdefault("offense_update_flag_fit_performance_mapping", False)
-        state.setdefault("offense_update_flag_fit_newcomer_only", False)
-        state.setdefault("offense_update_flag_fitted_log_shift", 0.0)
-        state.setdefault("offense_update_flag_fitted_exponent", 0.0)
-        state.setdefault("offense_update_flag_fitted_newcomer_shift", 0.0)
-        # Saved before declared confidence shocks existed: none.
-        state.setdefault("confidence_shocks", {})
-        # Saved before shared defense credit and defense-weighted side ratings
-        # existed: each defender judged alone, sides averaged by offense usage.
-        state.setdefault("shared_defense_credit", False)
-        state.setdefault("defense_prediction_uses_opponent_role", False)
-        state.setdefault("defense_prediction_uses_team_mixture", False)
-        state.setdefault("defense_context_side", "own")
-        state.setdefault("defense_prediction_uses_observed_team_mixture", False)
-        state.setdefault("defense_weighted_team_rating", False)
-        # Saved before the population reversion anchor existed: own history.
-        state.setdefault("rating_reversion_anchor", "history")
-        state.setdefault("rating_reversion_period_start_month", None)
-        state.setdefault("rating_reversion_period_months", 12)
+        # Constructor options the state predates load at their defaults
+        # (RestoresInitParameters, spforge/saved_state.py).
         # A fixed start no longer exists: a state that used one must be rebuilt.
         for name in (
             "start_hardcoded_start_rating",
@@ -3006,25 +2975,14 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
 
     def __setstate__(self, state: dict[str, Any]) -> None:
-        # Saved before offset-residual calibration existed: off.
-        state.setdefault("calibrate_offset_residual", False)
         # Saved before the expectation level offset existed: off.
-        state.setdefault("expectation_level_offset_rate", 0.0)
-        state.setdefault("rating_reversion_defense_retention", None)
-        state.setdefault("expectation_level_offset_bins", 10)
-        state.setdefault("expectation_level_offset_pooled", False)
-        state.setdefault("expectation_level_offset_earlier_levels", False)
         state.setdefault("_expectation_level_reference", None)
         state.setdefault("_expectation_level_edges", None)
         state.setdefault("_expectation_level_offsets", None)
         # Saved before the team entity existed: off.
-        state.setdefault("team_entity_prior_strength", None)
-        state.setdefault("team_entity_max_weight", None)
-        state.setdefault("team_entity_reversion_retention", 1.0)
         state.setdefault("_team_entity_index", {})
         state.setdefault("_team_entity_state", TeamEntityArrays.new_state(0))
-        # Saved before center_opponent_on_league existed: off.
-        state.setdefault("center_opponent_on_league", False)
+        # Saved before the league level existed: off.
         state.setdefault("_league_level_index", {})
         state.setdefault("_league_level_state", LeagueLevelArrays.new_state(0))
         super().__setstate__(state)

@@ -6,8 +6,16 @@ unless loading supplies it. ``saved_state_attributes.json`` records, per
 spforge class, the attributes its fitted instances had at the last release.
 For every attribute a fitted instance has now but the release did not, this
 simulates the released state (delete it, pickle round trip so ``__setstate__``
-sees the old state) and runs ``future_transform``: loading must supply it, or
-reject the state explicitly as obsolete.
+sees the old state): loading must supply it so the state equals the fresh
+fit's, and ``future_transform`` must run, or the state is rejected explicitly
+as obsolete.
+
+``test_every_constructor_option_loads_to_its_default`` is the generic half:
+every spforge object a fitted case holds supplies, on load, any constructor
+parameter left at its default (``spforge.saved_state.RestoresInitParameters``),
+so a new option needs no hand-written ``__setstate__`` line and cannot be
+forgotten. A stored pipeline equal to production's must load equal; an
+equivalence check compares exactly this state.
 
 Record the manifest at each release (version bump)::
 
@@ -17,6 +25,8 @@ Record the manifest at each release (version bump)::
 from __future__ import annotations
 
 import copy
+import dataclasses
+import inspect
 import json
 import pickle
 import sys
@@ -24,11 +34,20 @@ import tomllib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import polars as pl
 import pytest
+from sklearn.linear_model import LinearRegression
 
+from spforge import AutoPipeline, FeatureGeneratorPipeline
 from spforge.data_structures import ColumnNames
+from spforge.feature_generator import LagTransformer, RollingWindowTransformer
 from spforge.ratings import PlayerPerformanceRatingGenerator, RatingKnownFeatures
+from spforge.saved_state import (
+    RestoresInitParameters,
+    init_parameters_of_constructor,
+)
 from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
 MANIFEST = Path(__file__).with_name("saved_state_attributes.json")
@@ -77,8 +96,58 @@ def _player_rating() -> tuple[PlayerPerformanceRatingGenerator, pl.DataFrame]:
     return generator, history.filter(pl.col("game") == "g20").drop("perf")
 
 
-# Fitted generators whose saved state consumers persist; add one per stateful class.
-FITTED: dict[str, Callable[[], tuple[object, pl.DataFrame]]] = {"player_rating": _player_rating}
+def _feature_pipeline() -> tuple[FeatureGeneratorPipeline, pl.DataFrame]:
+    """A rating followed by lag and rolling features, as a stored lag pipeline holds them."""
+    columns = ColumnNames(player_id="player", team_id="team", match_id="game", start_date="date")
+    rating = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=columns,
+        rating_change_multiplier_offense=0.5,
+        rating_change_multiplier_defense=0.5,
+        performance_coefficients={"player_rating": 1.0},
+        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
+    )
+    pipeline = FeatureGeneratorPipeline(
+        feature_generators=[
+            rating,
+            LagTransformer(features=["perf"], lag_length=1, granularity=["player"]),
+            RollingWindowTransformer(features=["perf"], window=3, granularity=["player"]),
+        ],
+        column_names=columns,
+    )
+    history = _history()
+    calibrate_on_earlier_evidence(rating, history.filter(pl.col("game") == "g1"))
+    pipeline.fit_transform(history.filter(pl.col("game") != "g20"))
+    return pipeline, history.filter(pl.col("game") == "g20").drop("perf")
+
+
+def _auto_pipeline() -> tuple[AutoPipeline, pl.DataFrame]:
+    frame = pl.DataFrame(
+        {
+            "x": [float(i) for i in range(40)],
+            "team": ["A", "B"] * 20,
+            "y": [2.0 * i + (i % 3) for i in range(40)],
+        }
+    )
+    model = AutoPipeline(estimator=LinearRegression(), estimator_features=["x", "team"])
+    model.fit(frame.drop("y"), frame["y"])
+    return model, frame.drop("y").head(5)
+
+
+# Fitted objects whose saved state consumers persist; add one per stateful class.
+FITTED: dict[str, Callable[[], tuple[object, pl.DataFrame]]] = {
+    "player_rating": _player_rating,
+    "feature_pipeline": _feature_pipeline,
+    "auto_pipeline": _auto_pipeline,
+}
+
+
+def _serve(fitted: object, future: pl.DataFrame) -> None:
+    """Inference on the loaded state: a feature generator's future rows, an estimator's predict."""
+    if isinstance(fitted, AutoPipeline):
+        fitted.predict(future)
+    else:
+        fitted.future_transform(future)
 
 
 def _spforge_objects(root: object) -> Iterator[tuple[AttributePath, object]]:
@@ -105,6 +174,38 @@ def _resolve(root: object, path: AttributePath) -> object:
     return root
 
 
+def _state_differences(a: object, b: object, path: str = "$") -> list[str]:
+    """Where two saved states differ (attribute order aside), as an equivalence check sees it."""
+    if type(a) is not type(b):
+        return [f"{path}: {type(a).__name__} != {type(b).__name__}"]
+    if isinstance(a, dict):
+        if a.keys() != b.keys():
+            return [f"{path}: keys {sorted(map(str, a.keys() ^ b.keys()))}"]
+        return [d for k in a for d in _state_differences(a[k], b[k], f"{path}.{k}")]
+    if isinstance(a, list | tuple):
+        if len(a) != len(b):
+            return [f"{path}: length {len(a)} != {len(b)}"]
+        return [
+            d
+            for i, (x, y) in enumerate(zip(a, b, strict=True))
+            for d in _state_differences(x, y, f"{path}[{i}]")
+        ]
+    if isinstance(a, np.ndarray):
+        return [] if np.array_equal(a, b, equal_nan=a.dtype.kind == "f") else [path]
+    if isinstance(a, pl.DataFrame | pl.Series):
+        return [] if a.equals(b) else [path]
+    if isinstance(a, pd.DataFrame | pd.Series):
+        return [] if a.equals(b) else [path]
+    if hasattr(a, "__dict__") and not isinstance(a, type):
+        return _state_differences(vars(a), vars(b), path)
+    try:
+        if a == b:
+            return []
+    except Exception:
+        pass
+    return [] if pickle.dumps(a) == pickle.dumps(b) else [path]
+
+
 def _attributes_now() -> dict[str, set[str]]:
     classes: dict[str, set[str]] = {}
     for build in FITTED.values():
@@ -129,7 +230,12 @@ def test_state_saved_by_the_last_release_still_loads(fitted):
             # object.__delattr__: a frozen dataclass's saved state can lack a field too.
             object.__delattr__(_resolve(released, path), attribute)
             try:
-                pickle.loads(pickle.dumps(released)).future_transform(future)
+                loaded = pickle.loads(pickle.dumps(released))
+                if differences := _state_differences(generator, loaded):
+                    unhandled.append(
+                        f"{_class_name(obj)}.{attribute}: loads unlike a fresh fit at {differences}"
+                    )
+                _serve(loaded, future)
             except RuntimeError as exc:
                 if "obsolete" not in str(exc):
                     unhandled.append(f"{_class_name(obj)}.{attribute}: {type(exc).__name__}: {exc}")
@@ -156,3 +262,86 @@ if __name__ == "__main__" and sys.argv[1:] == ["--record"]:
         + "\n"
     )
     print(f"recorded {MANIFEST}")
+
+
+def _fitted_with_explicit_parameters(build):
+    """Build a fitted case, recording the constructor arguments each object was given."""
+    explicit: dict[int, dict[str, object]] = {}
+
+    def record(cls, *args, **kwargs):
+        obj = object.__new__(cls)
+        explicit[id(obj)] = dict(inspect.signature(cls).bind_partial(*args, **kwargs).arguments)
+        return obj
+
+    RestoresInitParameters.__new__ = record
+    try:
+        fitted, future = build()
+    finally:
+        # Deleting an assigned __new__ leaves CPython's slot rejecting constructor
+        # arguments; a plain object.__new__ is what the class had.
+        RestoresInitParameters.__new__ = lambda cls, *args, **kwargs: object.__new__(cls)
+    return fitted, future, explicit
+
+
+def _stored_default_parameters(obj: object, explicit: dict[str, object]) -> list[str]:
+    """Constructor parameters left at their default that the object stores, unfitted, by name.
+
+    A parameter the fit overwrites (a predictor fitted in place, a calibrated start) is
+    fitted state, not a default: the release-manifest test above covers it.
+    """
+    candidates = [
+        name
+        for name, parameter in init_parameters_of_constructor(type(obj)).items()
+        if parameter.default is not inspect.Parameter.empty
+        and name not in explicit
+        and name in vars(obj)
+    ]
+    if not candidates:
+        return []
+    constructed = vars(type(obj)(**explicit))
+    return [n for n in candidates if not _state_differences(vars(obj)[n], constructed[n])]
+
+
+@pytest.mark.parametrize("fitted", sorted(FITTED))
+def test_every_constructor_option_loads_to_its_default(fitted):
+    """A state saved before any of its default-valued options existed loads as a fresh fit.
+
+    spforge's rule is that a new option defaults to today's behaviour, so a state that
+    predates it holds that default's configuration. Every object must supply it on load
+    (``RestoresInitParameters``); a class that cannot is named here.
+    """
+    generator, future, explicit = _fitted_with_explicit_parameters(FITTED[fitted])
+    unhandled = []
+    for path, obj in list(_spforge_objects(generator)):
+        if not isinstance(obj, RestoresInitParameters):
+            if not dataclasses.is_dataclass(obj) and any(
+                p.default is not inspect.Parameter.empty
+                for p in init_parameters_of_constructor(type(obj)).values()
+            ):
+                unhandled.append(
+                    f"{_class_name(obj)}: has constructor options; inherit RestoresInitParameters"
+                )
+            continue
+        for name in _stored_default_parameters(obj, explicit[id(obj)]):
+            released = copy.deepcopy(generator)
+            object.__delattr__(_resolve(released, path), name)
+            try:
+                loaded = pickle.loads(pickle.dumps(released))
+            except RuntimeError as exc:
+                # The class's own refusal of a state it declares obsolete.
+                if "obsolete" not in str(exc):
+                    unhandled.append(f"{_class_name(obj)}.{name}: RuntimeError: {exc}")
+                continue
+            except Exception as exc:
+                unhandled.append(f"{_class_name(obj)}.{name}: {type(exc).__name__}: {exc}")
+                continue
+            if differences := _state_differences(generator, loaded):
+                unhandled.append(
+                    f"{_class_name(obj)}.{name}: loads unlike a fresh fit at {differences}"
+                )
+                continue
+            _serve(loaded, future)
+    assert not unhandled, (
+        "constructor options a saved state may predate do not load to their default:\n"
+        + "\n".join(unhandled)
+    )

@@ -8,6 +8,7 @@ from spforge.data_structures import (
     PlayerRatingChange,
     PreMatchPlayerRating,
 )
+from spforge.saved_state import RestoresInitParameters
 
 DEFAULT_START_RATING = 1000
 
@@ -18,7 +19,7 @@ class LeaguePlayerRatings:
     ratings: list[float]
 
 
-class StartRatingGenerator:
+class StartRatingGenerator(RestoresInitParameters):
     def __init__(
         self,
         league_ratings: dict[str, float] | None = None,
@@ -90,12 +91,10 @@ class StartRatingGenerator:
         # A fixed start no longer exists: a state that used one must be rebuilt.
         if state.pop("harcoded_start_rating", None) is not None:
             raise RuntimeError("Obsolete start rating state with a fixed start; rebuild the rating")
-        state.setdefault("newcomer_experience_games", 0)
-        state.setdefault("earned_quantile", False)
         state.setdefault("experience_offsets", {})
         state.setdefault("prior_values", {})
         state.setdefault("prior_stats", {})
-        self.__dict__.update(state)
+        super().__setstate__(state)
         if "population_first_days" in state:
             return
         self.population_first_days = {}

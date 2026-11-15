@@ -118,7 +118,7 @@ class FeatureGenerator(FeatureState):
         state.setdefault("_feature_entity_history_end", None)
         state.setdefault("_historical_only_output_schema", {})
         state["_feature_history_contract_version"] = 1
-        self.__dict__.update(state)
+        super().__setstate__(state)
 
     @property
     def fit_receipt(self) -> FeatureFitReceipt | None:
