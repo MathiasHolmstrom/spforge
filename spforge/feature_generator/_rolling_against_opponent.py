@@ -59,6 +59,7 @@ class RollingAgainstOpponentTransformer(LagGenerator):
         team_column: str | None = None,
         opponent_column: str = "__opponent",
         transformation: Literal["rolling_mean"] = "rolling_mean",
+        scale_by_participation_weight: bool = False,
     ):
         """
         :param features:   Features to create rolling mean for
@@ -73,6 +74,9 @@ class RollingAgainstOpponentTransformer(LagGenerator):
         :param prefix: Prefix for the new rolling mean columns
         :match_id_update_column: Column to join on when updating the match_id. Must be set if column_names is not passed.
         :opponent_column: Column name for the opponent team_id. Must be set if column_names is not passed.
+        :param scale_by_participation_weight: If True, each opponent observation is weighted by
+            ``column_names.participation_weight`` (e.g. possessions) and observations without positive
+            weight are excluded, as in ``RollingWindowTransformer``. Default False is the unweighted mean.
         """
 
         super().__init__(
@@ -84,6 +88,7 @@ class RollingAgainstOpponentTransformer(LagGenerator):
             are_estimator_features=are_estimator_features,
             update_column=update_column,
             match_id_column=match_id_column,
+            scale_by_participation_weight=scale_by_participation_weight,
         )
         self.window = window
         self.min_periods = min_periods
@@ -170,6 +175,7 @@ class RollingAgainstOpponentTransformer(LagGenerator):
                 features=self.features,
                 window=self.window,
                 min_periods=self.min_periods,
+                scale_by_participation_weight=self.scale_by_participation_weight,
                 update_column=self.update_column,
                 match_id_column=self.match_id_column,
                 group_to_granularity=[
