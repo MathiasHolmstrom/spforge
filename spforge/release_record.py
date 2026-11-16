@@ -16,6 +16,12 @@ what the old one did. ``trace=True`` (under ``NUMBA_DISABLE_JIT=1``, so kernels 
 returns the lines of the imported spforge the replay ran, so a consumer can tell which changed
 code the replay proves and which it never reached.
 
+Record and replay compute on one BLAS kernel set and one BLAS thread on every machine. OpenBLAS
+picks its kernels for the CPU when it loads, and a coefficient search's fit moves by ~1e-7
+between kernel sets (Haswell vs SkylakeX), past the comparison's rounding tolerance: unpinned,
+a replay on another CPU would compare hardware, not code. A process whose OpenBLAS did not load
+``PINNED_BLAS_CORE`` runs the record or replay in a child that does.
+
 A recorded case is never re-recorded: ``--record`` adds new cases and refuses when a recorded
 case's computation changed. Adding an option whose default reproduces today's output needs
 nothing here.
@@ -30,8 +36,11 @@ import contextlib
 import io
 import json
 import math
+import os
 import pickle
+import subprocess
 import sys
+import tempfile
 import tomllib
 from collections.abc import Callable
 from datetime import date, timedelta
@@ -42,6 +51,7 @@ import numpy as np
 import polars as pl
 from lightgbm import LGBMClassifier
 from sklearn.linear_model import LinearRegression
+from threadpoolctl import threadpool_info, threadpool_limits
 
 import spforge
 from spforge import AutoPipeline, FeatureGeneratorPipeline
@@ -58,6 +68,54 @@ from spforge.ratings import (
 )
 
 RECORD = Path(__file__).with_name("release_record.pkl")
+
+# Structural: the OpenBLAS kernel set every record and replay computes on (AVX2, which every
+# x86-64 machine spforge runs on has); ``OPENBLAS_CORETYPE`` selects it when OpenBLAS loads.
+PINNED_BLAS_CORE = "Haswell"
+_PINNED_CHILD = "SPFORGE_RELEASE_RECORD_PINNED_CHILD"
+_CHILD_CALL = (
+    "import pickle, runpy, sys\n"
+    "module = runpy.run_path(sys.argv[1])\n"
+    "args, kwargs = pickle.loads(open(sys.argv[3], 'rb').read())\n"
+    "open(sys.argv[3], 'wb').write(pickle.dumps(module[sys.argv[2]](*args, **kwargs)))\n"
+)
+
+
+def blas_pinned() -> bool:
+    """Whether every OpenBLAS this process loaded runs ``PINNED_BLAS_CORE``'s kernels."""
+    loaded = [info for info in threadpool_info() if info.get("internal_api") == "openblas"]
+    return all(info.get("architecture") == PINNED_BLAS_CORE for info in loaded)
+
+
+def _pinned(function: str, *args, **kwargs):
+    """``function(*args, **kwargs)`` of this file, run where OpenBLAS loaded the pinned kernels:
+    here when it did, else in a child process started with them (same ``sys.path``)."""
+    if blas_pinned():
+        return None
+    if os.environ.get(_PINNED_CHILD):
+        raise RuntimeError(
+            f"OpenBLAS did not load the {PINNED_BLAS_CORE} kernels under "
+            f"OPENBLAS_CORETYPE={PINNED_BLAS_CORE}: {threadpool_info()}"
+        )
+    with tempfile.TemporaryDirectory(prefix="spforge-release-record-") as scratch:
+        exchange = Path(scratch) / "call.pkl"
+        exchange.write_bytes(pickle.dumps((args, kwargs)))
+        environment = os.environ | {
+            "OPENBLAS_CORETYPE": PINNED_BLAS_CORE,
+            _PINNED_CHILD: "1",
+            "PYTHONPATH": os.pathsep.join(entry for entry in sys.path if entry),
+        }
+        run = subprocess.run(
+            [sys.executable, "-c", _CHILD_CALL, __file__, function, str(exchange)],
+            capture_output=True,
+            text=True,
+            env=environment,
+            check=False,
+        )
+        if run.returncode != 0:
+            raise RuntimeError(f"the pinned {function} failed:\n{run.stderr[-3000:]}")
+        return (pickle.loads(exchange.read_bytes()),)
+
 
 _PLAYERS = (("a", "A", 0.6), ("b", "A", 0.4), ("c", "B", 0.5), ("d", "B", 0.3))
 
@@ -367,14 +425,18 @@ def read_record(path: Path = RECORD) -> dict[str, dict]:
 
 def replay_case(name: str, recorded: dict) -> list[str]:
     """Why this code does not compute what case ``name`` computed when ``recorded``; empty when it does."""
+    if elsewhere := _pinned("replay_case", name, recorded):
+        return elsewhere[0]
     failures = []
     try:
-        refitted, future, fit_rows = CASES[name]()
-        refitted_rows = serve(refitted, future)
+        with threadpool_limits(limits=1, user_api="blas"):
+            refitted, future, fit_rows = CASES[name]()
+            refitted_rows = serve(refitted, future)
     except Exception as exc:  # noqa: BLE001 - a case the code can no longer fit is a change
         return [f"{name}: the case no longer fits: {type(exc).__name__}: {exc}"]
     try:
-        served = serve(pickle.loads(recorded["fitted"]), future)
+        with threadpool_limits(limits=1, user_api="blas"):
+            served = serve(pickle.loads(recorded["fitted"]), future)
     except Exception as exc:  # noqa: BLE001 - a stored object the code can no longer serve is a change
         failures.append(f"the recorded state no longer serves: {type(exc).__name__}: {exc}")
     else:
@@ -428,6 +490,8 @@ def replay(path: Path = RECORD, *, trace: bool = False) -> dict:
     line of that spforge the replay ran. A compiled numba kernel runs no traceable line: trace
     with ``NUMBA_DISABLE_JIT=1`` (the kernels then run as Python and reproduce the recorded rows).
     """
+    if elsewhere := _pinned("replay", path, trace=trace):
+        return elsewhere[0]
     root = Path(spforge.__file__).resolve().parent
     prefix = f"{root}/"
     executed: dict[str, set[int]] = {}
@@ -461,6 +525,8 @@ def _version() -> str:
 
 def record(path: Path = RECORD) -> list[str]:
     """Record every case not recorded yet; refuse when a recorded case's computation changed."""
+    if elsewhere := _pinned("record", path):
+        return elsewhere[0]
     existing = read_record(path)
     changed = [
         failure for name in sorted(existing) for failure in replay_case(name, existing[name])
@@ -475,13 +541,15 @@ def record(path: Path = RECORD) -> list[str]:
     for name, build in sorted(CASES.items()):
         if name in existing:
             continue
-        fitted, future, fit_rows = build()
-        stored = pickle.dumps(fitted)  # Pickled before serving, as a trainer stores it.
+        with threadpool_limits(limits=1, user_api="blas"):
+            fitted, future, fit_rows = build()
+            stored = pickle.dumps(fitted)  # Pickled before serving, as a trainer stores it.
+            served = serve(pickle.loads(stored), future)
         existing[name] = {
             "version": _version(),
             "fitted": stored,
             "fit": _frame_bytes(fit_rows),
-            "served": _frame_bytes(serve(pickle.loads(stored), future)),
+            "served": _frame_bytes(served),
         }
         added.append(name)
     if added:
