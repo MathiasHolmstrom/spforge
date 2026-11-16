@@ -23,6 +23,7 @@ def _generator(
     period_months: int = 12,
     period_column: str = "season",
     offense_game_retention: float = 1.0,
+    offense_population_game_retention: float = 1.0,
 ):
     return PlayerPerformanceRatingGenerator(
         performance_column="perf",
@@ -47,6 +48,7 @@ def _generator(
         rating_reversion_min_count=min_count,
         rating_reversion_anchor=anchor,
         offense_game_retention=offense_game_retention,
+        offense_population_game_retention=offense_population_game_retention,
         features_out=features_out
         or [
             RatingKnownFeatures.PLAYER_OFF_RATING,
@@ -306,6 +308,33 @@ def test_game_retention_pulls_toward_the_players_own_level_this_period():
 def test_an_out_of_range_game_retention_is_rejected():
     with pytest.raises(ValueError, match="offense_game_retention"):
         _fit(_generator(1.0, offense_game_retention=0.0), _history())
+
+
+def test_population_game_retention_shrinks_toward_the_active_population():
+    history = _history()
+    incumbent = _fit(_generator(1.0, anchor="population"), history)
+    pulled = _fit(
+        _generator(1.0, anchor="population", offense_population_game_retention=0.7), history
+    )
+
+    def rating(frame: pl.DataFrame, player: str, game: str) -> float:
+        return frame.filter((pl.col("player") == player) & (pl.col("game") == game))[
+            "player_off_rating_perf"
+        ][0]
+
+    assert rating(pulled, "high", "2020-1") == pytest.approx(rating(incumbent, "high", "2020-1"))
+    assert rating(pulled, "high", "2020-2") < rating(incumbent, "high", "2020-2")
+    assert rating(pulled, "low", "2020-2") > rating(incumbent, "low", "2020-2")
+    assert rating(pulled, "high", "2020-2") > rating(pulled, "low", "2020-2")
+
+
+def test_population_game_retention_needs_the_population_anchor():
+    with pytest.raises(ValueError, match="offense_population_game_retention"):
+        _fit(_generator(1.0, offense_population_game_retention=0.7), _history())
+    with pytest.raises(ValueError, match="offense_population_game_retention"):
+        _fit(
+            _generator(1.0, anchor="population", offense_population_game_retention=0.0), _history()
+        )
 
 
 def test_neutral_generator_prepares_period_arrays_for_tuned_candidates():

@@ -2679,6 +2679,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_reversion_retention: float = 1.0,
         rating_reversion_defense_retention: float | None = None,
         offense_game_retention: float = 1.0,
+        offense_population_game_retention: float = 1.0,
         rating_reversion_lookback_periods: int = 3,
         rating_reversion_min_periods: int = 2,
         rating_reversion_min_count: float = 0.0,
@@ -2890,6 +2891,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         # Before each game the offense rating keeps this share of its deviation
         # from the player's own level this period (1: no per-game pull).
         self.offense_game_retention = float(offense_game_retention)
+        # Before each game the offense rating keeps this share of its log
+        # deviation from its active population, re-centred so the population's
+        # mean active rate is unchanged (1: no pull; population anchor only).
+        self.offense_population_game_retention = float(offense_population_game_retention)
         self.rating_reversion_lookback_periods = int(rating_reversion_lookback_periods)
         self.rating_reversion_min_periods = int(rating_reversion_min_periods)
         self.rating_reversion_min_count = float(rating_reversion_min_count)
@@ -3457,6 +3462,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             or self.rating_transition_shift_column is not None
             or getattr(self, "team_entity_reversion_retention", 1.0) < 1.0
             or self.offense_game_retention < 1.0
+            or self.offense_population_game_retention < 1.0
         )
 
     @property
@@ -3475,6 +3481,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise ValueError("rating_reversion_defense_retention must be in [0, 1]")
         if not 0.0 < self.offense_game_retention <= 1.0:
             raise ValueError("offense_game_retention must be in (0, 1]")
+        if not 0.0 < self.offense_population_game_retention <= 1.0:
+            raise ValueError("offense_population_game_retention must be in (0, 1]")
         if self.rating_reversion_lookback_periods < 1:
             raise ValueError("rating_reversion_lookback_periods must be at least 1")
         if self.rating_reversion_min_periods < 1:
@@ -3483,6 +3491,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise ValueError("rating_reversion_min_count must be non-negative")
         if self.rating_reversion_anchor not in REVERSION_ANCHOR_CODES:
             raise ValueError("rating_reversion_anchor must be 'history', 'population' or 'zero'")
+        if (
+            self.offense_population_game_retention < 1.0
+            and self.rating_reversion_anchor != "population"
+        ):
+            raise ValueError(
+                "offense_population_game_retention needs rating_reversion_anchor='population'"
+            )
         if self.rating_reversion_configured and not self.rating_reversion_period_column:
             raise ValueError(
                 "rating_reversion_period_column is required when rating reversion is configured"
@@ -3656,6 +3671,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             "rating_reversion_retention": self.rating_reversion_retention,
             "rating_reversion_defense_retention": self._effective_rating_reversion_defense_retention,
             "offense_game_retention": self.offense_game_retention,
+            "offense_population_game_retention": self.offense_population_game_retention,
             "rating_reversion_min_periods": self.rating_reversion_min_periods,
             "rating_reversion_min_count": self.rating_reversion_min_count,
             "rating_reversion_population_anchor": REVERSION_ANCHOR_CODES[
