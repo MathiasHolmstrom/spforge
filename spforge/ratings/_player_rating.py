@@ -2680,7 +2680,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_reversion_defense_retention: float | None = None,
         offense_game_retention: float = 1.0,
         offense_population_game_retention: float = 1.0,
-        offense_anchor_game_retention: float = 1.0,
+        offense_anchor_game_retention: float | None = None,
         rating_reversion_lookback_periods: int = 3,
         rating_reversion_min_periods: int = 2,
         rating_reversion_min_count: float = 0.0,
@@ -2899,7 +2899,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         # Before each game the offense rating keeps this share of its deviation
         # from the zero rating, whatever the period anchor; a precision update's
         # evidence ages with it (1: no pull).
-        self.offense_anchor_game_retention = float(offense_anchor_game_retention)
+        # None: no per-game pull (the same as 1); a saved state without it loads
+        # to None, so every earlier fitted state is unchanged.
+        self.offense_anchor_game_retention = (
+            None if offense_anchor_game_retention is None else float(offense_anchor_game_retention)
+        )
         self.rating_reversion_lookback_periods = int(rating_reversion_lookback_periods)
         self.rating_reversion_min_periods = int(rating_reversion_min_periods)
         self.rating_reversion_min_count = float(rating_reversion_min_count)
@@ -3468,8 +3472,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             or getattr(self, "team_entity_reversion_retention", 1.0) < 1.0
             or self.offense_game_retention < 1.0
             or self.offense_population_game_retention < 1.0
-            or getattr(self, "offense_anchor_game_retention", 1.0) < 1.0
+            or self._effective_offense_anchor_game_retention < 1.0
         )
+
+    @property
+    def _effective_offense_anchor_game_retention(self) -> float:
+        value = getattr(self, "offense_anchor_game_retention", None)
+        return 1.0 if value is None else value
 
     @property
     def _effective_rating_reversion_defense_retention(self) -> float:
@@ -3489,7 +3498,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise ValueError("offense_game_retention must be in (0, 1]")
         if not 0.0 < self.offense_population_game_retention <= 1.0:
             raise ValueError("offense_population_game_retention must be in (0, 1]")
-        if not 0.0 < getattr(self, "offense_anchor_game_retention", 1.0) <= 1.0:
+        if not 0.0 < self._effective_offense_anchor_game_retention <= 1.0:
             raise ValueError("offense_anchor_game_retention must be in (0, 1]")
         if self.rating_reversion_lookback_periods < 1:
             raise ValueError("rating_reversion_lookback_periods must be at least 1")
@@ -3680,7 +3689,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             "rating_reversion_defense_retention": self._effective_rating_reversion_defense_retention,
             "offense_game_retention": self.offense_game_retention,
             "offense_population_game_retention": self.offense_population_game_retention,
-            "offense_anchor_game_retention": getattr(self, "offense_anchor_game_retention", 1.0),
+            "offense_anchor_game_retention": self._effective_offense_anchor_game_retention,
             "rating_reversion_min_periods": self.rating_reversion_min_periods,
             "rating_reversion_min_count": self.rating_reversion_min_count,
             "rating_reversion_population_anchor": REVERSION_ANCHOR_CODES[
