@@ -1246,8 +1246,9 @@ def _arithmetic_log_step(enabled: object, compiled_predictor: object) -> bool:
     if compiled_predictor.target_model_id not in (
         _TARGET_MODEL_IDS["log"],
         _TARGET_MODEL_IDS["logistic"],
+        _TARGET_MODEL_IDS["log1p"],
     ):
-        raise ValueError("arithmetic_log_step requires the log or logistic target model")
+        raise ValueError("arithmetic_log_step requires the log, log1p or logistic target model")
     return True
 
 
@@ -5143,6 +5144,11 @@ def _rating_step(
                 "An arithmetic log-rate step of 1 cannot move a rating to a zero observation"
             )
         return math.log1p(scaled)
+    if arithmetic_log_step and target_model_id == 3:
+        # log1p target: the score moves a share ``step`` of the way to the
+        # observed score ``log1p(y)``, so the fixed point is the mean of
+        # ``log1p(y)``; a large observation moves it by its log, not its size.
+        return step * (math.log1p(target) - math.log1p(prediction))
     move = _working_residual(target, prediction, target_model_id, zero_probability) * step
     if target > prediction:
         if target_model_id == 2:
