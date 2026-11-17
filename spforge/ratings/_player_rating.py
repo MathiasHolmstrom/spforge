@@ -2684,6 +2684,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_reversion_lookback_periods: int = 3,
         rating_reversion_min_periods: int = 2,
         rating_reversion_min_count: float = 0.0,
+        rating_reversion_population_share: float = 0.0,
         rating_reversion_anchor: str = "history",
         rating_reversion_period_start_month: int | None = None,
         rating_reversion_period_months: int = 12,
@@ -2907,6 +2908,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self.rating_reversion_lookback_periods = int(rating_reversion_lookback_periods)
         self.rating_reversion_min_periods = int(rating_reversion_min_periods)
         self.rating_reversion_min_count = float(rating_reversion_min_count)
+        # A history anchor's share of the start population's active mean in the
+        # period reversion target (0: the entity's own history alone). Other
+        # anchors ignore it.
+        self.rating_reversion_population_share = float(rating_reversion_population_share)
         # Where a new period's reversion pulls the rating: the entity's own
         # recent periods ("history"), its start population's active mean
         # ("population", a mean-reverting level) or the zero rating ("zero":
@@ -3011,6 +3016,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state.setdefault("_team_entity_state", TeamEntityArrays.new_state(0))
         # Saved before the league level existed: off.
         state.setdefault("_league_level_index", {})
+        # Saved before the history anchor's population share existed: its history alone.
+        state.setdefault("rating_reversion_population_share", 0.0)
         state.setdefault("_league_level_state", LeagueLevelArrays.new_state(0))
         super().__setstate__(state)
         required = {
@@ -3506,6 +3513,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise ValueError("rating_reversion_min_periods must be at least 1")
         if self.rating_reversion_min_count < 0.0:
             raise ValueError("rating_reversion_min_count must be non-negative")
+        if not 0.0 <= self.rating_reversion_population_share <= 1.0:
+            raise ValueError("rating_reversion_population_share must be in [0, 1]")
         if self.rating_reversion_anchor not in REVERSION_ANCHOR_CODES:
             raise ValueError("rating_reversion_anchor must be 'history', 'population' or 'zero'")
         if (
@@ -3692,6 +3701,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             "offense_anchor_game_retention": self._effective_offense_anchor_game_retention,
             "rating_reversion_min_periods": self.rating_reversion_min_periods,
             "rating_reversion_min_count": self.rating_reversion_min_count,
+            "rating_reversion_population_share": self.rating_reversion_population_share,
             "rating_reversion_population_anchor": REVERSION_ANCHOR_CODES[
                 self.rating_reversion_anchor
             ],

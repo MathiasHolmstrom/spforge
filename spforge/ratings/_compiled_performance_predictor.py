@@ -1383,6 +1383,7 @@ def run_weighted_mse_loss_kernel(
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
+    rating_reversion_population_share: float,
     use_off_def_split: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
@@ -1525,6 +1526,7 @@ def run_weighted_mse_loss_kernel(
         rating_reversion_min_periods,
         rating_reversion_min_count,
         rating_reversion_population_anchor,
+        rating_reversion_population_share,
         use_off_def_split,
         shared_defense_credit,
         defense_prediction_uses_opponent_role,
@@ -1638,6 +1640,7 @@ def run_historical_rating_kernel(
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
+    rating_reversion_population_share: float,
     use_off_def_split: bool,
     use_projected_participation_weight: bool,
     rating_change_multiplier_offense: float,
@@ -1808,6 +1811,7 @@ def run_historical_rating_kernel(
         rating_reversion_min_periods,
         rating_reversion_min_count,
         rating_reversion_population_anchor,
+        rating_reversion_population_share,
         bool(use_off_def_split),
         bool(shared_defense_credit),
         bool(defense_prediction_uses_opponent_role),
@@ -2134,6 +2138,7 @@ def _run_weighted_mse_direct_kernel(
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
+    rating_reversion_population_share: float,
     use_off_def_split: bool,
     shared_defense_credit: bool,
     defense_prediction_uses_opponent_role: bool,
@@ -2447,6 +2452,7 @@ def _run_weighted_mse_direct_kernel(
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
+            rating_reversion_population_share,
             day_number,
             player_league_indices,
             pool_off_ratings,
@@ -2493,6 +2499,7 @@ def _run_weighted_mse_direct_kernel(
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
+            rating_reversion_population_share,
             day_number,
             player_league_indices,
             pool_off_ratings,
@@ -3307,6 +3314,7 @@ def _run_weighted_mse_loss_kernel(
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
+    rating_reversion_population_share: float,
     use_off_def_split: bool,
     shared_defense_credit: bool,
     defense_prediction_uses_opponent_role: bool,
@@ -3425,6 +3433,7 @@ def _run_weighted_mse_loss_kernel(
         rating_reversion_min_periods,
         rating_reversion_min_count,
         rating_reversion_population_anchor,
+        rating_reversion_population_share,
         use_off_def_split,
         shared_defense_credit,
         defense_prediction_uses_opponent_role,
@@ -4082,6 +4091,7 @@ def _apply_period_reversion_for_side(
     min_periods: int,
     min_count: float,
     population_anchor: int,
+    population_share: float,
     current_day: int,
     player_league_indices: np.ndarray,
     pool_off_ratings: np.ndarray,
@@ -4138,6 +4148,23 @@ def _apply_period_reversion_for_side(
                 if completed_in_window >= min_periods and count_sum >= min_count:
                     off_anchor = off_sum / count_sum
                     def_anchor = def_sum / count_sum
+                    if population_anchor == _REVERSION_ANCHOR_HISTORY and population_share > 0.0:
+                        # A history anchor with a population share s: the period
+                        # reverts toward (1 - s) of the entity's own history plus s
+                        # of its start population's active mean (0: its history).
+                        league_index = player_league_indices[player_index]
+                        population_off = _cached_active_population_mean(
+                            current_day,
+                            league_index,
+                            player_league_indices,
+                            pool_off_ratings,
+                            pool_off_last_day,
+                            max_days_ago_league_entities,
+                            off_ratings[player_index],
+                            population_off_sums,
+                            population_off_counts,
+                        )
+                        off_anchor = (1.0 - population_share) * off_anchor + population_share * population_off
                     if population_anchor == _REVERSION_ANCHOR_ZERO:
                         # The zero rating: no deviation from what the
                         # expectation's other terms (e.g. fitted contexts)
@@ -6244,6 +6271,7 @@ def _run_historical_rating_kernel(
     rating_reversion_min_periods: int,
     rating_reversion_min_count: float,
     rating_reversion_population_anchor: int,
+    rating_reversion_population_share: float,
     use_off_def_split: bool,
     shared_defense_credit: bool,
     defense_prediction_uses_opponent_role: bool,
@@ -6634,6 +6662,7 @@ def _run_historical_rating_kernel(
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
+            rating_reversion_population_share,
             day_number,
             player_league_indices,
             pool_off_ratings,
@@ -6680,6 +6709,7 @@ def _run_historical_rating_kernel(
             rating_reversion_min_periods,
             rating_reversion_min_count,
             rating_reversion_population_anchor,
+            rating_reversion_population_share,
             day_number,
             player_league_indices,
             pool_off_ratings,
