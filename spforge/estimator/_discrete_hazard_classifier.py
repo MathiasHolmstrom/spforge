@@ -235,7 +235,7 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
 
     def _class_base_group_shift(self, frame: pd.DataFrame) -> np.ndarray:
         """Each row's per-class shift from the pooled class base to its state's base."""
-        values = frame[self.class_base_feature].astype("float64").to_numpy()
+        values = frame[getattr(self, "class_base_feature", None)].astype("float64").to_numpy()
         shifts = np.zeros((len(frame), self._class_count() - 1), dtype=np.float64)
         for value, shift in zip(
             self.class_base_group_values_, self.class_base_group_shifts_, strict=True
@@ -244,7 +244,7 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         return shifts
 
     def _fit_class_base_groups(self, frame, classes, label, rows, weight) -> None:
-        values = frame[self.class_base_feature].astype("float64").to_numpy()
+        values = frame[getattr(self, "class_base_feature", None)].astype("float64").to_numpy()
         count = self._class_count() - 1
         groups = np.unique(values[np.isfinite(values)])
         shifts = np.zeros((len(groups), count), dtype=np.float64)
