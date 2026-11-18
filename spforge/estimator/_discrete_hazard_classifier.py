@@ -90,6 +90,21 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         # every fit, stored as ``class_base_logits_`` and added to the estimator's
         # raw score in prediction. Requires a LightGBM estimator (``init_score``).
         class_base_hazard: bool = False,
+        # Off by default (requires class_base_hazard): each hazard class's logit
+        # also gets an offset fitted out of fold inside this fit. The training rows
+        # are cut at chronological cutoffs over this date column (the dates after
+        # the first ``class_offset_min_train_fraction`` of them, split into
+        # ``class_offset_folds`` folds); a hazard fitted on the rows before each
+        # cutoff scores the fold's at-risk classes, and each class's offset is the
+        # maximum-likelihood shift of those held-out hazard logits. A boosted
+        # hazard is calibrated on its training rows but held out its noisy low
+        # logits inflate the hazards through the link, so it runs short; the
+        # offsets measure that from data. They are refit on every fit, kept as
+        # ``class_offset_logits_`` and added to ``class_base_logits_``. The date
+        # column is fit-only context: prediction ignores it.
+        class_offset_date_column: str | None = None,
+        class_offset_folds: int = 3,
+        class_offset_min_train_fraction: float = 0.5,
     ) -> None:
         self.estimator = estimator
         self.class_values = class_values
@@ -97,11 +112,20 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         self.upper_class_offset = upper_class_offset
         self.monotone_constraints = monotone_constraints
         self.class_base_hazard = class_base_hazard
+        self.class_offset_date_column = class_offset_date_column
+        self.class_offset_folds = class_offset_folds
+        self.class_offset_min_train_fraction = class_offset_min_train_fraction
 
     @property
     def booster_(self):
         """The fitted LightGBM booster, for lookup exports of the hazard."""
         return self.estimator_.booster_
+
+    @property
+    def context_features(self) -> list[str]:
+        if getattr(self, "class_offset_date_column", None):
+            return [self.class_offset_date_column]
+        return []
 
     @property
     def hazard_class_feature(self) -> str:
@@ -142,6 +166,10 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
             raise TypeError("DiscreteHazardClassifier requires a named pandas/polars frame")
         if {HAZARD_CLASS_FEATURE, HAZARD_CLASSES_LEFT_FEATURE} & set(frame.columns):
             raise ValueError("Hazard expansion inputs are reserved names")
+        if getattr(self, "class_offset_date_column", None):
+            date_columns = self._class_offset_date_columns(frame)
+            if date_columns:
+                frame = frame.drop(columns=date_columns)
         return frame
 
     def _ranges(self, frame: pd.DataFrame, class_range) -> tuple[np.ndarray, np.ndarray]:
@@ -240,6 +268,8 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         return self
 
     def fit(self, X, y, sample_weight=None, class_range=None):
+        if getattr(self, "class_offset_date_column", None):
+            return self._fit_with_class_offsets(X, y, sample_weight, class_range)
         frame = self._frame(X)
         target = np.asarray(y, dtype=np.int64)
         if target.shape != (len(frame),):
@@ -266,6 +296,122 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         self.n_features_in_ = frame.shape[1]
         self.feature_names_in_ = np.asarray(frame.columns, dtype=object)
         return self
+
+    def _class_offset_date_columns(self, frame: pd.DataFrame) -> list[str]:
+        name = self.class_offset_date_column
+        return [
+            column for column in frame.columns if column == name or column.endswith(f"__{name}")
+        ]
+
+    def _fit_with_class_offsets(self, X, y, sample_weight, class_range):
+        if not getattr(self, "class_base_hazard", False):
+            raise ValueError("class_offset_date_column requires class_base_hazard")
+        if isinstance(X, pd.DataFrame):
+            source = X
+        elif hasattr(X, "to_pandas"):
+            source = X.to_pandas()
+        else:
+            raise TypeError("DiscreteHazardClassifier requires a named pandas/polars frame")
+        date_columns = self._class_offset_date_columns(source)
+        if len(date_columns) != 1:
+            raise ValueError(
+                f"Could not uniquely resolve class_offset_date_column "
+                f"{self.class_offset_date_column!r}; matches={date_columns}"
+            )
+        dates = pd.to_datetime(source[date_columns[0]], utc=True).to_numpy()
+        frame = source.drop(columns=date_columns).reset_index(drop=True)
+        target = np.asarray(y, dtype=np.int64)
+        weight = None if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
+        bounds = None if class_range is None else tuple(np.asarray(b) for b in class_range)
+        if int(self.class_offset_folds) < 1:
+            raise ValueError("class_offset_folds must be at least 1")
+        if not 0.0 < float(self.class_offset_min_train_fraction) < 1.0:
+            raise ValueError("class_offset_min_train_fraction must be within (0, 1)")
+        unique_dates = np.unique(dates)
+        first = max(
+            1, int(np.floor(len(unique_dates) * float(self.class_offset_min_train_fraction)))
+        )
+        folds = [
+            fold
+            for fold in np.array_split(unique_dates[first:], int(self.class_offset_folds))
+            if len(fold)
+        ]
+        if not folds:
+            raise ValueError("Insufficient chronological support for hazard class offsets")
+
+        def fitted(mask):
+            # The same hazard without offsets, fitted on the masked rows.
+            return (
+                clone(self)
+                .set_params(class_offset_date_column=None)
+                .fit(
+                    frame.loc[mask],
+                    target[mask],
+                    None if weight is None else weight[mask],
+                    None if bounds is None else (bounds[0][mask], bounds[1][mask]),
+                )
+            )
+
+        held_classes, held_logits, held_labels, held_weights = [], [], [], []
+        for fold in folds:
+            train = dates < fold[0]
+            held = np.isin(dates, fold)
+            inner = fitted(train)
+            held_frame = frame.loc[held].reset_index(drop=True)
+            start, end = inner._ranges(
+                held_frame, None if bounds is None else (bounds[0][held], bounds[1][held])
+            )
+            held_target = target[held]
+            expanded, rows, classes = inner._expanded(
+                held_frame, start, np.minimum(held_target + 1, end - 1)
+            )
+            held_classes.append(classes)
+            held_logits.append(inner._hazard_logits(expanded) + inner.class_base_logits_[classes])
+            held_labels.append((classes == held_target[rows]).astype(np.float64))
+            held_weights.append(
+                np.ones(len(rows), dtype=np.float64) if weight is None else weight[held][rows]
+            )
+        offsets = self._class_offsets(
+            np.concatenate(held_classes),
+            np.concatenate(held_logits),
+            np.concatenate(held_labels),
+            np.concatenate(held_weights),
+        )
+        final = fitted(np.ones(len(frame), dtype=bool))
+        for name, value in vars(final).items():
+            if name.endswith("_") and not name.startswith("_"):
+                setattr(self, name, value)
+        self.class_offset_logits_ = offsets
+        self.class_base_logits_ = final.class_base_logits_ + offsets
+        return self
+
+    def _class_offsets(self, classes, logits, labels, weights) -> np.ndarray:
+        """Each class's maximum-likelihood shift of its held-out hazard logits; 0 unseen."""
+        count = self._class_count() - 1
+        total = np.bincount(classes, weights=weights, minlength=count)[:count]
+        stops = np.bincount(classes, weights=weights * labels, minlength=count)[:count]
+        rows = np.bincount(classes, minlength=count)[:count]
+        seen = total > 0
+        # Structural bound, as the class bases: a class whose held-out rows all
+        # stop (or all continue) keeps a finite offset, half a row from the boundary.
+        half_row = np.zeros(count)
+        half_row[seen] = 0.5 * total[seen] / rows[seen]
+        stops = np.clip(stops, half_row, total - half_row)
+        offsets = np.zeros(count, dtype=np.float64)
+        for _ in range(100):
+            hazard = 1.0 / (1.0 + np.exp(-(logits + offsets[classes])))
+            gradient = (
+                np.bincount(classes, weights=weights * hazard, minlength=count)[:count] - stops
+            )
+            curvature = np.bincount(
+                classes, weights=weights * hazard * (1.0 - hazard), minlength=count
+            )[:count]
+            # Numerical safeguard only: a Newton step of at most one logit unit.
+            step = np.where(seen, np.clip(gradient / np.maximum(curvature, 1e-300), -1.0, 1.0), 0.0)
+            offsets -= step
+            if np.max(np.abs(step)) < 1e-10:
+                break
+        return offsets
 
     def _hazard_logits(self, expanded: pd.DataFrame) -> np.ndarray:
         if isinstance(self.estimator_, LGBMModel):
