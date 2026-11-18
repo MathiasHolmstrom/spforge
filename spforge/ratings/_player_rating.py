@@ -55,7 +55,6 @@ from spforge.ratings._compiled_performance_predictor import (
     build_match_side_spans,
     build_prediction_sample_arrays,
     densify_nonnegative_indices,
-    kernel_input,
     new_population_anchor,
     new_teammate_population,
     resumed_population_anchor,
@@ -336,11 +335,11 @@ def _earlier_expectation_levels(
     reference_codes = np.searchsorted(pool, reference)
     row_codes = np.searchsorted(pool, np.where(positive, raw, pool[0] if pool.size else 0.0))
     levels, ranked = _earlier_levels_pass(
-        kernel_input(reference_codes.astype(np.int64)),
-        kernel_input(row_codes.astype(np.int64)),
-        kernel_input(np.argsort(day, kind="stable").astype(np.int64)),
-        kernel_input(day),
-        kernel_input(positive),
+        reference_codes.astype(np.int64),
+        row_codes.astype(np.int64),
+        np.argsort(day, kind="stable").astype(np.int64),
+        day,
+        positive,
         pool.shape[0],
         bins,
     )
@@ -1304,14 +1303,14 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         order = np.argsort(day, kind="stable").astype(np.int64)
         offsets = self._expectation_level_offsets.copy()
         adjusted = _expectation_level_offset_pass(
-            kernel_input(order),
-            kernel_input(day),
-            kernel_input(raw),
-            kernel_input(positive),
-            kernel_input(levels),
-            kernel_input(outcome),
-            kernel_input(weight),
-            kernel_input(update),
+            order,
+            day,
+            raw,
+            positive,
+            levels,
+            outcome,
+            weight,
+            update,
             offsets,
             rate,
             logistic,

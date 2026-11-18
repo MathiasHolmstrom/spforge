@@ -48,19 +48,6 @@ _STAGED_ANCHOR_LINEAR_OFFENSE_DEFENSE_PAIR = 3
 _STAGED_ANCHOR_GOAL_MARKET_OFFENSE_DEFENSE_PAIR = 4
 
 
-def kernel_input(array: np.ndarray) -> np.ndarray:
-    """A read-only view of a kernel input array.
-
-    Numba compiles one specialization per argument writability, and whether an
-    array is writable depends on how it was produced (a zero-copy Polars column
-    is read-only, a computed one is not). Passing every input read-only keeps
-    one compiled (and cached) specialization per kernel.
-    """
-    view = np.asarray(array).view()
-    view.flags.writeable = False
-    return view
-
-
 @njit(cache=True)
 def _goal_market_probabilities(
     lambda_home: float,
@@ -357,7 +344,7 @@ class CompiledPerformancePredictor:
             self.min_prediction,
             self.max_prediction,
             self.zero_inflated_probability,
-            kernel_input(np.asarray(ratings, dtype=np.float64)),
+            np.asarray(ratings, dtype=np.float64),
             float(opponent_rating),
             bool(as_defense),
             float(own_rating),
