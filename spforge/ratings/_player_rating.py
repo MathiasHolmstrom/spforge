@@ -623,6 +623,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         start_defense_newcomer_experience_games: int = 0,
         start_prior_column: str | None = None,
         start_prior_games: float = 0.0,
+        start_prior_evidence_gain: bool = False,
         start_prior_label_games: int | None = None,
         arithmetic_log_step: bool = False,
         start_newcomer_uncertainty: float = 0.0,
@@ -700,6 +701,13 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         self.start_prior_column = start_prior_column
         # How many games of evidence the prior is worth (0: no prior gain).
         self.start_prior_games = float(start_prior_games)
+        # False: the prior's gain wears off with the entity's games, as if each
+        # game were a full-weight observation. True: it wears off with the
+        # participation evidence the entity accumulates (the entry-uncertainty
+        # step of start_newcomer_uncertainty, started from the prior's
+        # uncertainty), so a game with little participation uses up little of
+        # the prior. start_prior_games then counts full-weight observations.
+        self.start_prior_evidence_gain = bool(start_prior_evidence_gain)
         # Log target only: move the expected rate a share of the way to the
         # observed rate (an unbiased mean) instead of the working-residual
         # step, whose fixed point overpredicts by each rating's state variance.
@@ -1504,6 +1512,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         return {
             "player_start_priors": priors,
             "start_prior_gain_ratios": self._start_prior_gain_ratios(),
+            "start_prior_uncertainty": self._start_prior_uncertainty(),
             "start_prior_stats": stats,
             "start_prior_label_games": self._start_prior_label_game_count(),
         }
@@ -1527,6 +1536,21 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             if row[0] > 0:
                 self.start_rating_generator.prior_stats[league] = [float(v) for v in row]
 
+    def _start_prior_uncertainty(self) -> float:
+        """A prior-started entity's initial excess uncertainty (NaN: off).
+
+        The prior worth ``start_prior_games`` full-weight observations has
+        uncertainty 1/k of one observation's noise; the settled uncertainty
+        whose Kalman gain is the steady speed m is m / (1 - m). The excess is
+        their ratio minus one (negative when the prior is surer than the
+        settled state).
+        """
+        prior_games = self.start_prior_games
+        speed = self.rating_change_multiplier_offense
+        if not self.start_prior_evidence_gain or prior_games <= 0.0 or not 0.0 < speed < 1.0:
+            return math.nan
+        return (1.0 / prior_games) / (speed / (1.0 - speed)) - 1.0
+
     def _start_prior_gain_ratios(self) -> np.ndarray:
         """Kalman gain after g games, relative to the steady-state speed.
 
@@ -1538,6 +1562,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         prior_games = self.start_prior_games
         speed = self.rating_change_multiplier_offense
         if prior_games <= 0.0 or not 0.0 < speed < 1.0:
+            return np.ones(0, dtype=np.float64)
+        if self.start_prior_evidence_gain:
             return np.ones(0, dtype=np.float64)
         steady = speed / (1.0 - speed)
         drift = steady * steady / (steady + 1.0)
@@ -2641,6 +2667,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         start_defense_newcomer_experience_games: int = 0,
         start_prior_column: str | None = None,
         start_prior_games: float = 0.0,
+        start_prior_evidence_gain: bool = False,
         start_prior_label_games: int | None = None,
         arithmetic_log_step: bool = False,
         start_newcomer_uncertainty: float = 0.0,
@@ -2767,6 +2794,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             start_defense_newcomer_experience_games=start_defense_newcomer_experience_games,
             start_prior_column=start_prior_column,
             start_prior_games=start_prior_games,
+            start_prior_evidence_gain=start_prior_evidence_gain,
             start_prior_label_games=start_prior_label_games,
             arithmetic_log_step=arithmetic_log_step,
             start_newcomer_uncertainty=start_newcomer_uncertainty,
@@ -7024,6 +7052,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
         self._require_no_team_entity("the staged rating kernel")
+        if self.start_prior_evidence_gain:
+            raise ValueError("The staged rating kernel does not support start_prior_evidence_gain")
         kwargs.pop("league_level", None)
         if (
             self.shared_defense_credit

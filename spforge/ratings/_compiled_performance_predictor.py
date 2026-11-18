@@ -1284,17 +1284,37 @@ def _start_mean_scale(enabled: object, compiled_predictor: object) -> float:
     return scale
 
 
-def _newcomer_uncertainty(value: object, off_entry_weight: np.ndarray) -> float:
-    """Initial excess uncertainty of a new entity's offense rating (0: off)."""
-    value = float(value)
+def _entry_uncertainty(
+    newcomer_uncertainty: object,
+    prior_uncertainty: object,
+    player_start_priors: np.ndarray,
+    off_entry_weight: np.ndarray,
+) -> np.ndarray:
+    """Initial excess uncertainty of each entity's offense rating (0: off).
+
+    Every entity starts with ``newcomer_uncertainty``; with a finite
+    ``prior_uncertainty`` (``start_prior_evidence_gain``) an entity started
+    from a prior starts with that instead, so its prior wears off with the
+    evidence it accumulates rather than with its games.
+    """
+    value = float(newcomer_uncertainty)
     if not math.isfinite(value) or value < 0.0:
         raise ValueError("start_newcomer_uncertainty must be finite and nonnegative")
-    if value > 0.0 and np.isnan(np.asarray(off_entry_weight, dtype=np.float64)).any():
+    entry_weight = np.asarray(off_entry_weight, dtype=np.float64)
+    uncertainty = np.full(entry_weight.shape[0], value, dtype=np.float64)
+    prior_value = float(prior_uncertainty)
+    if not math.isnan(prior_value):
+        if not math.isfinite(prior_value) or prior_value <= -1.0:
+            raise ValueError("start_prior_uncertainty must be finite and above -1")
+        priors = np.asarray(player_start_priors, dtype=np.float64)
+        n_priors = min(priors.shape[0], uncertainty.shape[0])
+        uncertainty[:n_priors][np.isfinite(priors[:n_priors])] = prior_value
+    if (uncertainty != 0.0).any() and np.isnan(entry_weight).any():
         raise ValueError(
-            "start_newcomer_uncertainty needs each entity's entry evidence, which this "
-            "rating state was saved without; refit the history"
+            "start_newcomer_uncertainty and start_prior_evidence_gain need each entity's "
+            "entry evidence, which this rating state was saved without; refit the history"
         )
-    return value
+    return uncertainty
 
 
 def _read_only(values: np.ndarray) -> np.ndarray:
@@ -1403,6 +1423,7 @@ def run_weighted_mse_loss_kernel(
     min_rating_change_multiplier_ratio: float,
     arithmetic_log_step: bool,
     start_newcomer_uncertainty: float,
+    start_prior_uncertainty: float = math.nan,
     confidence_value_denom: float,
     confidence_weight: float,
     confidence_max_days: float,
@@ -1547,7 +1568,12 @@ def run_weighted_mse_loss_kernel(
         rating_change_multiplier_defense,
         min_rating_change_multiplier_ratio,
         _arithmetic_log_step(arithmetic_log_step, compiled_predictor),
-        _newcomer_uncertainty(start_newcomer_uncertainty, off_entry_weight),
+        _entry_uncertainty(
+            start_newcomer_uncertainty,
+            start_prior_uncertainty,
+            player_start_priors,
+            off_entry_weight,
+        ),
         confidence_value_denom,
         confidence_weight,
         confidence_max_days,
@@ -1658,6 +1684,7 @@ def run_historical_rating_kernel(
     min_rating_change_multiplier_ratio: float,
     arithmetic_log_step: bool,
     start_newcomer_uncertainty: float,
+    start_prior_uncertainty: float = math.nan,
     confidence_value_denom: float,
     confidence_weight: float,
     confidence_max_days: float,
@@ -1830,7 +1857,12 @@ def run_historical_rating_kernel(
         float(rating_change_multiplier_defense),
         float(min_rating_change_multiplier_ratio),
         _arithmetic_log_step(arithmetic_log_step, compiled_predictor),
-        _newcomer_uncertainty(start_newcomer_uncertainty, off_entry_weight),
+        _entry_uncertainty(
+            start_newcomer_uncertainty,
+            start_prior_uncertainty,
+            player_start_priors,
+            off_entry_weight,
+        ),
         float(confidence_value_denom),
         float(confidence_weight),
         float(confidence_max_days),
@@ -2156,7 +2188,7 @@ def _run_weighted_mse_direct_kernel(
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
     arithmetic_log_step: bool,
-    start_newcomer_uncertainty: float,
+    entry_uncertainty: np.ndarray,
     confidence_value_denom: float,
     confidence_weight: float,
     confidence_max_days: float,
@@ -2689,7 +2721,7 @@ def _run_weighted_mse_direct_kernel(
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
             arithmetic_log_step,
-            start_newcomer_uncertainty,
+            entry_uncertainty,
             off_entry_weight,
             confidence_value_denom,
             confidence_weight,
@@ -2762,7 +2794,7 @@ def _run_weighted_mse_direct_kernel(
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
             arithmetic_log_step,
-            start_newcomer_uncertainty,
+            entry_uncertainty,
             off_entry_weight,
             confidence_value_denom,
             confidence_weight,
@@ -2972,7 +3004,7 @@ def _accumulate_side_weighted_mse(
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
     arithmetic_log_step: bool,
-    start_newcomer_uncertainty: float,
+    entry_uncertainty: np.ndarray,
     off_entry_weight: np.ndarray,
     confidence_value_denom: float,
     confidence_weight: float,
@@ -3190,7 +3222,7 @@ def _accumulate_side_weighted_mse(
                         offense_update_prior_strength[occurrence_index],
                         arithmetic_log_step,
                     ),
-                    start_newcomer_uncertainty,
+                    entry_uncertainty[player_index],
                     rating_change_multiplier_offense * off_entry_weight[player_index],
                 ),
                 arithmetic_log_step,
@@ -3329,7 +3361,7 @@ def _run_weighted_mse_loss_kernel(
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
     arithmetic_log_step: bool,
-    start_newcomer_uncertainty: float,
+    entry_uncertainty: np.ndarray,
     confidence_value_denom: float,
     confidence_weight: float,
     confidence_max_days: float,
@@ -3447,7 +3479,7 @@ def _run_weighted_mse_loss_kernel(
         rating_change_multiplier_defense,
         min_rating_change_multiplier_ratio,
         arithmetic_log_step,
-        start_newcomer_uncertainty,
+        entry_uncertainty,
         confidence_value_denom,
         confidence_weight,
         confidence_max_days,
@@ -4579,7 +4611,7 @@ def _queue_side_updates(
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
     arithmetic_log_step: bool,
-    start_newcomer_uncertainty: float,
+    entry_uncertainty: np.ndarray,
     off_entry_weight: np.ndarray,
     confidence_value_denom: float,
     confidence_weight: float,
@@ -4775,7 +4807,7 @@ def _queue_side_updates(
                         offense_update_prior_strength[occurrence_index],
                         arithmetic_log_step,
                     ),
-                    start_newcomer_uncertainty,
+                    entry_uncertainty[player_index],
                     rating_change_multiplier_offense * off_entry_weight[player_index],
                 ),
                 arithmetic_log_step,
@@ -5183,7 +5215,9 @@ def _newcomer_step(step: float, initial_uncertainty: float, information: float) 
     entry) r = 1 / ((1/r0 + 1/2) exp(2A) - 1/2). The step is the Kalman gain
     of uncertainty (1 + r) times the settled one, a (1 + r) / (1 + a r): it is
     a at r = 0 and stays below 1 while a < 1, so the excess never makes a full
-    step. With ``initial_uncertainty`` 0 the steady step is unchanged.
+    step. With ``initial_uncertainty`` 0 the steady step is unchanged. A
+    negative r0 above -1 (a start surer than the settled state) rises to 0 the
+    same way, its step below a.
     """
     if initial_uncertainty == 0.0:
         return step
@@ -6266,7 +6300,7 @@ def _run_historical_rating_kernel(
     rating_change_multiplier_defense: float,
     min_rating_change_multiplier_ratio: float,
     arithmetic_log_step: bool,
-    start_newcomer_uncertainty: float,
+    entry_uncertainty: np.ndarray,
     confidence_value_denom: float,
     confidence_weight: float,
     confidence_max_days: float,
@@ -6914,7 +6948,7 @@ def _run_historical_rating_kernel(
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
             arithmetic_log_step,
-            start_newcomer_uncertainty,
+            entry_uncertainty,
             off_entry_weight,
             confidence_value_denom,
             confidence_weight,
@@ -6990,7 +7024,7 @@ def _run_historical_rating_kernel(
             rating_change_multiplier_defense,
             min_rating_change_multiplier_ratio,
             arithmetic_log_step,
-            start_newcomer_uncertainty,
+            entry_uncertainty,
             off_entry_weight,
             confidence_value_denom,
             confidence_weight,
