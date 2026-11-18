@@ -90,6 +90,15 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         # every fit, stored as ``class_base_logits_`` and added to the estimator's
         # raw score in prediction. Requires a LightGBM estimator (``init_score``).
         class_base_hazard: bool = False,
+        # Off by default (requires class_base_hazard): each value of this declared
+        # input (a categorical state) gets its own per-class base hazard logits,
+        # fitted from the training rows of that value, so the trees model
+        # departures from the state's own class shape instead of learning every
+        # state-by-class interaction. A value unseen in training, or a class no
+        # row of the value reaches, keeps the pooled class base. Stored as
+        # ``class_base_group_values_`` and ``class_base_group_shifts_`` (each
+        # value's bases minus the pooled ones), refit on every fit.
+        class_base_feature: str | None = None,
     ) -> None:
         self.estimator = estimator
         self.class_values = class_values
@@ -97,6 +106,7 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         self.upper_class_offset = upper_class_offset
         self.monotone_constraints = monotone_constraints
         self.class_base_hazard = class_base_hazard
+        self.class_base_feature = class_base_feature
 
     @property
     def booster_(self):
@@ -223,6 +233,31 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         logits[seen] = np.log(rate) - np.log1p(-rate)
         return logits
 
+    def _class_base_group_shift(self, frame: pd.DataFrame) -> np.ndarray:
+        """Each row's per-class shift from the pooled class base to its state's base."""
+        values = frame[self.class_base_feature].astype("float64").to_numpy()
+        shifts = np.zeros((len(frame), self._class_count() - 1), dtype=np.float64)
+        for value, shift in zip(
+            self.class_base_group_values_, self.class_base_group_shifts_, strict=True
+        ):
+            shifts[values == value] = shift
+        return shifts
+
+    def _fit_class_base_groups(self, frame, classes, label, rows, weight) -> None:
+        values = frame[self.class_base_feature].astype("float64").to_numpy()
+        count = self._class_count() - 1
+        groups = np.unique(values[np.isfinite(values)])
+        shifts = np.zeros((len(groups), count), dtype=np.float64)
+        for index, value in enumerate(groups):
+            member = values[rows] == value
+            reached = np.bincount(classes[member], minlength=count)[:count] > 0
+            logits = self._class_base_logits(
+                classes[member], label[member], None if weight is None else weight[member]
+            )
+            shifts[index] = np.where(reached, logits - self.class_base_logits_, 0.0)
+        self.class_base_group_values_ = groups
+        self.class_base_group_shifts_ = shifts
+
     def _fit_from_class_base(self, frame, expanded, label, classes, rows, sample_weight):
         if not isinstance(self.estimator_, LGBMModel):
             raise ValueError("class_base_hazard requires a LightGBM estimator (init_score)")
@@ -231,6 +266,11 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         )
         self.class_base_logits_ = self._class_base_logits(classes, label, weight)
         fit_params = {"init_score": self.class_base_logits_[classes]}
+        if getattr(self, "class_base_feature", None):
+            self._fit_class_base_groups(frame, classes, label, rows, weight)
+            fit_params["init_score"] = (
+                fit_params["init_score"] + self._class_base_group_shift(frame)[rows, classes]
+            )
         if weight is not None:
             fit_params["sample_weight"] = weight
         self.estimator_.fit(expanded, label, **fit_params)
@@ -290,6 +330,8 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
             if getattr(self, "class_base_hazard", False):
                 # The booster's raw score starts from its class's base logit.
                 logits[rows, classes] += self.class_base_logits_[classes]
+                if getattr(self, "class_base_feature", None):
+                    logits[rows, classes] += self._class_base_group_shift(frame)[rows, classes]
         return hazard_range_log_probabilities(logits, start, end)
 
     def predict_log_proba(self, X) -> np.ndarray:
