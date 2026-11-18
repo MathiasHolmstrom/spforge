@@ -280,6 +280,10 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         return self
 
     def fit(self, X, y, sample_weight=None, class_range=None):
+        if getattr(self, "class_base_feature", None) and not getattr(
+            self, "class_base_hazard", False
+        ):
+            raise ValueError("class_base_feature requires class_base_hazard")
         frame = self._frame(X)
         target = np.asarray(y, dtype=np.int64)
         if target.shape != (len(frame),):
@@ -330,8 +334,9 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
             if getattr(self, "class_base_hazard", False):
                 # The booster's raw score starts from its class's base logit.
                 logits[rows, classes] += self.class_base_logits_[classes]
-                if getattr(self, "class_base_feature", None):
-                    logits[rows, classes] += self._class_base_group_shift(frame)[rows, classes]
+            if getattr(self, "class_base_feature", None):
+                # Each row's state shifts its class bases (fitted with class_base_hazard).
+                logits[rows, classes] += self._class_base_group_shift(frame)[rows, classes]
         return hazard_range_log_probabilities(logits, start, end)
 
     def predict_log_proba(self, X) -> np.ndarray:
