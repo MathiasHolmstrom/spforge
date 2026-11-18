@@ -10,6 +10,8 @@ import pandas as pd
 from lightgbm import LGBMClassifier, LGBMModel
 from sklearn.base import BaseEstimator, ClassifierMixin, clone
 
+from spforge.saved_state import RestoresInitParameters
+
 # The class enters the binary estimator as one more input. It is not a runtime
 # feature: a lookup export enumerates it into one output per class.
 HAZARD_CLASS_FEATURE = "__hazard_class"
@@ -56,7 +58,7 @@ def hazard_range_log_probabilities(
     return np.where(inside, reached + stops, -np.inf)
 
 
-class DiscreteHazardClassifier(ClassifierMixin, BaseEstimator):
+class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEstimator):
     """Ordered-class distribution from one binary estimator over (features, class c).
 
     Every training row is expanded over the classes of its range ``[start, end)``
