@@ -56,7 +56,6 @@ from threadpoolctl import threadpool_info, threadpool_limits
 import spforge
 from spforge import AutoPipeline, FeatureGeneratorPipeline
 from spforge.data_structures import ColumnNames
-from spforge.estimator import DiscreteHazardClassifier
 from spforge.feature_generator import (
     LagTransformer,
     RollingMeanDaysTransformer,
@@ -233,6 +232,10 @@ def _auto_pipeline_classifier():
 def _auto_pipeline_discrete_hazard():
     """A trainer's ordered-class pipeline on a discrete hazard, as stored possession-seconds models
     are: a boosted binary hazard over (features, class) with a per-row class ceiling."""
+    # Imported here: a case builder is all a release adds to this module, so a consumer judging a
+    # pin move can run the new cases with the old module's comparison.
+    from spforge.estimator import DiscreteHazardClassifier  # noqa: PLC0415 - see above
+
     frame = _estimator_frame().with_columns(
         (pl.col("x") % 6 + 1).alias("ceiling"),
     )

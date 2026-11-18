@@ -1035,7 +1035,7 @@ wheels = [
 
 [[package]]
 name = "spforge"
-version = "0.13.58"
+version = "0.13.59"
 source = { editable = "." }
 dependencies = [
     { name = "lightgbm" },
