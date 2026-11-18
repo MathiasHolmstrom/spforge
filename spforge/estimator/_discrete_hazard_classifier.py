@@ -81,12 +81,20 @@ class DiscreteHazardClassifier(ClassifierMixin, BaseEstimator):
         upper_class_feature: str | None = None,
         upper_class_offset: int = 0,
         monotone_constraints: Sequence[int] | None = None,
+        # Off by default: boosting starts from each class's own empirical hazard
+        # logit, fitted from the expanded training rows (sample weighted), instead
+        # of one global base, so the trees model departures from a per-class base
+        # rather than spending splits on the class itself. The bases are refit on
+        # every fit, stored as ``class_base_logits_`` and added to the estimator's
+        # raw score in prediction. Requires a LightGBM estimator (``init_score``).
+        class_base_hazard: bool = False,
     ) -> None:
         self.estimator = estimator
         self.class_values = class_values
         self.upper_class_feature = upper_class_feature
         self.upper_class_offset = upper_class_offset
         self.monotone_constraints = monotone_constraints
+        self.class_base_hazard = class_base_hazard
 
     @property
     def booster_(self):
@@ -195,6 +203,40 @@ class DiscreteHazardClassifier(ClassifierMixin, BaseEstimator):
             )
         return estimator
 
+    def _class_base_logits(
+        self, classes: np.ndarray, label: np.ndarray, weight: np.ndarray | None
+    ) -> np.ndarray:
+        """Each hazard class's weighted empirical hazard logit; 0 for a class no row reaches."""
+        count = self._class_count() - 1
+        weight = np.ones(len(label), dtype=np.float64) if weight is None else weight
+        total = np.bincount(classes, weights=weight, minlength=count)[:count]
+        stops = np.bincount(classes, weights=weight * label, minlength=count)[:count]
+        rows = np.bincount(classes, minlength=count)[:count]
+        logits = np.zeros(count, dtype=np.float64)
+        seen = total > 0
+        # Structural bound: a class whose rows all stop (or all continue) keeps a
+        # finite logit, half a row's weight from the boundary.
+        half_row = 0.5 * total[seen] / rows[seen]
+        rate = np.clip(stops[seen], half_row, total[seen] - half_row) / total[seen]
+        logits[seen] = np.log(rate) - np.log1p(-rate)
+        return logits
+
+    def _fit_from_class_base(self, frame, expanded, label, classes, rows, sample_weight):
+        if not isinstance(self.estimator_, LGBMModel):
+            raise ValueError("class_base_hazard requires a LightGBM estimator (init_score)")
+        weight = (
+            None if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)[rows]
+        )
+        self.class_base_logits_ = self._class_base_logits(classes, label, weight)
+        fit_params = {"init_score": self.class_base_logits_[classes]}
+        if weight is not None:
+            fit_params["sample_weight"] = weight
+        self.estimator_.fit(expanded, label, **fit_params)
+        self.classes_ = np.arange(self._class_count(), dtype=np.int64)
+        self.n_features_in_ = frame.shape[1]
+        self.feature_names_in_ = np.asarray(frame.columns, dtype=object)
+        return self
+
     def fit(self, X, y, sample_weight=None, class_range=None):
         frame = self._frame(X)
         target = np.asarray(y, dtype=np.int64)
@@ -210,6 +252,8 @@ class DiscreteHazardClassifier(ClassifierMixin, BaseEstimator):
         if np.unique(label).size != 2:
             raise ValueError("DiscreteHazardClassifier needs both stopping and continuing classes")
         self.estimator_ = self._binary_estimator(frame.shape[1])
+        if getattr(self, "class_base_hazard", False):
+            return self._fit_from_class_base(frame, expanded, label, classes, rows, sample_weight)
         if sample_weight is None:
             self.estimator_.fit(expanded, label)
         else:
@@ -241,6 +285,9 @@ class DiscreteHazardClassifier(ClassifierMixin, BaseEstimator):
         expanded, rows, classes = self._expanded(frame, start, end - 1)
         if len(expanded):
             logits[rows, classes] = self._hazard_logits(expanded)
+            if getattr(self, "class_base_hazard", False):
+                # The booster's raw score starts from its class's base logit.
+                logits[rows, classes] += self.class_base_logits_[classes]
         return hazard_range_log_probabilities(logits, start, end)
 
     def predict_log_proba(self, X) -> np.ndarray:
