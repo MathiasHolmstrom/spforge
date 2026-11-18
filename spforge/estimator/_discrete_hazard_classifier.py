@@ -20,6 +20,11 @@ HAZARD_CLASS_FEATURE = "__hazard_class"
 # as the ceiling nears is diagonal in (class, ceiling feature), which trees fit
 # poorly on the two raw inputs.
 HAZARD_CLASSES_LEFT_FEATURE = "__hazard_classes_left"
+# With a declared shift feature, the class minus the row's value of it (in class
+# units) is one more expanded input: a row whose whole distribution sits that
+# many classes later shares its hazard shape on this axis, which trees fit in one
+# split where the raw (class, feature) pair needs one per class.
+HAZARD_CLASS_SHIFTED_FEATURE = "__hazard_class_shifted"
 
 
 def upper_class_range(
@@ -90,6 +95,10 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         # every fit, stored as ``class_base_logits_`` and added to the estimator's
         # raw score in prediction. Requires a LightGBM estimator (``init_score``).
         class_base_hazard: bool = False,
+        # Off by default: ``class - row[class_shift_feature]`` enters as one more
+        # expanded input (HAZARD_CLASS_SHIFTED_FEATURE). The feature must be in
+        # class units; it stays an ordinary input too.
+        class_shift_feature: str | None = None,
     ) -> None:
         self.estimator = estimator
         self.class_values = class_values
@@ -97,6 +106,7 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         self.upper_class_offset = upper_class_offset
         self.monotone_constraints = monotone_constraints
         self.class_base_hazard = class_base_hazard
+        self.class_shift_feature = class_shift_feature
 
     @property
     def booster_(self):
@@ -114,8 +124,19 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
             return None
         return HAZARD_CLASSES_LEFT_FEATURE, self.upper_class_feature, int(self.upper_class_offset)
 
+    @property
+    def hazard_class_shift(self) -> tuple[str, str] | None:
+        """(expanded input, shift feature) when a shift feature is declared: the input is class - feature."""
+        if getattr(self, "class_shift_feature", None) is None:
+            return None
+        return HAZARD_CLASS_SHIFTED_FEATURE, self.class_shift_feature
+
     def _expansion_count(self) -> int:
-        return 2 if self.upper_class_feature is not None else 1
+        return (
+            1
+            + int(self.upper_class_feature is not None)
+            + int(getattr(self, "class_shift_feature", None) is not None)
+        )
 
     def _ceilings(self, frame: pd.DataFrame) -> np.ndarray | None:
         if self.upper_class_feature is None:
@@ -140,7 +161,9 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
             frame = X.to_pandas()
         else:
             raise TypeError("DiscreteHazardClassifier requires a named pandas/polars frame")
-        if {HAZARD_CLASS_FEATURE, HAZARD_CLASSES_LEFT_FEATURE} & set(frame.columns):
+        if {HAZARD_CLASS_FEATURE, HAZARD_CLASSES_LEFT_FEATURE, HAZARD_CLASS_SHIFTED_FEATURE} & set(
+            frame.columns
+        ):
             raise ValueError("Hazard expansion inputs are reserved names")
         return frame
 
@@ -178,6 +201,11 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         if ceilings is not None:
             last = np.clip(ceilings, 0, self._class_count() - 1)
             expanded[HAZARD_CLASSES_LEFT_FEATURE] = (last[rows] - classes).astype(np.float32)
+        shift = getattr(self, "class_shift_feature", None)
+        if shift is not None:
+            # float64, so a split on it is exactly a split on the feature at each class (lookup export).
+            values = frame[shift].to_numpy(dtype=np.float64)
+            expanded[HAZARD_CLASS_SHIFTED_FEATURE] = classes.astype(np.float64) - values[rows]
         return expanded, rows, classes
 
     def _binary_estimator(self, n_features: int):
