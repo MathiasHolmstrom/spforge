@@ -56,6 +56,7 @@ from threadpoolctl import threadpool_info, threadpool_limits
 import spforge
 from spforge import AutoPipeline, FeatureGeneratorPipeline
 from spforge.data_structures import ColumnNames
+from spforge.estimator import DiscreteHazardClassifier
 from spforge.feature_generator import (
     LagTransformer,
     RollingMeanDaysTransformer,
@@ -229,6 +230,40 @@ def _auto_pipeline_classifier():
     return model, train.head(5), _served(model, train)
 
 
+def _auto_pipeline_discrete_hazard():
+    """A trainer's ordered-class pipeline on a discrete hazard, as stored possession-seconds models
+    are: a boosted binary hazard over (features, class) with a per-row class ceiling."""
+    frame = _estimator_frame().with_columns(
+        (pl.col("x") % 6 + 1).alias("ceiling"),
+    )
+    label = frame.select(
+        pl.min_horizontal(
+            ((pl.col("y") - pl.col("y").min()) / 12).floor().cast(pl.Int64).clip(0, 7),
+            (pl.col("ceiling") - 1).cast(pl.Int64),
+        ).alias("label")
+    )["label"]
+    model = AutoPipeline(
+        estimator=DiscreteHazardClassifier(
+            LGBMClassifier(
+                n_estimators=8,
+                num_leaves=4,
+                min_child_samples=2,
+                n_jobs=1,
+                random_state=0,
+                deterministic=True,
+                verbose=-1,
+            ),
+            tuple(range(8)),
+            upper_class_feature="ceiling",
+            upper_class_offset=-1,
+        ),
+        estimator_features=["x", "z", "team", "ceiling"],
+    )
+    model.fit(frame.drop("y"), label)
+    train = frame.drop("y")
+    return model, train.head(5), _served(model, train)
+
+
 def _league() -> pl.DataFrame:
     """A small league whose per-event rates carry known effects: player skill, opposing defense,
     home, playoffs and a league environment (log effects), as rate ratings fit them."""
@@ -366,6 +401,7 @@ CASES: dict[str, Case] = {
     "feature_pipeline": _feature_pipeline,
     "auto_pipeline": _auto_pipeline,
     "auto_pipeline_classifier": _auto_pipeline_classifier,
+    "auto_pipeline_discrete_hazard": _auto_pipeline_discrete_hazard,
     **{
         f"fitted_rating_{shape}": (lambda shape=shape: _fitted_rating(shape))
         for shape in _FITTED_RATINGS
