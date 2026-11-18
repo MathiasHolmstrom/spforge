@@ -124,27 +124,43 @@ def with_row_index_compatible(df: IntoFrameT, name: str) -> IntoFrameT:
     return df.with_row_index(name=name)
 
 
+def _project(df: IntoFrameT, columns: list[str]) -> IntoFrameT:
+    """``df.select(columns)`` by name; eager polars indexes columns directly.
+
+    An eager polars ``select`` round-trips through the lazy engine, which on a
+    serving frame of a thousand columns costs ten times the direct projection.
+    """
+    native = nw.to_native(df)
+    if isinstance(native, pl.DataFrame):
+        return native[columns] if df is native else nw.from_native(native[columns])
+    return df.select(columns)
+
+
+def _sort_by_row_index(df: IntoFrameT) -> IntoFrameT:
+    """Sort by ``__row_index``; an eager frame already in that order is returned as is."""
+    native = nw.to_native(df)
+    if isinstance(native, pl.DataFrame) and native["__row_index"].is_sorted():
+        return df
+    return df.sort("__row_index")
+
+
 def future_lag_transformations_wrapper(method):
     @wraps(method)
     def wrapper(self, df: IntoFrameT, *args, **kwargs):
         native_is_pandas = isinstance(nw.to_native(df), pd.DataFrame)
-        df = df.drop([f for f in self.features_out if f in df.columns])
+        features_out = set(self.features_out)
+        columns = df.columns
+        if features_out.intersection(columns):
+            df = _project(df, [c for c in columns if c not in features_out])
         input_cols = df.columns
-        if "__row_index" not in df.columns:
+        if "__row_index" not in input_cols:
             df = with_row_index_compatible(df, "__row_index")
         df, original_backend = _maybe_force_polars_input(
             df, getattr(self, "_force_polars_backend", False)
         )
 
-        if self.unique_constraint and not _is_polars_lazy(df):
-            assert len(df.select(self.unique_constraint)) == len(df), (
-                f"Specified unique constraint {self.unique_constraint} is not unique on the input dataframe"
-            )
-
-        result = method(self, df, *args, **kwargs).sort("__row_index")
-
-        input_cols = [c for c in input_cols]
-        result = result.select(list(dict.fromkeys(input_cols + self.features_out)))
+        result = _sort_by_row_index(method(self, df, *args, **kwargs))
+        result = _project(result, list(dict.fromkeys(input_cols + self.features_out)))
         if original_backend == "pd":
             return result.to_pandas()
         if native_is_pandas and getattr(self, "_reset_pandas_index_output", False):
@@ -200,10 +216,6 @@ def historical_lag_transformations_wrapper(method):
                     "Unique Constraint could not be identified as neither player-id not team-id is present in the dataframe. Please pass unique_constraint explicitly"
                 )
 
-        if self.unique_constraint and not _is_polars_lazy(df):
-            assert len(df.select(self.unique_constraint)) == len(df), (
-                f"Specified unique constraint {self.unique_constraint} is not unique on the input dataframe"
-            )
         if (
             self.scale_by_participation_weight
             and not self.column_names
@@ -244,10 +256,12 @@ def transformation_validator(method):
         assert input_row_count == output_row_count, (
             f"Row count mismatch: input had {input_row_count} rows, output had {output_row_count} rows"
         )
+        # One set: `result.columns` rebuilds the column list on every access.
+        output_cols = set(result.columns)
         for col in input_cols:
             if col == "__row_index":
                 continue
-            assert col in result.columns, f"Column {col} not found in output"
+            assert col in output_cols, f"Column {col} not found in output"
 
         return result
 
