@@ -590,7 +590,9 @@ class PredictedPerformanceOptimizer:
                 coefficients = np.asarray(
                     [predictor.coefficients[name] for name in scored], dtype=np.float64
                 )
-                fitted = float(predictor.intercept) + (batch.features[rows] - centers) @ coefficients
+                fitted = (
+                    float(predictor.intercept) + (batch.features[rows] - centers) @ coefficients
+                )
             else:
                 fitted = target_model.transform(batch.predictions[rows])
             residuals[rows] = target_model.transform(batch.targets[rows]) - fitted
