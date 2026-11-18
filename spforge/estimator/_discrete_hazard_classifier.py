@@ -105,6 +105,9 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         class_offset_date_column: str | None = None,
         class_offset_folds: int = 3,
         class_offset_min_train_fraction: float = 0.5,
+        # With class_offset_date_column: one offset shared by every class (the
+        # held-out level of the hazard) instead of one per class (its shape too).
+        class_offset_shared: bool = False,
     ) -> None:
         self.estimator = estimator
         self.class_values = class_values
@@ -115,6 +118,7 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         self.class_offset_date_column = class_offset_date_column
         self.class_offset_folds = class_offset_folds
         self.class_offset_min_train_fraction = class_offset_min_train_fraction
+        self.class_offset_shared = class_offset_shared
 
     @property
     def booster_(self):
@@ -388,6 +392,14 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
     def _class_offsets(self, classes, logits, labels, weights) -> np.ndarray:
         """Each class's maximum-likelihood shift of its held-out hazard logits; 0 unseen."""
         count = self._class_count() - 1
+        if getattr(self, "class_offset_shared", False):
+            # One group: the maximum-likelihood shift of every held-out hazard logit.
+            shared = self._group_offsets(np.zeros_like(classes), 1, logits, labels, weights)
+            return np.full(count, shared[0], dtype=np.float64)
+        return self._group_offsets(classes, count, logits, labels, weights)
+
+    @staticmethod
+    def _group_offsets(classes, count, logits, labels, weights) -> np.ndarray:
         total = np.bincount(classes, weights=weights, minlength=count)[:count]
         stops = np.bincount(classes, weights=weights * labels, minlength=count)[:count]
         rows = np.bincount(classes, minlength=count)[:count]
