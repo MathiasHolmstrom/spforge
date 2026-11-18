@@ -578,9 +578,11 @@ class PredictedPerformanceOptimizer:
         )
         target_model = predictor.target_model
         rows = target_model.fit_mask(batch.targets) & (batch.weights > 0.0)
-        names = tuple(predictor.coefficients)
         with np.errstate(divide="ignore", invalid="ignore"):
             residuals = np.zeros(batch.targets.shape[0], dtype=np.float64)
+            residuals[rows] = target_model.transform(batch.targets[rows]) - target_model.transform(
+                batch.predictions[rows]
+            )
             if self.unclipped_search_start:
                 # The link score the clipped prediction came from.
                 scored = tuple(batch.feature_names)
@@ -593,9 +595,7 @@ class PredictedPerformanceOptimizer:
                 fitted = (
                     float(predictor.intercept) + (batch.features[rows] - centers) @ coefficients
                 )
-            else:
-                fitted = target_model.transform(batch.predictions[rows])
-            residuals[rows] = target_model.transform(batch.targets[rows]) - fitted
+                residuals[rows] = target_model.transform(batch.targets[rows]) - fitted
         rows &= np.isfinite(residuals)
         if not np.any(rows):
             raise ValueError(
@@ -604,6 +604,7 @@ class PredictedPerformanceOptimizer:
         weights = batch.weights[rows]
         design = batch.features[rows][:, free_coefficient_indices]
         # The context as the predictor reads it: centered fitted terms centered.
+        names = tuple(predictor.coefficients)
         design = design - np.asarray(
             [
                 predictor.feature_centers.get(names[index], 0.0)
