@@ -111,6 +111,7 @@ class PredictedPerformanceOptimizer:
         fit_intercept: bool = True,
         replay_workers: int | None = None,
         backtrack_infeasible: bool = False,
+        unclipped_search_start: bool = False,
     ):
         """``replay_workers`` threads evaluate a finite-difference gradient's
         replays concurrently, each on its own copy of the working generator
@@ -122,7 +123,17 @@ class PredictedPerformanceOptimizer:
         loss (a log-link prediction at or below zero) score a finite value above
         the start for the search instead of infinity, so L-BFGS-B's line search
         backtracks from them instead of stopping at its start, where every
-        replay-fitted term would keep its seed."""
+        replay-fitted term would keep its seed.
+
+        ``unclipped_search_start`` (correctness fix, per configuration; off
+        reproduces the earlier output): the least-squares start corrects the
+        residuals of the predictor's link scores rather than of its clipped
+        predictions. A row whose prediction sits at a bound has a clipped
+        residual that does not see how far past the bound its score lies, so
+        a term that pushed a whole group past it (a share rating's
+        offensive-line term, every lineman predicted 0 against an observed
+        0.00008) gets almost no correction and the search, on a loss that is
+        flat there, keeps it."""
         if loss not in {"weighted_mse", "binomial"}:
             raise ValueError("loss must be 'weighted_mse' or 'binomial'")
         self.rating_generator = rating_generator
@@ -135,6 +146,7 @@ class PredictedPerformanceOptimizer:
         )
         self.sample_target = sample_target
         self.backtrack_infeasible = bool(backtrack_infeasible)
+        self.unclipped_search_start = bool(unclipped_search_start)
         self.replay_workers = int(
             replay_workers if replay_workers is not None else (os.cpu_count() or 1)
         )
@@ -566,11 +578,22 @@ class PredictedPerformanceOptimizer:
         )
         target_model = predictor.target_model
         rows = target_model.fit_mask(batch.targets) & (batch.weights > 0.0)
+        names = tuple(predictor.coefficients)
         with np.errstate(divide="ignore", invalid="ignore"):
             residuals = np.zeros(batch.targets.shape[0], dtype=np.float64)
-            residuals[rows] = target_model.transform(batch.targets[rows]) - target_model.transform(
-                batch.predictions[rows]
-            )
+            if self.unclipped_search_start:
+                # The link score the clipped prediction came from.
+                scored = tuple(batch.feature_names)
+                centers = np.asarray(
+                    [predictor.feature_centers.get(name, 0.0) for name in scored], dtype=np.float64
+                )
+                coefficients = np.asarray(
+                    [predictor.coefficients[name] for name in scored], dtype=np.float64
+                )
+                fitted = float(predictor.intercept) + (batch.features[rows] - centers) @ coefficients
+            else:
+                fitted = target_model.transform(batch.predictions[rows])
+            residuals[rows] = target_model.transform(batch.targets[rows]) - fitted
         rows &= np.isfinite(residuals)
         if not np.any(rows):
             raise ValueError(
@@ -579,7 +602,6 @@ class PredictedPerformanceOptimizer:
         weights = batch.weights[rows]
         design = batch.features[rows][:, free_coefficient_indices]
         # The context as the predictor reads it: centered fitted terms centered.
-        names = tuple(predictor.coefficients)
         design = design - np.asarray(
             [
                 predictor.feature_centers.get(names[index], 0.0)
