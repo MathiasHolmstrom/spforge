@@ -1559,11 +1559,11 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         one game's noise; each game the gain is p/(p+1) and the uncertainty
         evolves as p/(p+1) + q, where q keeps the steady-state gain at m.
         """
+        if self.start_prior_evidence_gain:
+            return np.ones(0, dtype=np.float64)
         prior_games = self.start_prior_games
         speed = self.rating_change_multiplier_offense
         if prior_games <= 0.0 or not 0.0 < speed < 1.0:
-            return np.ones(0, dtype=np.float64)
-        if self.start_prior_evidence_gain:
             return np.ones(0, dtype=np.float64)
         steady = speed / (1.0 - speed)
         drift = steady * steady / (steady + 1.0)
@@ -7050,10 +7050,13 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
                 return 0.0
         return super()._encoded_performance_feature_value(feature, value)
 
-    def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
-        self._require_no_team_entity("the staged rating kernel")
+    def _start_prior_uncertainty(self) -> float:
         if self.start_prior_evidence_gain:
             raise ValueError("The staged rating kernel does not support start_prior_evidence_gain")
+        return math.nan
+
+    def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
+        self._require_no_team_entity("the staged rating kernel")
         kwargs.pop("league_level", None)
         if (
             self.shared_defense_credit
