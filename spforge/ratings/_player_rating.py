@@ -625,6 +625,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         start_prior_games: float = 0.0,
         start_prior_evidence_gain: bool = False,
         start_prior_label_games: int | None = None,
+        start_prior_implied_label: bool = False,
         arithmetic_log_step: bool = False,
         start_newcomer_uncertainty: float = 0.0,
         start_min_match_count_team_rating: int = 2,
@@ -730,6 +731,12 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         self.start_prior_label_games = (
             None if start_prior_label_games is None else int(start_prior_label_games)
         )
+        # False: the label is the entity's rating at the label game, which a
+        # rating with a large prior strength still holds mostly at its start.
+        # True: the label is the entity's weight-averaged implied rating over
+        # its games up to the label game (pre-game rating plus the residual
+        # over the prediction's slope), which carries none of the start.
+        self.start_prior_implied_label = bool(start_prior_implied_label)
         self.start_min_match_count_team_rating = start_min_match_count_team_rating
         self.start_defense_league_ratings = (
             start_league_ratings
@@ -1515,6 +1522,11 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             "start_prior_uncertainty": self._start_prior_uncertainty(),
             "start_prior_stats": stats,
             "start_prior_label_games": self._start_prior_label_game_count(),
+            "start_prior_label_sums": (
+                np.zeros(priors.shape[0], dtype=np.float64)
+                if self.start_prior_implied_label and self._start_prior_column_name
+                else np.empty(0, dtype=np.float64)
+            ),
         }
 
     def _start_prior_label_game_count(self) -> int:
@@ -2669,6 +2681,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         start_prior_games: float = 0.0,
         start_prior_evidence_gain: bool = False,
         start_prior_label_games: int | None = None,
+        start_prior_implied_label: bool = False,
         arithmetic_log_step: bool = False,
         start_newcomer_uncertainty: float = 0.0,
         start_min_match_count_team_rating: int = 2,
@@ -2796,6 +2809,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             start_prior_games=start_prior_games,
             start_prior_evidence_gain=start_prior_evidence_gain,
             start_prior_label_games=start_prior_label_games,
+            start_prior_implied_label=start_prior_implied_label,
             arithmetic_log_step=arithmetic_log_step,
             start_newcomer_uncertainty=start_newcomer_uncertainty,
             start_min_match_count_team_rating=start_min_match_count_team_rating,
@@ -4237,6 +4251,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         off_start_values, def_start_values = self._kernel_start_values(
             kwargs["off_ratings"].shape[0], continuing=owns_state
         )
+        self._resume_prior_label_sums(kwargs, continuing=owns_state)
         result = run_historical_rating_kernel(
             **kwargs,
             off_start_values=off_start_values,
@@ -4346,10 +4361,27 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             self._entity_start_values = (arrays[0], arrays[1])
         return arrays[0], arrays[1]
 
+    def _resume_prior_label_sums(self, kwargs: dict[str, Any], *, continuing: bool) -> None:
+        """The implied-label sums the kernel adds to: the generator's own across
+        fits, fresh for scratch states. An entity that started before its sums
+        were kept holds NaN and never labels."""
+        sums = kwargs.get("start_prior_label_sums")
+        if sums is None or sums.shape[0] == 0:
+            return
+        if not continuing:
+            return
+        sums[:] = np.where(np.asarray(kwargs["off_last_day"]) < 0, 0.0, np.nan)[: sums.shape[0]]
+        saved = getattr(self, "_prior_label_sums", None)
+        if saved is not None:
+            known = min(sums.shape[0], saved.shape[0])
+            sums[:known] = saved[:known]
+        self._prior_label_sums = sums
+
     def _reset_kernel_population_state(self) -> None:
         self._teammate_population = None
         self._population_anchor = None
         self._entity_start_values = None
+        self._prior_label_sums = None
 
     def _confidence_shock(self, extra_values: np.ndarray) -> np.ndarray | None:
         """Per-row confidence reduction: each declared shock's size times its column."""
@@ -7053,6 +7085,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
     def _start_prior_uncertainty(self) -> float:
         if self.start_prior_evidence_gain:
             raise ValueError("The staged rating kernel does not support start_prior_evidence_gain")
+        if self.start_prior_implied_label:
+            raise ValueError("The staged rating kernel does not support start_prior_implied_label")
         return math.nan
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
