@@ -127,16 +127,14 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
     @property
     def hazard_class_shift(self) -> tuple[str, str] | None:
         """(expanded input, shift feature) when a shift feature is declared: the input is class - feature."""
-        if getattr(self, "class_shift_feature", None) is None:
-            return None
-        return HAZARD_CLASS_SHIFTED_FEATURE, self.class_shift_feature
+        if self.class_shift_feature:
+            return HAZARD_CLASS_SHIFTED_FEATURE, self.class_shift_feature
+        return None
 
     def _expansion_count(self) -> int:
-        return (
-            1
-            + int(self.upper_class_feature is not None)
-            + int(getattr(self, "class_shift_feature", None) is not None)
-        )
+        if self.class_shift_feature:
+            return 3 if self.upper_class_feature is not None else 2
+        return 2 if self.upper_class_feature is not None else 1
 
     def _ceilings(self, frame: pd.DataFrame) -> np.ndarray | None:
         if self.upper_class_feature is None:
@@ -161,9 +159,9 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
             frame = X.to_pandas()
         else:
             raise TypeError("DiscreteHazardClassifier requires a named pandas/polars frame")
-        if {HAZARD_CLASS_FEATURE, HAZARD_CLASSES_LEFT_FEATURE, HAZARD_CLASS_SHIFTED_FEATURE} & set(
-            frame.columns
-        ):
+        if {HAZARD_CLASS_FEATURE, HAZARD_CLASSES_LEFT_FEATURE} & set(frame.columns):
+            raise ValueError("Hazard expansion inputs are reserved names")
+        if self.class_shift_feature and HAZARD_CLASS_SHIFTED_FEATURE in frame.columns:
             raise ValueError("Hazard expansion inputs are reserved names")
         return frame
 
@@ -201,10 +199,9 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         if ceilings is not None:
             last = np.clip(ceilings, 0, self._class_count() - 1)
             expanded[HAZARD_CLASSES_LEFT_FEATURE] = (last[rows] - classes).astype(np.float32)
-        shift = getattr(self, "class_shift_feature", None)
-        if shift is not None:
+        if self.class_shift_feature:
             # float64, so a split on it is exactly a split on the feature at each class (lookup export).
-            values = frame[shift].to_numpy(dtype=np.float64)
+            values = frame[self.class_shift_feature].to_numpy(dtype=np.float64)
             expanded[HAZARD_CLASS_SHIFTED_FEATURE] = classes.astype(np.float64) - values[rows]
         return expanded, rows, classes
 
