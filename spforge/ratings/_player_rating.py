@@ -1495,7 +1495,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
     @property
     def _start_prior_column_name(self) -> str | None:
-        if getattr(self, "start_prior_debut_column", None) is not None:
+        if self.start_prior_debut_column is not None:
             return _DEBUT_PRIOR
         return self.start_prior_column
 
@@ -1543,6 +1543,16 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     ) -> dict[str, Any]:
         """Kernel prior arguments; prior stats are indexed by population + 1."""
         stats = np.zeros((len(league_names) + 1, 5), dtype=np.float64)
+        if self.start_prior_keep_level:
+            stats = np.zeros((len(league_names) + 1, 6), dtype=np.float64)
+            stats[:, 5] = 1.0
+        kernel_start_prior_options = (
+            self.start_prior_implied_label,
+            self.start_prior_keep_level,
+            self.start_prior_debut_column is not None,
+        )
+        if any(kernel_start_prior_options):
+            self._require_start_prior_options_supported()
         if not fresh:
             for slot, league in enumerate((None, *league_names)):
                 saved = self.start_rating_generator.prior_stats.get(league)
@@ -1554,13 +1564,15 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             "start_prior_uncertainty": self._start_prior_uncertainty(),
             "start_prior_stats": stats,
             "start_prior_label_games": self._start_prior_label_game_count(),
-            "start_prior_keep_level": bool(getattr(self, "start_prior_keep_level", False)),
             "start_prior_label_sums": (
                 np.zeros(priors.shape[0], dtype=np.float64)
                 if self.start_prior_implied_label and self._start_prior_column_name
                 else np.empty(0, dtype=np.float64)
             ),
         }
+
+    def _require_start_prior_options_supported(self) -> None:
+        """The start-prior options run in this kernel; a kernel without them refuses."""
 
     def _start_prior_label_game_count(self) -> int:
         if not self._start_prior_column_name:
@@ -7144,13 +7156,13 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
     def _start_prior_uncertainty(self) -> float:
         if self.start_prior_evidence_gain:
             raise ValueError("The staged rating kernel does not support start_prior_evidence_gain")
-        if self.start_prior_implied_label:
-            raise ValueError("The staged rating kernel does not support start_prior_implied_label")
-        if getattr(self, "start_prior_debut_column", None) is not None:
-            raise ValueError("The staged rating kernel does not support start_prior_debut_column")
-        if getattr(self, "start_prior_keep_level", False):
-            raise ValueError("The staged rating kernel does not support start_prior_keep_level")
         return math.nan
+
+    def _require_start_prior_options_supported(self) -> None:
+        raise ValueError(
+            "The staged rating kernel does not support start_prior_implied_label, "
+            "start_prior_debut_column or start_prior_keep_level"
+        )
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
         self._require_no_team_entity("the staged rating kernel")
