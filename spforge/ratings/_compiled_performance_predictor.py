@@ -922,6 +922,7 @@ def run_staged_historical_rating_kernel(
         np.asarray(kwargs["start_prior_gain_ratios"], dtype=np.float64),
         np.asarray(kwargs["start_prior_stats"], dtype=np.float64),
         int(kwargs["start_prior_label_games"]),
+        False,
         np.asarray(kwargs["performance"], dtype=np.float64),
         np.asarray(kwargs["performance_valid"], dtype=np.bool_),
         np.asarray(kwargs["participation_weight"], dtype=np.float64),
@@ -1374,6 +1375,7 @@ def run_weighted_mse_loss_kernel(
     start_prior_gain_ratios: np.ndarray,
     start_prior_stats: np.ndarray,
     start_prior_label_games: int,
+    start_prior_label_sums: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1424,6 +1426,7 @@ def run_weighted_mse_loss_kernel(
     arithmetic_log_step: bool,
     start_newcomer_uncertainty: float,
     start_prior_uncertainty: float = math.nan,
+    start_prior_keep_level: bool = False,
     confidence_value_denom: float,
     confidence_weight: float,
     confidence_max_days: float,
@@ -1512,6 +1515,8 @@ def run_weighted_mse_loss_kernel(
         start_prior_gain_ratios,
         start_prior_stats,
         start_prior_label_games,
+        start_prior_keep_level,
+        start_prior_label_sums,
         _read_only(performance),
         _read_only(performance_valid),
         _read_only(participation_weight),
@@ -1635,6 +1640,7 @@ def run_historical_rating_kernel(
     start_prior_gain_ratios: np.ndarray,
     start_prior_stats: np.ndarray,
     start_prior_label_games: int,
+    start_prior_label_sums: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -1685,6 +1691,7 @@ def run_historical_rating_kernel(
     arithmetic_log_step: bool,
     start_newcomer_uncertainty: float,
     start_prior_uncertainty: float = math.nan,
+    start_prior_keep_level: bool = False,
     confidence_value_denom: float,
     confidence_weight: float,
     confidence_max_days: float,
@@ -1801,6 +1808,8 @@ def run_historical_rating_kernel(
         start_prior_gain_ratios,
         start_prior_stats,
         start_prior_label_games,
+        start_prior_keep_level,
+        start_prior_label_sums,
         _read_only(performance),
         _read_only(performance_valid),
         _read_only(participation_weight),
@@ -2136,6 +2145,8 @@ def _run_weighted_mse_direct_kernel(
     start_prior_gain_ratios: np.ndarray,
     start_prior_stats: np.ndarray,
     start_prior_label_games: int,
+    start_prior_keep_level: bool,
+    start_prior_label_sums: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -2307,6 +2318,9 @@ def _run_weighted_mse_direct_kernel(
                 rating_update_relation_mode_id,
                 use_off_def_split,
             )
+            settled_label_games = (
+                0 if start_prior_label_sums.shape[0] > 0 else start_prior_label_games
+            )
             _apply_player_rating_updates(
                 off_ratings,
                 def_ratings,
@@ -2344,8 +2358,18 @@ def _run_weighted_mse_direct_kernel(
                 player_start_priors,
                 start_prior_gain_ratios,
                 start_prior_stats,
-                start_prior_label_games,
+                settled_label_games,
                 use_off_def_split,
+            )
+            _record_implied_prior_labels(
+                pending_player_indices[:pending_position],
+                player_league_indices,
+                off_games,
+                off_entry_weight,
+                player_start_priors,
+                start_prior_stats,
+                start_prior_label_games,
+                start_prior_label_sums,
             )
             if match_day_numbers[match_index] != cached_start_day:
                 _apply_population_anchor(
@@ -2396,6 +2420,7 @@ def _run_weighted_mse_direct_kernel(
             player_defense_start_ratings,
             player_start_priors,
             pool_prior_stats,
+            start_prior_keep_level,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -2435,6 +2460,7 @@ def _run_weighted_mse_direct_kernel(
             player_defense_start_ratings,
             player_start_priors,
             pool_prior_stats,
+            start_prior_keep_level,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -2723,6 +2749,8 @@ def _run_weighted_mse_direct_kernel(
             arithmetic_log_step,
             entry_uncertainty,
             off_entry_weight,
+            player_start_priors,
+            start_prior_label_sums,
             confidence_value_denom,
             confidence_weight,
             pending_player_indices,
@@ -2796,6 +2824,8 @@ def _run_weighted_mse_direct_kernel(
             arithmetic_log_step,
             entry_uncertainty,
             off_entry_weight,
+            player_start_priors,
+            start_prior_label_sums,
             confidence_value_denom,
             confidence_weight,
             pending_player_indices,
@@ -2835,6 +2865,7 @@ def _run_weighted_mse_direct_kernel(
             rating_update_relation_mode_id,
             use_off_def_split,
         )
+        settled_label_games = 0 if start_prior_label_sums.shape[0] > 0 else start_prior_label_games
         _apply_player_rating_updates(
             off_ratings,
             def_ratings,
@@ -2872,8 +2903,18 @@ def _run_weighted_mse_direct_kernel(
             player_start_priors,
             start_prior_gain_ratios,
             start_prior_stats,
-            start_prior_label_games,
+            settled_label_games,
             use_off_def_split,
+        )
+        _record_implied_prior_labels(
+            pending_player_indices[:pending_position],
+            player_league_indices,
+            off_games,
+            off_entry_weight,
+            player_start_priors,
+            start_prior_stats,
+            start_prior_label_games,
+            start_prior_label_sums,
         )
         _apply_population_anchor(
             population_anchor,
@@ -3006,6 +3047,8 @@ def _accumulate_side_weighted_mse(
     arithmetic_log_step: bool,
     entry_uncertainty: np.ndarray,
     off_entry_weight: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_label_sums: np.ndarray,
     confidence_value_denom: float,
     confidence_weight: float,
     pending_player_indices: np.ndarray,
@@ -3233,6 +3276,18 @@ def _accumulate_side_weighted_mse(
                 and participation_weight[occurrence_index] > 0.0
             ):
                 off_confidence_weight = participation_weight[occurrence_index]
+            _add_prior_label_evidence(
+                start_prior_label_sums,
+                player_start_priors,
+                player_index,
+                off_pre,
+                performance[occurrence_index],
+                pred_off,
+                pred_off_score,
+                target_model_id,
+                zero_inflated_probability,
+                off_confidence_weight,
+            )
 
         def_change = 0.0
         def_confidence_weight = 0.0
@@ -3309,6 +3364,8 @@ def _run_weighted_mse_loss_kernel(
     start_prior_gain_ratios: np.ndarray,
     start_prior_stats: np.ndarray,
     start_prior_label_games: int,
+    start_prior_keep_level: bool,
+    start_prior_label_sums: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -3427,6 +3484,8 @@ def _run_weighted_mse_loss_kernel(
         start_prior_gain_ratios,
         start_prior_stats,
         start_prior_label_games,
+        start_prior_keep_level,
+        start_prior_label_sums,
         performance,
         performance_valid,
         participation_weight,
@@ -3869,6 +3928,7 @@ def _initialize_side_start_ratings(
     player_defense_start_ratings: np.ndarray,
     player_start_priors: np.ndarray,
     start_prior_stats: np.ndarray,
+    start_prior_keep_level: bool,
     off_ratings: np.ndarray,
     def_ratings: np.ndarray,
     off_last_day: np.ndarray,
@@ -3938,11 +3998,18 @@ def _initialize_side_start_ratings(
                     off_start_values,
                 )
             offense_start_rating = cached_offense_start_ratings[cache_index]
-            prior_start = _learned_prior_start(
-                start_prior_stats, cache_index, player_start_priors[player_index]
-            )
-            if math.isfinite(prior_start):
-                offense_start_rating = prior_start
+            if start_prior_keep_level:
+                prior_shift = _learned_prior_shift(
+                    start_prior_stats, cache_index, player_start_priors[player_index]
+                )
+                if math.isfinite(prior_shift):
+                    offense_start_rating += prior_shift
+            else:
+                prior_start = _learned_prior_start(
+                    start_prior_stats, cache_index, player_start_priors[player_index]
+                )
+                if math.isfinite(prior_start):
+                    offense_start_rating = prior_start
             if start_experience_offsets.shape[1] > 0:
                 offense_start_rating += start_experience_offsets[cache_index, 0]
             off_ratings[player_index] = offense_start_rating
@@ -4613,6 +4680,8 @@ def _queue_side_updates(
     arithmetic_log_step: bool,
     entry_uncertainty: np.ndarray,
     off_entry_weight: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_label_sums: np.ndarray,
     confidence_value_denom: float,
     confidence_weight: float,
     pending_player_indices: np.ndarray,
@@ -4818,6 +4887,18 @@ def _queue_side_updates(
                 and participation_weight[occurrence_index] > 0.0
             ):
                 off_confidence_weight = participation_weight[occurrence_index]
+            _add_prior_label_evidence(
+                start_prior_label_sums,
+                player_start_priors,
+                player_index,
+                off_pre,
+                performance[occurrence_index],
+                pred_off,
+                pred_off_score,
+                target_model_id,
+                zero_inflated_probability,
+                off_confidence_weight,
+            )
 
         def_change = 0.0
         def_confidence_weight = 0.0
@@ -5286,6 +5367,7 @@ def _run_staged_historical_rating_kernel(
     start_prior_gain_ratios: np.ndarray,
     start_prior_stats: np.ndarray,
     start_prior_label_games: int,
+    start_prior_keep_level: bool,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -5512,6 +5594,7 @@ def _run_staged_historical_rating_kernel(
                 player_defense_start_ratings,
                 player_start_priors,
                 pool_prior_stats,
+                start_prior_keep_level,
                 off_ratings,
                 def_ratings,
                 off_last_day,
@@ -6248,6 +6331,8 @@ def _run_historical_rating_kernel(
     start_prior_gain_ratios: np.ndarray,
     start_prior_stats: np.ndarray,
     start_prior_label_games: int,
+    start_prior_keep_level: bool,
+    start_prior_label_sums: np.ndarray,
     performance: np.ndarray,
     performance_valid: np.ndarray,
     participation_weight: np.ndarray,
@@ -6473,6 +6558,9 @@ def _run_historical_rating_kernel(
                 rating_update_relation_mode_id,
                 use_off_def_split,
             )
+            settled_label_games = (
+                0 if start_prior_label_sums.shape[0] > 0 else start_prior_label_games
+            )
             _apply_player_rating_updates(
                 off_ratings,
                 def_ratings,
@@ -6510,8 +6598,18 @@ def _run_historical_rating_kernel(
                 player_start_priors,
                 start_prior_gain_ratios,
                 start_prior_stats,
-                start_prior_label_games,
+                settled_label_games,
                 use_off_def_split,
+            )
+            _record_implied_prior_labels(
+                pending_player_indices[:pending_position],
+                player_league_indices,
+                off_games,
+                off_entry_weight,
+                player_start_priors,
+                start_prior_stats,
+                start_prior_label_games,
+                start_prior_label_sums,
             )
             _apply_team_entity_updates(
                 team_entity_values,
@@ -6584,6 +6682,7 @@ def _run_historical_rating_kernel(
             player_defense_start_ratings,
             player_start_priors,
             pool_prior_stats,
+            start_prior_keep_level,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -6623,6 +6722,7 @@ def _run_historical_rating_kernel(
             player_defense_start_ratings,
             player_start_priors,
             pool_prior_stats,
+            start_prior_keep_level,
             off_ratings,
             def_ratings,
             off_last_day,
@@ -6950,6 +7050,8 @@ def _run_historical_rating_kernel(
             arithmetic_log_step,
             entry_uncertainty,
             off_entry_weight,
+            player_start_priors,
+            start_prior_label_sums,
             confidence_value_denom,
             confidence_weight,
             pending_player_indices,
@@ -7026,6 +7128,8 @@ def _run_historical_rating_kernel(
             arithmetic_log_step,
             entry_uncertainty,
             off_entry_weight,
+            player_start_priors,
+            start_prior_label_sums,
             confidence_value_denom,
             confidence_weight,
             pending_player_indices,
@@ -7120,6 +7224,7 @@ def _run_historical_rating_kernel(
             rating_update_relation_mode_id,
             use_off_def_split,
         )
+        settled_label_games = 0 if start_prior_label_sums.shape[0] > 0 else start_prior_label_games
         _apply_player_rating_updates(
             off_ratings,
             def_ratings,
@@ -7157,8 +7262,18 @@ def _run_historical_rating_kernel(
             player_start_priors,
             start_prior_gain_ratios,
             start_prior_stats,
-            start_prior_label_games,
+            settled_label_games,
             use_off_def_split,
+        )
+        _record_implied_prior_labels(
+            pending_player_indices[:pending_position],
+            player_league_indices,
+            off_games,
+            off_entry_weight,
+            player_start_priors,
+            start_prior_stats,
+            start_prior_label_games,
+            start_prior_label_sums,
         )
         _apply_team_entity_updates(
             team_entity_values,
@@ -7804,6 +7919,58 @@ def _learned_prior_start(start_prior_stats: np.ndarray, slot: int, prior: float)
 
 
 @njit(cache=True)
+def _learned_prior_shift(start_prior_stats: np.ndarray, slot: int, prior: float) -> float:
+    """The least-squares slope of earlier prior-started entities' settled
+    ratings on their prior times this prior's distance from their mean prior:
+    how far the prior moves the population's start; NaN without a prior or
+    before enough pairs."""
+    if not math.isfinite(prior) or slot >= start_prior_stats.shape[0]:
+        return math.nan
+    count = start_prior_stats[slot, 0]
+    if count < _MIN_PRIOR_START_PAIRS:
+        return math.nan
+    sum_x = start_prior_stats[slot, 1]
+    sum_y = start_prior_stats[slot, 2]
+    spread = count * start_prior_stats[slot, 3] - sum_x * sum_x
+    if spread <= 1e-12 * count * count:
+        return 0.0
+    slope = (count * start_prior_stats[slot, 4] - sum_x * sum_y) / spread
+    return slope * (prior - sum_x / count)
+
+
+@njit(cache=True)
+def _add_prior_label_evidence(
+    start_prior_label_sums: np.ndarray,
+    player_start_priors: np.ndarray,
+    player_index: int,
+    rating: float,
+    target: float,
+    prediction: float,
+    score: float,
+    target_model_id: int,
+    zero_probability: float,
+    weight: float,
+) -> None:
+    """Add one game's weighted implied rating of a prior-started entity.
+
+    The implied rating is the pre-game rating plus the residual over the
+    prediction's slope in the score, the score the game alone would give it.
+    """
+    if (
+        start_prior_label_sums.shape[0] == 0
+        or player_index >= start_prior_label_sums.shape[0]
+        or player_index >= player_start_priors.shape[0]
+        or not math.isfinite(player_start_priors[player_index])
+        or not (math.isfinite(weight) and weight > 0.0)
+    ):
+        return
+    slope = _prediction_derivative_from_score(score, prediction, target_model_id, zero_probability)
+    if not slope > 0.0:
+        return
+    start_prior_label_sums[player_index] += weight * (rating + (target - prediction) / slope)
+
+
+@njit(cache=True)
 def _record_settled_prior_entities(
     player_indices: np.ndarray,
     player_league_indices: np.ndarray,
@@ -7832,6 +7999,52 @@ def _record_settled_prior_entities(
         start_prior_stats[slot, 2] += rating
         start_prior_stats[slot, 3] += prior * prior
         start_prior_stats[slot, 4] += prior * rating
+
+
+@njit(cache=True)
+def _record_implied_prior_labels(
+    player_indices: np.ndarray,
+    player_league_indices: np.ndarray,
+    games: np.ndarray,
+    off_entry_weight: np.ndarray,
+    player_start_priors: np.ndarray,
+    start_prior_stats: np.ndarray,
+    start_prior_label_games: int,
+    start_prior_label_sums: np.ndarray,
+) -> None:
+    """Add (prior, implied label) of each prior-started entity that just reached its label game.
+
+    With ``start_prior_label_sums`` (empty when off) the label is the entity's
+    weight-averaged implied rating over its games up to the label game, not its
+    rating there: a rating with a large prior strength still holds mostly its
+    start at any horizon, so regressing that rating on the prior learns little.
+    """
+    if start_prior_label_sums.shape[0] == 0 or start_prior_label_games <= 0:
+        return
+    for update_index in range(player_indices.shape[0]):
+        state_index = player_indices[update_index]
+        if (
+            state_index >= player_start_priors.shape[0]
+            or state_index >= start_prior_label_sums.shape[0]
+        ):
+            continue
+        prior = player_start_priors[state_index]
+        if not math.isfinite(prior) or int(games[state_index]) != start_prior_label_games:
+            continue
+        slot = player_league_indices[state_index] + 1
+        if slot >= start_prior_stats.shape[0]:
+            continue
+        weight = off_entry_weight[state_index]
+        if not (math.isfinite(weight) and weight > 0.0):
+            continue
+        label = start_prior_label_sums[state_index] / weight
+        if not math.isfinite(label):
+            continue
+        start_prior_stats[slot, 0] += 1.0
+        start_prior_stats[slot, 1] += prior
+        start_prior_stats[slot, 2] += label
+        start_prior_stats[slot, 3] += prior * prior
+        start_prior_stats[slot, 4] += prior * label
 
 
 @njit(cache=True)
