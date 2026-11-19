@@ -2163,7 +2163,16 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             self._with_start_population(df), realized=False
         )
         match_df = self._create_match_df(df)
-        future_generator = copy.deepcopy(self)
+        # The future kernel runs on a discarded copy and writes nothing back.
+        # It only reads the start-rating generators and never reads the public
+        # rating views, so the copy shares them: they are most of a copy's cost.
+        shared = (
+            self.start_rating_generator,
+            self.defense_start_rating_generator,
+            self._player_off_ratings,
+            self._player_def_ratings,
+        )
+        future_generator = copy.deepcopy(self, {id(value): value for value in shared})
         future_generator._rating_reversion_future_inference = True
         ratings = future_generator._calculate_ratings_encoded(match_df)
         player_id_column = self.column_names.player_id
@@ -6156,7 +6165,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **start_kwargs,
             **self._rating_update_propagation_kwargs(),
         )
-        self._store_population_first_days(state_league_names, start_kwargs)
 
         out = {
             cn.player_id: [],
@@ -6206,8 +6214,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     float(kernel_result.pre_off_confidence[output_index])
                 )
 
-        self._sync_array_ratings_to_public()
-        self._sync_start_generator_from_array_state()
         return pl.DataFrame(out, strict=False)
 
     def _sync_start_generator_from_array_state(self) -> None:
