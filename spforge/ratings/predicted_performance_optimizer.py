@@ -115,6 +115,7 @@ class PredictedPerformanceOptimizer:
         replay_workers: int | None = None,
         backtrack_infeasible: bool = False,
         unclipped_search_start: bool = False,
+        center_column_terms: bool = False,
     ):
         """``replay_workers`` threads evaluate a finite-difference gradient's
         replays concurrently, each on its own copy of the working generator
@@ -137,7 +138,16 @@ class PredictedPerformanceOptimizer:
         a term that pushed a whole group past it (a share rating's
         offensive-line term, every lineman predicted 0 against an observed
         0.00008) gets almost no correction and the search, on a loss that is
-        flat there, keeps it."""
+        flat there, keeps it.
+
+        ``center_column_terms`` (per configuration; off reproduces the earlier
+        output): a free term read from a row column is centered at its weighted
+        mean on the replayed fit rows while the fit searches, as the terms
+        computed from the rating state always are, and the fitted result folds
+        the center into its intercept. In a rating without an intercept (a log
+        target) an uncentered column term with a large mean (a log rate) moves
+        every expectation's level with its coefficient, which the ratings own,
+        so the replayed fit holds it near zero."""
         if loss not in {"weighted_mse", "binomial"}:
             raise ValueError("loss must be 'weighted_mse' or 'binomial'")
         self.rating_generator = rating_generator
@@ -151,6 +161,7 @@ class PredictedPerformanceOptimizer:
         self.sample_target = sample_target
         self.backtrack_infeasible = bool(backtrack_infeasible)
         self.unclipped_search_start = bool(unclipped_search_start)
+        self.center_column_terms = bool(center_column_terms)
         self.replay_workers = int(
             replay_workers if replay_workers is not None else (os.cpu_count() or 1)
         )
@@ -276,6 +287,7 @@ class PredictedPerformanceOptimizer:
             prepared_sample_input=prepared_sample_input,
             predictor=predictor,
             free_coefficient_indices=free_coefficient_indices,
+            center_column_terms=self.center_column_terms,
         )
         # The given intercept is on the raw terms (a fitted result folds these
         # centers into its intercept). A held intercept moves by
@@ -494,6 +506,7 @@ class PredictedPerformanceOptimizer:
         prepared_sample_input: Any,
         predictor: PerformancePredictor,
         free_coefficient_indices: np.ndarray,
+        center_column_terms: bool = False,
     ) -> tuple[str, ...]:
         """Center the fitted terms the calibration fit could not: those computed from ratings.
 
@@ -514,7 +527,8 @@ class PredictedPerformanceOptimizer:
         missing = [
             index
             for index in free_coefficient_indices
-            if names[index] in _RATING_STATE_TERMS and names[index] not in predictor.feature_centers
+            if (center_column_terms or names[index] in _RATING_STATE_TERMS)
+            and names[index] not in predictor.feature_centers
         ]
         if not missing:
             return ()
