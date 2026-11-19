@@ -1189,7 +1189,9 @@ def _opponent_context_performance(
                 zero_inflated_probability,
             )
             if not math.isfinite(prediction):
-                raise ValueError("Opponent context response must be finite for positive exposure")
+                raise NonFiniteRatingStateError(
+                    "Opponent context response must be finite for positive exposure"
+                )
             numerator += weight * prediction
             denominator += weight
     if denominator <= 0.0:
@@ -1198,7 +1200,7 @@ def _opponent_context_performance(
         # context population. Historical zero-exposure counterfactuals are valid.
         return math.nan
     if not math.isfinite(numerator) or not math.isfinite(denominator):
-        raise ValueError("Opponent context weighted response must be finite")
+        raise NonFiniteRatingStateError("Opponent context weighted response must be finite")
     return numerator / denominator
 
 
@@ -1242,13 +1244,15 @@ def _opponent_observed_response_performance(
                 zero_inflated_probability,
             )
             if not math.isfinite(prediction):
-                raise ValueError("Observed attacking response must be finite for positive exposure")
+                raise NonFiniteRatingStateError(
+                    "Observed attacking response must be finite for positive exposure"
+                )
             numerator += weight * prediction
             denominator += weight
     if denominator <= 0.0:
         return math.nan
     if not math.isfinite(numerator) or not math.isfinite(denominator):
-        raise ValueError("Observed attacking weighted response must be finite")
+        raise NonFiniteRatingStateError("Observed attacking weighted response must be finite")
     return numerator / denominator
 
 
@@ -2983,7 +2987,7 @@ def _opponent_side_prediction_mixture(
             zero_inflated_probability,
         )
         if not math.isfinite(prediction):
-            raise ValueError("Team-mixture forecast must be finite")
+            raise NonFiniteRatingStateError("Team-mixture forecast must be finite")
         weighted_prediction += weight * prediction
         total_weight += weight
     if total_weight <= 0.0:
@@ -5119,6 +5123,15 @@ class NonPositiveLogPredictionError(ValueError):
 
 class UnboundedLogitStepError(ValueError):
     """A target-space logistic step reached a share of 0 or 1 (an infinite log-odds)."""
+
+
+class NonFiniteRatingStateError(ValueError):
+    """A prediction from the rating state is not finite: the replayed ratings diverged.
+
+    Coefficients whose replay feeds itself (a fitted term that lowers a side's
+    expectation as its own ratings rise) drive ratings without bound until a
+    prediction overflows; they are infeasible, like a log-link underflow.
+    """
 
 
 @njit(cache=True)

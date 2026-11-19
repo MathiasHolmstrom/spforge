@@ -14,7 +14,10 @@ from narwhals.typing import IntoFrameT
 from scipy.optimize import minimize
 from threadpoolctl import threadpool_limits
 
-from spforge.ratings._compiled_performance_predictor import NonPositiveLogPredictionError
+from spforge.ratings._compiled_performance_predictor import (
+    NonFiniteRatingStateError,
+    NonPositiveLogPredictionError,
+)
 from spforge.ratings._player_rating import PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES
 from spforge.ratings.performance_calibration import PerformancePredictorFittedState
 from spforge.ratings.player_performance_predictor import (
@@ -120,7 +123,8 @@ class PredictedPerformanceOptimizer:
 
         ``backtrack_infeasible`` (correctness fix, per configuration; off
         reproduces the earlier output): coefficients whose replay has no finite
-        loss (a log-link prediction at or below zero) score a finite value above
+        loss (a log-link prediction at or below zero, or ratings that diverge
+        until a prediction is not finite) score a finite value above
         the start for the search instead of infinity, so L-BFGS-B's line search
         backtracks from them instead of stopping at its start, where every
         replay-fitted term would keep its seed.
@@ -362,7 +366,7 @@ class PredictedPerformanceOptimizer:
                     coefficient_values=resolved_coefficients,
                     intercept=resolved_intercept,
                 )
-            except NonPositiveLogPredictionError:
+            except (NonPositiveLogPredictionError, NonFiniteRatingStateError):
                 loss = math.inf
             if self.l2_penalty:
                 loss += self.l2_penalty * float(
