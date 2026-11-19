@@ -704,14 +704,18 @@ class PredictedPerformanceOptimizer:
         intercept: float,
     ) -> float:
         """The loss of a complete chronological replay with these coefficients steering every update."""
-        if self.loss == "weighted_mse":
+        # The fused weighted-MSE kernel has no team entity: with one, the loss
+        # is read from the generic replay's samples, as the binomial loss is.
+        if self.loss == "weighted_mse" and not getattr(
+            working_generator, "team_entity_enabled", False
+        ):
             return self._evaluate_prepared_weighted_mse_loss(
                 working_generator=working_generator,
                 prepared_sample_input=prepared_sample_input,
                 coefficient_values=coefficient_values,
                 intercept=intercept,
             )
-        # The binomial loss reads the samples' predictions, targets and
+        # The loss reads the samples' predictions, targets and
         # weights only, so the replay skips the batch's feature matrix.
         self._install_pass_coefficients(
             working_generator,
@@ -729,6 +733,10 @@ class PredictedPerformanceOptimizer:
         )
         if not targets.size:
             raise ValueError("No predicted performance samples were collected")
+        if self.loss == "weighted_mse":
+            error = predictions - targets
+            weight_sum = float(np.sum(weights))
+            return float(np.sum(weights * error * error) / weight_sum) if weight_sum else math.inf
         return self._binomial_loss(predictions, targets, weights)
 
     def _evaluate_prepared_weighted_mse_loss(
