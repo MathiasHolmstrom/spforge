@@ -217,6 +217,25 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[pl.DataFrame], pl.DataFra
         ),
         True,
     ),
+    "player_start_prior_debut": (
+        _player_rating(
+            {"start_rating_group": "group"},
+            start_prior_column="prior",
+            start_prior_label_games=2,
+            start_prior_implied_label=True,
+            start_prior_debut_column="debut",
+            start_prior_debut_start_month=1,
+        ),
+        lambda f: f.with_columns(
+            prior=pl.col("player").replace_strict(
+                {"a1": 0.7, "a2": 0.4, "b1": 0.2, "b2": 0.5, "rookie": 0.9, "fresh": 0.1},
+                default=None,
+                return_dtype=pl.Float64,
+            ),
+            debut=pl.col("player").replace_strict({"a1": 2020, "b2": 2020}, default=2021, return_dtype=pl.Int64),
+        ),
+        True,
+    ),
     "team_rating": (_team_rating, _team_rows, True),
     "lag": (
         lambda: LagTransformer(features=["perf"], lag_length=2, granularity=["player"]),

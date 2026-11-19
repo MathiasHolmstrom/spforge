@@ -2312,6 +2312,7 @@ def _run_weighted_mse_direct_kernel(
                 rating_update_relation_mode_id,
                 use_off_def_split,
             )
+            settled_label_games = 0 if start_prior_label_sums.shape[0] > 0 else start_prior_label_games
             _apply_player_rating_updates(
                 off_ratings,
                 def_ratings,
@@ -2349,7 +2350,7 @@ def _run_weighted_mse_direct_kernel(
                 player_start_priors,
                 start_prior_gain_ratios,
                 start_prior_stats,
-                0 if start_prior_label_sums.shape[0] > 0 else start_prior_label_games,
+                settled_label_games,
                 use_off_def_split,
             )
             _record_implied_prior_labels(
@@ -2854,6 +2855,7 @@ def _run_weighted_mse_direct_kernel(
             rating_update_relation_mode_id,
             use_off_def_split,
         )
+        settled_label_games = 0 if start_prior_label_sums.shape[0] > 0 else start_prior_label_games
         _apply_player_rating_updates(
             off_ratings,
             def_ratings,
@@ -2891,7 +2893,7 @@ def _run_weighted_mse_direct_kernel(
             player_start_priors,
             start_prior_gain_ratios,
             start_prior_stats,
-            0 if start_prior_label_sums.shape[0] > 0 else start_prior_label_games,
+            settled_label_games,
             use_off_def_split,
         )
         _record_implied_prior_labels(
@@ -6533,6 +6535,7 @@ def _run_historical_rating_kernel(
                 rating_update_relation_mode_id,
                 use_off_def_split,
             )
+            settled_label_games = 0 if start_prior_label_sums.shape[0] > 0 else start_prior_label_games
             _apply_player_rating_updates(
                 off_ratings,
                 def_ratings,
@@ -6570,7 +6573,7 @@ def _run_historical_rating_kernel(
                 player_start_priors,
                 start_prior_gain_ratios,
                 start_prior_stats,
-                0 if start_prior_label_sums.shape[0] > 0 else start_prior_label_games,
+                settled_label_games,
                 use_off_def_split,
             )
             _record_implied_prior_labels(
@@ -7194,6 +7197,7 @@ def _run_historical_rating_kernel(
             rating_update_relation_mode_id,
             use_off_def_split,
         )
+        settled_label_games = 0 if start_prior_label_sums.shape[0] > 0 else start_prior_label_games
         _apply_player_rating_updates(
             off_ratings,
             def_ratings,
@@ -7231,7 +7235,7 @@ def _run_historical_rating_kernel(
             player_start_priors,
             start_prior_gain_ratios,
             start_prior_stats,
-            0 if start_prior_label_sums.shape[0] > 0 else start_prior_label_games,
+            settled_label_games,
             use_off_def_split,
         )
         _record_implied_prior_labels(

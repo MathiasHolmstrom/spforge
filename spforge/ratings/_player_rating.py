@@ -120,6 +120,7 @@ _FLAG_MAPPING_FIXED_POINT_TOLERANCE = 1e-4
 _FLAG_MAPPING_TERM = "__spforge_flag_newcomer_term__"
 _FLAG_MAPPING_ROW = "__spforge_flag_mapping_row__"
 _REVERSION_PERIOD = "__spforge_reversion_period__"
+_DEBUT_PRIOR = "__spforge_debut_start_prior__"
 _MAX_PRIOR_GAIN_GAMES = 1000
 
 _MIN_CALIBRATION_SAMPLES = 100
@@ -626,6 +627,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         start_prior_evidence_gain: bool = False,
         start_prior_label_games: int | None = None,
         start_prior_implied_label: bool = False,
+        start_prior_debut_column: str | None = None,
+        start_prior_debut_start_month: int | None = None,
         arithmetic_log_step: bool = False,
         start_newcomer_uncertainty: float = 0.0,
         start_min_match_count_team_rating: int = 2,
@@ -737,6 +740,21 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # its games up to the label game (pre-game rating plus the residual
         # over the prediction's slope), which carries none of the start.
         self.start_prior_implied_label = bool(start_prior_implied_label)
+        # A row column with the season the entity debuted in (structural
+        # eligibility). Set, the prior holds only on rows of that season or
+        # before: an entity first seen after its debut season has history the
+        # rating never saw, so it neither starts from the prior nor labels it.
+        # Seasons start in start_prior_debut_start_month (year - (month < it)).
+        self.start_prior_debut_column = start_prior_debut_column
+        self.start_prior_debut_start_month = start_prior_debut_start_month
+        if (start_prior_debut_column is None) != (start_prior_debut_start_month is None):
+            raise ValueError(
+                "start_prior_debut_column and start_prior_debut_start_month are set together"
+            )
+        if start_prior_debut_start_month is not None and not 1 <= int(start_prior_debut_start_month) <= 12:
+            raise ValueError("start_prior_debut_start_month must be a month (1-12)")
+        if start_prior_debut_column is not None and start_prior_column is None:
+            raise ValueError("start_prior_debut_column requires start_prior_column")
         self.start_min_match_count_team_rating = start_min_match_count_team_rating
         self.start_defense_league_ratings = (
             start_league_ratings
@@ -1465,6 +1483,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
     @property
     def _start_prior_column_name(self) -> str | None:
+        if getattr(self, "start_prior_debut_column", None) is not None:
+            return _DEBUT_PRIOR
         return self.start_prior_column
 
     def _encoded_player_start_priors(
@@ -1591,6 +1611,25 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
     def _with_start_population(self, df: pl.DataFrame) -> pl.DataFrame:
         cn = self.column_names
+        debut = getattr(self, "start_prior_debut_column", None)
+        if (
+            debut is not None
+            and _DEBUT_PRIOR not in df.columns
+            and debut in df.columns
+            and self.start_prior_column in df.columns
+        ):
+            date = pl.col(cn.start_date)
+            if df.schema[cn.start_date] == pl.String:
+                date = date.str.to_datetime(strict=True)
+            season = date.dt.year().cast(pl.Int64) - (
+                date.dt.month() < int(self.start_prior_debut_start_month)
+            ).cast(pl.Int64)
+            df = df.with_columns(
+                pl.when(season <= pl.col(debut).cast(pl.Int64))
+                .then(pl.col(self.start_prior_column).cast(pl.Float64))
+                .otherwise(None)
+                .alias(_DEBUT_PRIOR)
+            )
         month = getattr(self, "rating_reversion_period_start_month", None)
         if month is not None and _REVERSION_PERIOD not in df.columns:
             date = pl.col(cn.start_date)
@@ -2079,7 +2118,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         """Remove internal scaled columns before returning."""
         cols_to_drop = [
             c
-            for c in [_SCALED_PW, _SCALED_PPW, _SCALED_DPW, _SCALED_PDPW, _OFF_PRIOR]
+            for c in [_SCALED_PW, _SCALED_PPW, _SCALED_DPW, _SCALED_PDPW, _OFF_PRIOR, _DEBUT_PRIOR]
             if c in df.columns
         ]
         if cols_to_drop:
@@ -2682,6 +2721,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         start_prior_evidence_gain: bool = False,
         start_prior_label_games: int | None = None,
         start_prior_implied_label: bool = False,
+        start_prior_debut_column: str | None = None,
+        start_prior_debut_start_month: int | None = None,
         arithmetic_log_step: bool = False,
         start_newcomer_uncertainty: float = 0.0,
         start_min_match_count_team_rating: int = 2,
@@ -2810,6 +2851,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             start_prior_evidence_gain=start_prior_evidence_gain,
             start_prior_label_games=start_prior_label_games,
             start_prior_implied_label=start_prior_implied_label,
+            start_prior_debut_column=start_prior_debut_column,
+            start_prior_debut_start_month=start_prior_debut_start_month,
             arithmetic_log_step=arithmetic_log_step,
             start_newcomer_uncertainty=start_newcomer_uncertainty,
             start_min_match_count_team_rating=start_min_match_count_team_rating,
@@ -3192,7 +3235,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 cn.projected_defense_participation_weight,
                 cn.position,
                 getattr(cn, "start_rating_group", None),
-                self._start_prior_column_name,
+                self.start_prior_column,
+                getattr(self, "start_prior_debut_column", None),
                 self.defense_position_group_column,
                 self.rating_reversion_period_column
                 if self.rating_reversion_enabled
@@ -7087,6 +7131,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             raise ValueError("The staged rating kernel does not support start_prior_evidence_gain")
         if self.start_prior_implied_label:
             raise ValueError("The staged rating kernel does not support start_prior_implied_label")
+        if getattr(self, "start_prior_debut_column", None) is not None:
+            raise ValueError("The staged rating kernel does not support start_prior_debut_column")
         return math.nan
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
