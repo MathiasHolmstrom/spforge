@@ -719,6 +719,64 @@ def _team_entity_side_change(
 
 
 @njit(cache=True)
+def _defense_team_entity_side_change(
+    side: int,
+    output_start: int,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    side_team_entity: np.ndarray,
+    defense_performance: np.ndarray,
+    defense_performance_valid: np.ndarray,
+    defense_weight: np.ndarray,
+    team_defense_performance: float,
+    team_mean_defense_performance: float,
+    out_pred_def: np.ndarray,
+    target_model_id: int,
+    zero_inflated_probability: float,
+    weights: np.ndarray,
+    prior_strength: float,
+) -> tuple[int, float, float]:
+    """The defense team component's precision step from its defenders' weighted working residual.
+
+    Each defender's observation is the one his own defense step reads (the
+    side's defense performance plus his deviation from the side's mean),
+    against the defense prediction that already holds the component. A match
+    of total defense weight W moves the component W / (accumulated weight +
+    prior_strength + W) of the way along the mean residual. Returns (team,
+    change, W); team -1 when nothing is learned.
+    """
+    if side_team_entity.shape[0] == 0 or math.isnan(prior_strength):
+        return -1, 0.0, 0.0
+    team = side_team_entity[side]
+    if team < 0 or math.isnan(team_defense_performance):
+        return -1, 0.0, 0.0
+    start = side_starts[side]
+    residual_sum = 0.0
+    weight_sum = 0.0
+    for item in range(side_lengths[side]):
+        occurrence = start + item
+        weight = defense_weight[occurrence]
+        if not (math.isfinite(weight) and weight > 0.0):
+            continue
+        prediction = out_pred_def[output_start + item]
+        if not math.isfinite(prediction):
+            continue
+        observed = team_defense_performance
+        if defense_performance_valid[occurrence] and not math.isnan(team_mean_defense_performance):
+            observed = team_defense_performance + (
+                defense_performance[occurrence] - team_mean_defense_performance
+            )
+        residual_sum += weight * _working_residual(
+            observed, prediction, target_model_id, zero_inflated_probability
+        )
+        weight_sum += weight
+    if weight_sum <= 0.0:
+        return -1, 0.0, 0.0
+    step = weight_sum / (weights[team] + prior_strength + weight_sum)
+    return team, step * residual_sum / weight_sum, weight_sum
+
+
+@njit(cache=True)
 def _apply_team_entity_updates(
     values: np.ndarray,
     weights: np.ndarray,
@@ -1768,6 +1826,7 @@ def run_historical_rating_kernel(
     league_level: LeagueLevelArrays | None = None,
     teammate_rate: bool = False,
     team_rate: bool = False,
+    defense_team_entity: TeamEntityArrays | None = None,
 ) -> HistoricalRatingKernelResult:
     if defense_prediction_uses_observed_team_mixture and (
         not defense_opponent_context
@@ -1945,6 +2004,7 @@ def run_historical_rating_kernel(
         _read_only(_league_weights(offense_update_only, participation_weight)),
         *_start_value_arrays(off_start_values, def_start_values),
         *_team_entity_kernel_args(team_entity),
+        *_team_entity_kernel_args(defense_team_entity),
         bool(defense_opponent_context),
         _defense_context_weight_array(
             defense_context_weight, defense_opponent_context, extra_values.shape[0]
@@ -6492,6 +6552,13 @@ def _run_historical_rating_kernel(
     team_entity_prior_strength: float,
     team_entity_max_weight: float,
     team_entity_retention: float,
+    defense_side_team_entity: np.ndarray,
+    defense_team_entity_values: np.ndarray,
+    defense_team_entity_weights: np.ndarray,
+    defense_team_entity_periods: np.ndarray,
+    defense_team_entity_prior_strength: float,
+    defense_team_entity_max_weight: float,
+    defense_team_entity_retention: float,
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
     defense_prediction_uses_observed_team_mixture: bool = False,
@@ -6559,6 +6626,10 @@ def _run_historical_rating_kernel(
     pending_team_ids = np.empty(2 * n_matches, dtype=np.int64)
     pending_team_changes = np.empty(2 * n_matches, dtype=np.float64)
     pending_team_weights = np.empty(2 * n_matches, dtype=np.float64)
+    pending_defense_team_ids = np.empty(2 * n_matches, dtype=np.int64)
+    pending_defense_team_changes = np.empty(2 * n_matches, dtype=np.float64)
+    pending_defense_team_weights = np.empty(2 * n_matches, dtype=np.float64)
+    pending_defense_team_count = 0
     pending_team_count = 0
     cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
     cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
@@ -6676,6 +6747,16 @@ def _run_historical_rating_kernel(
                 team_entity_max_weight,
             )
             pending_team_count = 0
+            _apply_team_entity_updates(
+                defense_team_entity_values,
+                defense_team_entity_weights,
+                pending_defense_team_ids,
+                pending_defense_team_changes,
+                pending_defense_team_weights,
+                pending_defense_team_count,
+                defense_team_entity_max_weight,
+            )
+            pending_defense_team_count = 0
             for league_item in range(league_pending_count):
                 league_team = league_pending_team[league_item]
                 if math.isnan(league_off_values[league_team]):
@@ -6969,6 +7050,31 @@ def _run_historical_rating_kernel(
         )
         side1_off_rating += side1_team_value
         side2_off_rating += side2_team_value
+        # The defense team component is part of the side's shared defense
+        # rating: what its defenders are judged against and what the opposing
+        # attackers face.
+        side1_def_rating += _team_entity_pre_match(
+            side1,
+            side_starts,
+            side_lengths,
+            defense_side_team_entity,
+            rating_reversion_period,
+            defense_team_entity_values,
+            defense_team_entity_weights,
+            defense_team_entity_periods,
+            defense_team_entity_retention,
+        )
+        side2_def_rating += _team_entity_pre_match(
+            side2,
+            side_starts,
+            side_lengths,
+            defense_side_team_entity,
+            rating_reversion_period,
+            defense_team_entity_values,
+            defense_team_entity_weights,
+            defense_team_entity_periods,
+            defense_team_entity_retention,
+        )
         league_off_level = 0.0
         league_def_level = 0.0
         if use_league_level:
@@ -7241,6 +7347,32 @@ def _run_historical_rating_kernel(
                 pending_team_changes[pending_team_count] = team_change
                 pending_team_weights[pending_team_count] = team_weight
                 pending_team_count += 1
+        for team_side, team_output_start, team_def_perf, team_def_mean in (
+            (side1, side1_output_start, side1_def_perf, side1_def_mean),
+            (side2, side2_output_start, side2_def_perf, side2_def_mean),
+        ):
+            team, team_change, team_weight = _defense_team_entity_side_change(
+                team_side,
+                team_output_start,
+                side_starts,
+                side_lengths,
+                defense_side_team_entity,
+                defense_performance,
+                defense_performance_valid,
+                defense_weight,
+                team_def_perf,
+                team_def_mean,
+                out_pred_def,
+                target_model_id,
+                zero_inflated_probability,
+                defense_team_entity_weights,
+                defense_team_entity_prior_strength,
+            )
+            if team >= 0:
+                pending_defense_team_ids[pending_defense_team_count] = team
+                pending_defense_team_changes[pending_defense_team_count] = team_change
+                pending_defense_team_weights[pending_defense_team_count] = team_weight
+                pending_defense_team_count += 1
         pending_side_indices[side1_pending_start:side2_pending_start] = side1
         pending_side_indices[side2_pending_start:pending_position] = side2
         if last_update_index == -1:
@@ -7341,6 +7473,16 @@ def _run_historical_rating_kernel(
             team_entity_max_weight,
         )
         pending_team_count = 0
+        _apply_team_entity_updates(
+            defense_team_entity_values,
+            defense_team_entity_weights,
+            pending_defense_team_ids,
+            pending_defense_team_changes,
+            pending_defense_team_weights,
+            pending_defense_team_count,
+            defense_team_entity_max_weight,
+        )
+        pending_defense_team_count = 0
         for league_item in range(league_pending_count):
             league_team = league_pending_team[league_item]
             if math.isnan(league_off_values[league_team]):
