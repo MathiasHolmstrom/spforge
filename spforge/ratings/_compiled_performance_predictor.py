@@ -1475,6 +1475,7 @@ def run_weighted_mse_loss_kernel(
     defense_context_weight: np.ndarray | None = None,
     defense_prediction_uses_observed_team_mixture: bool = False,
     teammate_rate: bool = False,
+    team_rate: bool = False,
 ) -> float:
     if defense_prediction_uses_observed_team_mixture and (
         not defense_opponent_context
@@ -1624,6 +1625,7 @@ def run_weighted_mse_loss_kernel(
         ),
         bool(defense_prediction_uses_observed_team_mixture),
         teammate_rate=bool(teammate_rate),
+        team_rate=bool(team_rate),
     )
 
 
@@ -1743,6 +1745,7 @@ def run_historical_rating_kernel(
     team_entity: TeamEntityArrays | None = None,
     league_level: LeagueLevelArrays | None = None,
     teammate_rate: bool = False,
+    team_rate: bool = False,
 ) -> HistoricalRatingKernelResult:
     if defense_prediction_uses_observed_team_mixture and (
         not defense_opponent_context
@@ -1927,6 +1930,7 @@ def run_historical_rating_kernel(
         bool(defense_prediction_uses_observed_team_mixture),
         *_league_level_kernel_args(league_level),
         teammate_rate=bool(teammate_rate),
+        team_rate=bool(team_rate),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -2245,6 +2249,7 @@ def _run_weighted_mse_direct_kernel(
     defense_context_weight: np.ndarray | None = None,
     defense_prediction_uses_observed_team_mixture: bool = False,
     teammate_rate: bool = False,
+    team_rate: bool = False,
 ) -> tuple[float, np.ndarray, float]:
     n_occurrences = player_indices.shape[0]
     n_matches = match_day_numbers.shape[0]
@@ -2613,6 +2618,7 @@ def _run_weighted_mse_direct_kernel(
             def_ratings,
             use_off_def_split,
             use_projected_participation_weight,
+            team_rate=team_rate,
         )
         side2_off_rating, side2_def_rating = _side_team_rating(
             side2,
@@ -2625,6 +2631,7 @@ def _run_weighted_mse_direct_kernel(
             def_ratings,
             use_off_def_split,
             use_projected_participation_weight,
+            team_rate=team_rate,
         )
         _accumulate_population_anchor(
             side1,
@@ -3462,6 +3469,7 @@ def _run_weighted_mse_loss_kernel(
     defense_context_weight: np.ndarray | None = None,
     defense_prediction_uses_observed_team_mixture: bool = False,
     teammate_rate: bool = False,
+    team_rate: bool = False,
 ) -> float:
     loss, _, _ = _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -3583,6 +3591,7 @@ def _run_weighted_mse_loss_kernel(
         defense_context_weight,
         defense_prediction_uses_observed_team_mixture,
         teammate_rate=teammate_rate,
+        team_rate=team_rate,
     )
     return loss
 
@@ -4551,6 +4560,7 @@ def _side_team_rating(
     def_ratings: np.ndarray,
     use_off_def_split: bool,
     use_projected_participation_weight: bool,
+    team_rate: bool = False,
 ) -> tuple[float, float]:
     start = side_starts[side_index]
     length = side_lengths[side_index]
@@ -4566,6 +4576,20 @@ def _side_team_rating(
         if use_projected_participation_weight:
             weight = projected_participation_weight[occurrence_index]
             def_weight = projected_defense_weight[occurrence_index]
+        if team_rate:
+            # team_rate (off by default; a log-target rating): the side's
+            # rating is the mean of the rates exp(rating) its ratings stand
+            # for, in logs. Rates, not ratings, add up on an opportunity the
+            # side's players share (any defender on court can block a shot).
+            off_sum += math.exp(off_ratings[player_index]) * weight
+            weight_sum += weight
+            if use_off_def_split:
+                def_sum += math.exp(def_ratings[player_index]) * def_weight
+                def_weight_sum += def_weight
+            else:
+                def_sum += math.exp(off_ratings[player_index]) * weight
+                def_weight_sum += weight
+            continue
         off_sum += off_ratings[player_index] * weight
         weight_sum += weight
         if use_off_def_split:
@@ -4576,6 +4600,9 @@ def _side_team_rating(
             def_weight_sum += weight
     off_rating = off_sum / weight_sum if weight_sum > 0.0 else 0.0
     def_rating = def_sum / def_weight_sum if def_weight_sum > 0.0 else 0.0
+    if team_rate:
+        off_rating = math.log(off_rating) if off_rating > 0.0 else 0.0
+        def_rating = math.log(def_rating) if def_rating > 0.0 else 0.0
     return off_rating, def_rating
 
 
@@ -6450,6 +6477,7 @@ def _run_historical_rating_kernel(
     league_off_values: np.ndarray | None = None,
     league_def_values: np.ndarray | None = None,
     teammate_rate: bool = False,
+    team_rate: bool = False,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -6878,6 +6906,7 @@ def _run_historical_rating_kernel(
             def_ratings,
             use_off_def_split,
             use_projected_participation_weight,
+            team_rate=team_rate,
         )
         side2_off_rating, side2_def_rating = _side_team_rating(
             side2,
@@ -6890,6 +6919,7 @@ def _run_historical_rating_kernel(
             def_ratings,
             use_off_def_split,
             use_projected_participation_weight,
+            team_rate=team_rate,
         )
         # The team component is part of each player's rating on that side,
         # so it is part of the side's offense the opponent's defense faces.

@@ -2819,6 +2819,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         calibration_state: PerformanceRatingCalibration | None = None,
         selection_evidence: PerformanceRatingSelectionEvidence | None = None,
         teammate_rate: bool = False,
+        team_rate: bool = False,
         **kwargs: Any,
     ):
         # Fixed context terms (a coefficient on a row column that is not in
@@ -3076,6 +3077,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         # (the kernels' teammate_rate), for a log-target rating whose
         # teammates share one opportunity.
         self.teammate_rate = bool(teammate_rate)
+        # team_rate (off by default): a side's rating, the one its opponent
+        # faces, is its players' projected-weighted mean rate exp(rating) in
+        # logs (the kernels' team_rate), for a log-target rating whose players
+        # share one opportunity.
+        self.team_rate = bool(team_rate)
         self._league_level_index: dict[Any, int] = {}
         self._league_level_state: tuple[np.ndarray, np.ndarray] = LeagueLevelArrays.new_state(0)
         self.rating_update_propagation_strength = float(rating_update_propagation_strength)
@@ -4351,6 +4357,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             teammate_population=self._kernel_teammate_population(continuing=owns_state),
             teammate_log=self._teammate_log_form(),
             teammate_rate=getattr(self, "teammate_rate", False),
+            team_rate=getattr(self, "team_rate", False),
         )
         return result
 
@@ -4587,6 +4594,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             teammate_population=self._kernel_teammate_population(continuing=False),
             teammate_log=self._teammate_log_form(),
             teammate_rate=getattr(self, "teammate_rate", False),
+            team_rate=getattr(self, "team_rate", False),
             **dict(
                 zip(
                     ("off_start_values", "def_start_values"),
@@ -7196,6 +7204,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             )
         if self.start_offense_earned_quantile or self.start_defense_earned_quantile:
             raise ValueError("The staged rating kernel does not support earned-quantile starts")
+        if getattr(self, "team_rate", False):
+            raise ValueError("The staged rating kernel does not support team_rate")
         if getattr(self, "start_offense_target_scale_mean", False):
             raise ValueError(
                 "The staged rating kernel does not support start_offense_target_scale_mean"
