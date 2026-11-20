@@ -99,6 +99,13 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         # ``class_base_group_values_`` and ``class_base_group_shifts_`` (each
         # value's bases minus the pooled ones), refit on every fit.
         class_base_feature: str | None = None,
+        # Off by default: each value of this declared categorical input fits its own
+        # binary estimator on its own expanded rows (with class_base_hazard, from its
+        # own per-class bases), so an input's effect on the hazard is learned per
+        # state instead of shared across states. Rows of a value unseen in training
+        # use the estimator of all rows. Stored as ``group_estimators_`` (value ->
+        # estimator), refit on every fit.
+        group_estimator_feature: str | None = None,
     ) -> None:
         self.estimator = estimator
         self.class_values = class_values
@@ -107,6 +114,7 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         self.monotone_constraints = monotone_constraints
         self.class_base_hazard = class_base_hazard
         self.class_base_feature = class_base_feature
+        self.group_estimator_feature = group_estimator_feature
 
     @property
     def booster_(self):
@@ -274,16 +282,47 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         if weight is not None:
             fit_params["sample_weight"] = weight
         self.estimator_.fit(expanded, label, **fit_params)
+        self._fit_group_estimators(frame, expanded, label, rows, fit_params)
         self.classes_ = np.arange(self._class_count(), dtype=np.int64)
         self.n_features_in_ = frame.shape[1]
         self.feature_names_in_ = np.asarray(frame.columns, dtype=object)
         return self
+
+    def _row_groups(self, frame: pd.DataFrame) -> np.ndarray | None:
+        feature = getattr(self, "group_estimator_feature", None)
+        if not feature:
+            return None
+        return frame[feature].astype("float64").to_numpy()
+
+    def _fit_group_estimators(self, frame, expanded, label, rows, fit_params) -> None:
+        values = self._row_groups(frame)
+        self.group_estimators_ = {}
+        if values is None:
+            return
+        expanded_values = values[rows]
+        for value in np.unique(values[np.isfinite(values)]):
+            member = expanded_values == value
+            if np.unique(label[member]).size != 2:
+                continue
+            estimator = self._binary_estimator(frame.shape[1])
+            params = {key: np.asarray(item)[member] for key, item in fit_params.items()}
+            estimator.fit(expanded.loc[member].reset_index(drop=True), label[member], **params)
+            self.group_estimators_[float(value)] = estimator
 
     def fit(self, X, y, sample_weight=None, class_range=None):
         if getattr(self, "class_base_feature", None) and not getattr(
             self, "class_base_hazard", False
         ):
             raise ValueError("class_base_feature requires class_base_hazard")
+        group_feature = getattr(self, "group_estimator_feature", None)
+        if (
+            group_feature
+            and group_feature != getattr(self, "class_base_feature", None)
+            and getattr(self, "class_base_hazard", False)
+        ):
+            raise ValueError(
+                "group_estimator_feature with class_base_hazard must equal class_base_feature"
+            )
         frame = self._frame(X)
         target = np.asarray(y, dtype=np.int64)
         if target.shape != (len(frame),):
@@ -300,27 +339,42 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         self.estimator_ = self._binary_estimator(frame.shape[1])
         if getattr(self, "class_base_hazard", False):
             return self._fit_from_class_base(frame, expanded, label, classes, rows, sample_weight)
-        if sample_weight is None:
-            self.estimator_.fit(expanded, label)
-        else:
-            self.estimator_.fit(
-                expanded, label, sample_weight=np.asarray(sample_weight, dtype=np.float64)[rows]
-            )
+        fit_params = (
+            {}
+            if sample_weight is None
+            else {"sample_weight": np.asarray(sample_weight, dtype=np.float64)[rows]}
+        )
+        self.estimator_.fit(expanded, label, **fit_params)
+        self._fit_group_estimators(frame, expanded, label, rows, fit_params)
         self.classes_ = np.arange(self._class_count(), dtype=np.int64)
         self.n_features_in_ = frame.shape[1]
         self.feature_names_in_ = np.asarray(frame.columns, dtype=object)
         return self
 
-    def _hazard_logits(self, expanded: pd.DataFrame) -> np.ndarray:
-        if isinstance(self.estimator_, LGBMModel):
-            return np.asarray(self.estimator_.predict(expanded, raw_score=True), dtype=np.float64)
-        if hasattr(self.estimator_, "decision_function"):
-            return np.asarray(self.estimator_.decision_function(expanded), dtype=np.float64)
-        positive = list(self.estimator_.classes_).index(1)
-        probability = np.clip(
-            self.estimator_.predict_proba(expanded)[:, positive], 1e-15, 1 - 1e-15
-        )
+    @staticmethod
+    def _estimator_logits(estimator, expanded: pd.DataFrame) -> np.ndarray:
+        if isinstance(estimator, LGBMModel):
+            return np.asarray(estimator.predict(expanded, raw_score=True), dtype=np.float64)
+        if hasattr(estimator, "decision_function"):
+            return np.asarray(estimator.decision_function(expanded), dtype=np.float64)
+        positive = list(estimator.classes_).index(1)
+        probability = np.clip(estimator.predict_proba(expanded)[:, positive], 1e-15, 1 - 1e-15)
         return np.log(probability) - np.log1p(-probability)
+
+    def _hazard_logits(
+        self, expanded: pd.DataFrame, groups: np.ndarray | None = None
+    ) -> np.ndarray:
+        logits = self._estimator_logits(self.estimator_, expanded)
+        group_estimators = getattr(self, "group_estimators_", None) or {}
+        if groups is None or not group_estimators:
+            return logits
+        for value, estimator in group_estimators.items():
+            member = groups == value
+            if member.any():
+                logits[member] = self._estimator_logits(
+                    estimator, expanded.loc[member].reset_index(drop=True)
+                )
+        return logits
 
     def predict_range_log_proba(self, X, class_range=None) -> np.ndarray:
         """Natural-log class probabilities on each row's range, ``-inf`` elsewhere."""
@@ -330,7 +384,10 @@ class DiscreteHazardClassifier(RestoresInitParameters, ClassifierMixin, BaseEsti
         logits = np.zeros((len(frame), count - 1), dtype=np.float64)
         expanded, rows, classes = self._expanded(frame, start, end - 1)
         if len(expanded):
-            logits[rows, classes] = self._hazard_logits(expanded)
+            groups = self._row_groups(frame)
+            logits[rows, classes] = self._hazard_logits(
+                expanded, None if groups is None else groups[rows]
+            )
             if getattr(self, "class_base_hazard", False):
                 # The booster's raw score starts from its class's base logit.
                 logits[rows, classes] += self.class_base_logits_[classes]
