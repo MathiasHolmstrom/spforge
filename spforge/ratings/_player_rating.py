@@ -2818,6 +2818,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         calibrate_offset_residual: bool = False,
         calibration_state: PerformanceRatingCalibration | None = None,
         selection_evidence: PerformanceRatingSelectionEvidence | None = None,
+        teammate_rate: bool = False,
         **kwargs: Any,
     ):
         # Fixed context terms (a coefficient on a row column that is not in
@@ -3070,6 +3071,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         # the league-wide drift of the ratings' level. Kept across passes
         # like the team entity, so serving continues from history.
         self.center_opponent_on_league = bool(center_opponent_on_league)
+        # teammate_rate (off by default): teammates_rating reads the
+        # teammates' mean rate exp(rating) against the population's, in logs
+        # (the kernels' teammate_rate), for a log-target rating whose
+        # teammates share one opportunity.
+        self.teammate_rate = bool(teammate_rate)
         self._league_level_index: dict[Any, int] = {}
         self._league_level_state: tuple[np.ndarray, np.ndarray] = LeagueLevelArrays.new_state(0)
         self.rating_update_propagation_strength = float(rating_update_propagation_strength)
@@ -4344,6 +4350,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             teammate_feature_column=self._computed_feature_column(),
             teammate_population=self._kernel_teammate_population(continuing=owns_state),
             teammate_log=self._teammate_log_form(),
+            teammate_rate=getattr(self, "teammate_rate", False),
         )
         return result
 
@@ -4579,6 +4586,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             teammate_feature_column=self._computed_feature_column(),
             teammate_population=self._kernel_teammate_population(continuing=False),
             teammate_log=self._teammate_log_form(),
+            teammate_rate=getattr(self, "teammate_rate", False),
             **dict(
                 zip(
                     ("off_start_values", "def_start_values"),

@@ -3334,3 +3334,62 @@ def test_offense_update_flag_column__update_only_rows_fit_no_coefficient():
     league_only = fitted(frame.filter(~pl.col("pre")))
     assert with_flagged[0] == pytest.approx(league_only[0])
     assert with_flagged[1] == pytest.approx(league_only[1])
+
+
+def test_teammate_rate__term_is_log_of_teammates_mean_rate_over_the_population_mean_rate():
+    fill = compiled_performance_predictor._fill_teammate_feature
+    starts, lengths, players = np.array([0]), np.array([3]), np.array([0, 1, 2])
+    weight = np.array([30.0, 30.0, 20.0])
+    ratings = np.log(np.array([0.05, 0.01, 0.02]))
+    for rate in (False, True):
+        population = compiled_performance_predictor.new_teammate_population(-4.0, log_form=False)
+        values = np.zeros((3, 1))
+        fill(
+            0,
+            0,
+            starts,
+            lengths,
+            players,
+            weight,
+            weight,
+            ratings,
+            values,
+            0,
+            population,
+            False,
+            weight,
+            rate,
+        )
+        assert values[:, 0] == pytest.approx([0.0, 0.0, 0.0])
+        fill(
+            0,
+            1,
+            starts,
+            lengths,
+            players,
+            weight,
+            weight,
+            ratings,
+            values,
+            0,
+            population,
+            False,
+            weight,
+            rate,
+        )
+        if rate:
+            level = (30 * 0.05 + 30 * 0.01 + 20 * 0.02) / 80
+            teammates = [
+                (30 * 0.01 + 20 * 0.02) / 50,
+                (30 * 0.05 + 20 * 0.02) / 50,
+                (30 * 0.05 + 30 * 0.01) / 60,
+            ]
+            assert values[:, 0] == pytest.approx(np.log(np.array(teammates) / level))
+        else:
+            level = float(np.average(ratings, weights=weight))
+            teammates = [
+                np.average(ratings[[1, 2]], weights=weight[[1, 2]]),
+                np.average(ratings[[0, 2]], weights=weight[[0, 2]]),
+                np.average(ratings[[0, 1]], weights=weight[[0, 1]]),
+            ]
+            assert values[:, 0] == pytest.approx(np.array(teammates) - level)

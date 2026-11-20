@@ -1474,6 +1474,7 @@ def run_weighted_mse_loss_kernel(
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
     defense_prediction_uses_observed_team_mixture: bool = False,
+    teammate_rate: bool = False,
 ) -> float:
     if defense_prediction_uses_observed_team_mixture and (
         not defense_opponent_context
@@ -1622,6 +1623,7 @@ def run_weighted_mse_loss_kernel(
             defense_context_weight, defense_opponent_context, extra_values.shape[0]
         ),
         bool(defense_prediction_uses_observed_team_mixture),
+        teammate_rate=bool(teammate_rate),
     )
 
 
@@ -1740,6 +1742,7 @@ def run_historical_rating_kernel(
     defense_prediction_uses_observed_team_mixture: bool = False,
     team_entity: TeamEntityArrays | None = None,
     league_level: LeagueLevelArrays | None = None,
+    teammate_rate: bool = False,
 ) -> HistoricalRatingKernelResult:
     if defense_prediction_uses_observed_team_mixture and (
         not defense_opponent_context
@@ -1923,6 +1926,7 @@ def run_historical_rating_kernel(
         ),
         bool(defense_prediction_uses_observed_team_mixture),
         *_league_level_kernel_args(league_level),
+        teammate_rate=bool(teammate_rate),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -2240,6 +2244,7 @@ def _run_weighted_mse_direct_kernel(
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
     defense_prediction_uses_observed_team_mixture: bool = False,
+    teammate_rate: bool = False,
 ) -> tuple[float, np.ndarray, float]:
     n_occurrences = player_indices.shape[0]
     n_matches = match_day_numbers.shape[0]
@@ -2595,6 +2600,7 @@ def _run_weighted_mse_direct_kernel(
                 teammate_population,
                 teammate_log,
                 league_weight,
+                teammate_rate=teammate_rate,
             )
         side1_off_rating, side1_def_rating = _side_team_rating(
             side1,
@@ -3455,6 +3461,7 @@ def _run_weighted_mse_loss_kernel(
     defense_opponent_context: bool = False,
     defense_context_weight: np.ndarray | None = None,
     defense_prediction_uses_observed_team_mixture: bool = False,
+    teammate_rate: bool = False,
 ) -> float:
     loss, _, _ = _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -3575,6 +3582,7 @@ def _run_weighted_mse_loss_kernel(
         defense_opponent_context,
         defense_context_weight,
         defense_prediction_uses_observed_team_mixture,
+        teammate_rate=teammate_rate,
     )
     return loss
 
@@ -6441,6 +6449,7 @@ def _run_historical_rating_kernel(
     league_side_team: np.ndarray | None = None,
     league_off_values: np.ndarray | None = None,
     league_def_values: np.ndarray | None = None,
+    teammate_rate: bool = False,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -6856,6 +6865,7 @@ def _run_historical_rating_kernel(
                 teammate_population,
                 teammate_log,
                 league_weight,
+                teammate_rate=teammate_rate,
             )
         side1_off_rating, side1_def_rating = _side_team_rating(
             side1,
@@ -8073,6 +8083,7 @@ def _fill_teammate_feature(
     population: np.ndarray,
     log_form: bool,
     population_weight: np.ndarray,
+    teammate_rate: bool = False,
 ) -> None:
     """Each player's teammate term from the teammates' projected-weighted mean pre-match rating.
 
@@ -8082,6 +8093,12 @@ def _fill_teammate_feature(
     match, the same in history and serving. The player himself is left out.
     Each row joins the population with ``population_weight``: its realized
     participation, 0 on an update-only row (``offense_update_only``).
+
+    ``teammate_rate`` (off by default; a log-target rating): the mean and the
+    population level are of exp(rating), the rates the ratings stand for, and
+    the term is log(teammates' mean rate / population mean rate), zero before
+    any history. Rates, not ratings, add up on a shared opportunity (one block
+    per shot): an elite teammate weighs by his rate.
     """
     if population[_TEAMMATE_DAY] != day_number:
         population[_TEAMMATE_LEVEL_SUM] += population[_TEAMMATE_DAY_SUM]
@@ -8102,8 +8119,15 @@ def _fill_teammate_feature(
         if weight > 0.0:
             weighted_sum += weight * off_ratings[player_indices[occurrence]]
             weight_sum += weight
+            if teammate_rate:
+                weighted_sum += weight * (
+                    math.exp(off_ratings[player_indices[occurrence]])
+                    - off_ratings[player_indices[occurrence]]
+                )
     for occurrence in range(start, end):
         rating = off_ratings[player_indices[occurrence]]
+        if teammate_rate:
+            rating = math.exp(rating)
         weight = projected_participation_weight[occurrence]
         own = weight if weight > 0.0 else 0.0
         others = weight_sum - own
@@ -8118,6 +8142,12 @@ def _fill_teammate_feature(
             extra_values[occurrence, feature_column] = teammates - level
         else:
             extra_values[occurrence, feature_column] = 0.0
+        if teammate_rate:
+            extra_values[occurrence, feature_column] = (
+                math.log(teammates) - math.log(level)
+                if has_level and teammates > 0.0 and level > 0.0
+                else 0.0
+            )
         realized = population_weight[occurrence]
         if realized > 0.0:
             population[_TEAMMATE_DAY_SUM] += realized * rating
