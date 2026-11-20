@@ -2819,6 +2819,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         calibration_state: PerformanceRatingCalibration | None = None,
         selection_evidence: PerformanceRatingSelectionEvidence | None = None,
         teammate_rate: bool = False,
+        offense_shared_update_shrink: float = 0.0,
         **kwargs: Any,
     ):
         # Fixed context terms (a coefficient on a row column that is not in
@@ -3058,6 +3059,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             None if team_entity_max_weight is None else float(team_entity_max_weight)
         )
         self.team_entity_reversion_retention = float(team_entity_reversion_retention)
+        # The share of the side-shared part of each match's offense updates
+        # (the participation-weighted change every player of a side takes
+        # together) the ratings do not learn; 0.0 learns it as today. A side's
+        # common outcome in one game moves the sum of its players' ratings,
+        # which the game-level expectation reads, while each player's change
+        # relative to his side stays as it is.
+        self.offense_shared_update_shrink = offense_shared_update_shrink
         self._validate_team_entity_config()
         self._team_entity_index: dict[Any, int] = {}
         self._team_entity_state: tuple[np.ndarray, np.ndarray, np.ndarray] = (
@@ -4338,6 +4346,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             kwargs["off_ratings"].shape[0], continuing=owns_state
         )
         self._resume_prior_label_sums(kwargs, continuing=owns_state)
+        if getattr(self, "offense_shared_update_shrink", 0.0):
+            kwargs["offense_shared_update_multiplier"] = 1.0 - float(
+                getattr(self, "offense_shared_update_shrink", 0.0)
+            )
         result = run_historical_rating_kernel(
             **kwargs,
             off_start_values=off_start_values,
@@ -4511,6 +4523,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         intercept: float,
     ) -> float:
         self._require_no_team_entity("the weighted MSE loss kernel")
+        if getattr(self, "offense_shared_update_shrink", 0.0):
+            raise ValueError(
+                "The fused weighted MSE loss kernel does not support offense_shared_update_shrink"
+            )
         self._ensure_compiled_performance_predictor()
         state = self._new_encoded_rating_state(prepared_input.n_players)
         reversion_state = self._new_period_reversion_state(prepared_input.n_players)
@@ -7180,6 +7196,10 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
 
     def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
         self._require_no_team_entity("the staged rating kernel")
+        if getattr(self, "offense_shared_update_shrink", 0.0):
+            raise ValueError(
+                "The staged rating kernel does not support offense_shared_update_shrink"
+            )
         kwargs.pop("league_level", None)
         if (
             self.shared_defense_credit
