@@ -22,6 +22,9 @@ class FeatureGeneratorPipeline(FeatureGenerator):
     For future data use future_transform with persisted fitted children.
     """
 
+    # Off for pipelines stored before the switch existed.
+    update_only_context_steps: bool = False
+
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         for name in (
@@ -42,6 +45,8 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         column_names: ColumnNames | None,
         auto_aggregate_to_team: bool = False,
         update_only_column: str | None = None,
+        *,
+        update_only_context_steps: bool = False,
     ):
         invalid = [
             type(generator).__name__
@@ -61,12 +66,25 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         # pipeline's leading rating generators: they leave the frame after the last of them, so
         # no later step and no output row sees them. Off (None) by default.
         self.update_only_column = update_only_column
+        # With update_only_context_steps, steps before the first rating block build that block's
+        # context and see the flagged rows too; the rows still leave after the block's last rating.
+        self.update_only_context_steps = update_only_context_steps
         if update_only_column is not None and not self._leading_rating_count():
             raise ValueError(
                 "update_only_column requires the pipeline to start with a rating generator"
             )
 
     def _leading_rating_count(self) -> int:
+        if self.update_only_context_steps:
+            count = 0
+            seen_rating = False
+            for generator in self.feature_generators:
+                is_rating = isinstance(generator, RatingGenerator)
+                if seen_rating and not is_rating:
+                    break
+                seen_rating = seen_rating or is_rating
+                count += 1
+            return count if seen_rating else 0
         count = 0
         for generator in self.feature_generators:
             if not isinstance(generator, RatingGenerator):
