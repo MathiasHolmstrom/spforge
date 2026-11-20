@@ -1464,6 +1464,7 @@ def run_weighted_mse_loss_kernel(
     teammate_feature_column: int = -1,
     teammate_population: np.ndarray | None = None,
     teammate_log: bool = True,
+    opponent_feature_column: int = -1,
     offense_update_only: np.ndarray | None = None,
     shared_defense_credit: bool = False,
     defense_prediction_uses_opponent_role: bool = False,
@@ -1613,8 +1614,11 @@ def run_weighted_mse_loss_kernel(
         current_leagues,
         _population_anchor_array(population_anchor),
         int(teammate_feature_column),
-        _teammate_population_array(teammate_population, teammate_feature_column),
+        _teammate_population_array(
+            teammate_population, max(teammate_feature_column, opponent_feature_column)
+        ),
         bool(teammate_log),
+        int(opponent_feature_column),
         _read_only(_league_weights(offense_update_only, participation_weight)),
         *_start_value_arrays(off_start_values, def_start_values),
         bool(defense_opponent_context),
@@ -1728,6 +1732,7 @@ def run_historical_rating_kernel(
     teammate_feature_column: int = -1,
     teammate_population: np.ndarray | None = None,
     teammate_log: bool = True,
+    opponent_feature_column: int = -1,
     offense_update_only: np.ndarray | None = None,
     shared_defense_credit: bool = False,
     defense_prediction_uses_opponent_role: bool = False,
@@ -1912,8 +1917,11 @@ def run_historical_rating_kernel(
         current_leagues,
         _population_anchor_array(population_anchor),
         int(teammate_feature_column),
-        _teammate_population_array(teammate_population, teammate_feature_column),
+        _teammate_population_array(
+            teammate_population, max(teammate_feature_column, opponent_feature_column)
+        ),
         bool(teammate_log),
+        int(opponent_feature_column),
         _read_only(_league_weights(offense_update_only, participation_weight)),
         *_start_value_arrays(off_start_values, def_start_values),
         *_team_entity_kernel_args(team_entity),
@@ -2234,6 +2242,7 @@ def _run_weighted_mse_direct_kernel(
     teammate_feature_column: int,
     teammate_population: np.ndarray,
     teammate_log: bool,
+    opponent_feature_column: int,
     league_weight: np.ndarray,
     off_start_values: np.ndarray,
     def_start_values: np.ndarray,
@@ -2579,10 +2588,11 @@ def _run_weighted_mse_direct_kernel(
         )
 
         for teammate_side in (side1, side2):
-            if teammate_feature_column < 0:
+            if teammate_feature_column < 0 and opponent_feature_column < 0:
                 break
             _fill_teammate_feature(
                 teammate_side,
+                side2 if teammate_side == side1 else side1,
                 day_number,
                 side_starts,
                 side_lengths,
@@ -2594,6 +2604,7 @@ def _run_weighted_mse_direct_kernel(
                 teammate_feature_column,
                 teammate_population,
                 teammate_log,
+                opponent_feature_column,
                 league_weight,
             )
         side1_off_rating, side1_def_rating = _side_team_rating(
@@ -3449,6 +3460,7 @@ def _run_weighted_mse_loss_kernel(
     teammate_feature_column: int,
     teammate_population: np.ndarray,
     teammate_log: bool,
+    opponent_feature_column: int,
     league_weight: np.ndarray,
     off_start_values: np.ndarray,
     def_start_values: np.ndarray,
@@ -3569,6 +3581,7 @@ def _run_weighted_mse_loss_kernel(
         teammate_feature_column,
         teammate_population,
         teammate_log,
+        opponent_feature_column,
         league_weight,
         off_start_values,
         def_start_values,
@@ -6425,6 +6438,7 @@ def _run_historical_rating_kernel(
     teammate_feature_column: int,
     teammate_population: np.ndarray,
     teammate_log: bool,
+    opponent_feature_column: int,
     league_weight: np.ndarray,
     off_start_values: np.ndarray,
     def_start_values: np.ndarray,
@@ -6840,10 +6854,11 @@ def _run_historical_rating_kernel(
         )
 
         for teammate_side in (side1, side2):
-            if teammate_feature_column < 0:
+            if teammate_feature_column < 0 and opponent_feature_column < 0:
                 break
             _fill_teammate_feature(
                 teammate_side,
+                side2 if teammate_side == side1 else side1,
                 day_number,
                 side_starts,
                 side_lengths,
@@ -6855,6 +6870,7 @@ def _run_historical_rating_kernel(
                 teammate_feature_column,
                 teammate_population,
                 teammate_log,
+                opponent_feature_column,
                 league_weight,
             )
         side1_off_rating, side1_def_rating = _side_team_rating(
@@ -8061,6 +8077,7 @@ def _teammate_population_array(population: np.ndarray | None, feature_column: in
 @njit(cache=True)
 def _fill_teammate_feature(
     side: int,
+    opponent_side: int,
     day_number: int,
     side_starts: np.ndarray,
     side_lengths: np.ndarray,
@@ -8072,9 +8089,11 @@ def _fill_teammate_feature(
     feature_column: int,
     population: np.ndarray,
     log_form: bool,
+    opponent_feature_column: int,
     population_weight: np.ndarray,
 ) -> None:
-    """Each player's teammate term from the teammates' projected-weighted mean pre-match rating.
+    """Each player's teammate term from the teammates' projected-weighted mean pre-match rating, and his
+    opponents term (``opponents_rating``) from the opposing side's.
 
     ``log_teammates_rating`` (``log_form``) is log(that mean / population
     level); ``teammates_rating`` is that mean minus the population level.
@@ -8082,6 +8101,9 @@ def _fill_teammate_feature(
     match, the same in history and serving. The player himself is left out.
     Each row joins the population with ``population_weight``: its realized
     participation, 0 on an update-only row (``offense_update_only``).
+    ``opponents_rating`` (``opponent_feature_column``; -1: not read) is the
+    opposing side's projected-weighted mean pre-match rating minus the same
+    population level (zero before any history). A column of -1 writes no term.
     """
     if population[_TEAMMATE_DAY] != day_number:
         population[_TEAMMATE_LEVEL_SUM] += population[_TEAMMATE_DAY_SUM]
@@ -8102,8 +8124,29 @@ def _fill_teammate_feature(
         if weight > 0.0:
             weighted_sum += weight * off_ratings[player_indices[occurrence]]
             weight_sum += weight
+    opponents = 0.0
+    if opponent_feature_column >= 0 and has_level:
+        opponent_start = side_starts[opponent_side]
+        opponent_sum = 0.0
+        opponent_weight = 0.0
+        for occurrence in range(opponent_start, opponent_start + side_lengths[opponent_side]):
+            weight = projected_participation_weight[occurrence]
+            if weight > 0.0:
+                opponent_sum += weight * off_ratings[player_indices[occurrence]]
+                opponent_weight += weight
+        if opponent_weight <= 0.0:
+            raise ValueError("An opponents term needs an opponent with projected participation")
+        opponents = opponent_sum / opponent_weight - level
     for occurrence in range(start, end):
         rating = off_ratings[player_indices[occurrence]]
+        if opponent_feature_column >= 0:
+            extra_values[occurrence, opponent_feature_column] = opponents
+        realized = population_weight[occurrence]
+        if feature_column < 0:
+            if realized > 0.0:
+                population[_TEAMMATE_DAY_SUM] += realized * rating
+                population[_TEAMMATE_DAY_WEIGHT] += realized
+            continue
         weight = projected_participation_weight[occurrence]
         own = weight if weight > 0.0 else 0.0
         others = weight_sum - own

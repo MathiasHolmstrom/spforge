@@ -672,23 +672,28 @@ class PredictedPerformanceOptimizer:
         form), with the own rating's coefficient 1: at b <= -1 raising every
         rating lowers every prediction and the ratings run away (NBA usage:
         negative ratings, then NaN, from b = -1.12). Its coefficient is bounded
-        below by minus the own term's.
+        below by minus the own term's. The opponents term (``opponents_rating``,
+        the opposing side's mean rating) moves every prediction the same way
+        and is bounded likewise.
         """
         names = [feature_names[index] for index in free_coefficient_indices]
         own_terms = {
             "log_teammates_rating": "log_player_rating",
             "teammates_rating": "player_rating",
+            "opponents_rating": "player_rating",
         }
-        teammate = next((name for name in names if name in own_terms), None)
-        if teammate is None:
+        bounded = [name for name in names if name in own_terms]
+        if not bounded:
             return None
-        own = dict(zip(feature_names, coefficient_values, strict=True)).get(own_terms[teammate])
-        if own is None or own <= 0.0:
-            raise ValueError(
-                f"{teammate} needs the own {own_terms[teammate]} term with a positive coefficient"
-            )
+        coefficients = dict(zip(feature_names, coefficient_values, strict=True))
+        lower: dict[str, float] = {}
+        for term in bounded:
+            own = coefficients.get(own_terms[term])
+            if own is None or own <= 0.0:
+                raise ValueError(f"{term} needs the own {own_terms[term]} term with a positive coefficient")
+            lower[term] = -float(own)
         bounds: list[tuple[float | None, float | None]] = [
-            (-float(own), None) if name == teammate else (None, None) for name in names
+            (lower[name], None) if name in lower else (None, None) for name in names
         ]
         if self.fit_intercept:
             bounds.append((None, None))

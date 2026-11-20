@@ -81,6 +81,8 @@ from spforge.ratings.performance_calibration import (
 )
 from spforge.ratings.player_performance_predictor import (
     COMPUTED_PERFORMANCE_FEATURES,
+    OPPONENTS_RATING,
+    TEAMMATE_PERFORMANCE_FEATURES,
     PerformancePredictor,
     PredictedPerformanceSample,
     PredictedPerformanceSampleBatch,
@@ -4344,6 +4346,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             teammate_feature_column=self._computed_feature_column(),
             teammate_population=self._kernel_teammate_population(continuing=owns_state),
             teammate_log=self._teammate_log_form(),
+            opponent_feature_column=self._opponent_feature_column(),
         )
         return result
 
@@ -4377,10 +4380,15 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def _computed_feature_column(self) -> int:
         """Where the kernels write the teammate term in the context values (-1: not used)."""
         features = self._performance_features
-        computed = [f for f in features if f in COMPUTED_PERFORMANCE_FEATURES]
+        computed = [f for f in features if f in TEAMMATE_PERFORMANCE_FEATURES]
         if len(computed) > 1:
             raise ValueError(f"A rating reads one teammate term, not {computed}")
         return features.index(computed[0]) if computed else -1
+
+    def _opponent_feature_column(self) -> int:
+        """Where the kernels write the opponents term (``opponents_rating``) in the context values (-1: not used)."""
+        features = self._performance_features
+        return features.index(OPPONENTS_RATING) if OPPONENTS_RATING in features else -1
 
     def _teammate_log_form(self) -> bool:
         """The teammate term is log_teammates_rating (log ratio), else teammates_rating (difference)."""
@@ -4400,7 +4408,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
     def _kernel_teammate_population(self, *, continuing: bool) -> np.ndarray | None:
         """The population level the kernel measures teammates against: the generator's own across fits, fresh otherwise."""
-        if self._computed_feature_column() < 0:
+        if self._computed_feature_column() < 0 and self._opponent_feature_column() < 0:
             return None
         if continuing:
             if getattr(self, "_teammate_population", None) is None:
@@ -4579,6 +4587,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             teammate_feature_column=self._computed_feature_column(),
             teammate_population=self._kernel_teammate_population(continuing=False),
             teammate_log=self._teammate_log_form(),
+            opponent_feature_column=self._opponent_feature_column(),
             **dict(
                 zip(
                     ("off_start_values", "def_start_values"),
