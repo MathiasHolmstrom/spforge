@@ -1740,6 +1740,7 @@ def run_historical_rating_kernel(
     defense_prediction_uses_observed_team_mixture: bool = False,
     team_entity: TeamEntityArrays | None = None,
     league_level: LeagueLevelArrays | None = None,
+    offense_shared_update_multiplier: float = 1.0,
 ) -> HistoricalRatingKernelResult:
     if defense_prediction_uses_observed_team_mixture and (
         not defense_opponent_context
@@ -1923,6 +1924,7 @@ def run_historical_rating_kernel(
         ),
         bool(defense_prediction_uses_observed_team_mixture),
         *_league_level_kernel_args(league_level),
+        float(offense_shared_update_multiplier),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -6304,6 +6306,41 @@ def _run_staged_historical_rating_kernel(
     )
 
 
+@njit(cache=True)
+def _scale_side_shared_offense_changes(
+    changes: np.ndarray,
+    weights: np.ndarray,
+    start: int,
+    end: int,
+    multiplier: float,
+) -> None:
+    """Scale the part of a side's offense updates that all its players share.
+
+    The side's participation-weighted sum of offense changes is what moves
+    its game-level expectation (sum_i w_i * dr_i). Each player's change moves
+    by an amount proportional to his participation so that this sum becomes
+    ``multiplier`` times its value, leaving every player's change relative to
+    his side intact: the side's common outcome in one game is learned at
+    ``multiplier`` of the player-specific rate. 1.0 changes nothing.
+    """
+    if multiplier == 1.0:
+        return
+    change_sum = 0.0
+    square_sum = 0.0
+    for index in range(start, end):
+        weight = weights[index]
+        if weight > 0.0:
+            change_sum += weight * changes[index]
+            square_sum += weight * weight
+    if square_sum <= 0.0:
+        return
+    scale = (1.0 - multiplier) * change_sum / square_sum
+    for index in range(start, end):
+        weight = weights[index]
+        if weight > 0.0:
+            changes[index] -= scale * weight
+
+
 @njit(cache=True, nogil=True)
 def _run_historical_rating_kernel(
     feature_ids: np.ndarray,
@@ -6441,6 +6478,7 @@ def _run_historical_rating_kernel(
     league_side_team: np.ndarray | None = None,
     league_off_values: np.ndarray | None = None,
     league_def_values: np.ndarray | None = None,
+    offense_shared_update_multiplier: float = 1.0,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -7179,6 +7217,20 @@ def _run_historical_rating_kernel(
                 pending_team_changes[pending_team_count] = team_change
                 pending_team_weights[pending_team_count] = team_weight
                 pending_team_count += 1
+        _scale_side_shared_offense_changes(
+            pending_off_changes,
+            pending_off_confidence_weights,
+            side1_pending_start,
+            side2_pending_start,
+            offense_shared_update_multiplier,
+        )
+        _scale_side_shared_offense_changes(
+            pending_off_changes,
+            pending_off_confidence_weights,
+            side2_pending_start,
+            pending_position,
+            offense_shared_update_multiplier,
+        )
         pending_side_indices[side1_pending_start:side2_pending_start] = side1
         pending_side_indices[side2_pending_start:pending_position] = side2
         if last_update_index == -1:

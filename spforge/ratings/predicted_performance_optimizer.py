@@ -704,10 +704,13 @@ class PredictedPerformanceOptimizer:
         intercept: float,
     ) -> float:
         """The loss of a complete chronological replay with these coefficients steering every update."""
-        # The fused weighted-MSE kernel has no team entity: with one, the loss
-        # is read from the generic replay's samples, as the binomial loss is.
-        if self.loss == "weighted_mse" and not getattr(
-            working_generator, "team_entity_enabled", False
+        # The fused weighted-MSE kernel has no team entity and no side-shared
+        # offense shrink: with either, the loss is read from the generic
+        # replay's samples, as the binomial loss is.
+        if (
+            self.loss == "weighted_mse"
+            and not getattr(working_generator, "team_entity_enabled", False)
+            and not getattr(working_generator, "offense_shared_update_shrink", 0.0)
         ):
             return self._evaluate_prepared_weighted_mse_loss(
                 working_generator=working_generator,
