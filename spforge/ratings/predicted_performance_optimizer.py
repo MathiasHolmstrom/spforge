@@ -706,8 +706,9 @@ class PredictedPerformanceOptimizer:
         """The loss of a complete chronological replay with these coefficients steering every update."""
         # The fused weighted-MSE kernel has no team entity: with one, the loss
         # is read from the generic replay's samples, as the binomial loss is.
-        if self.loss == "weighted_mse" and not getattr(
-            working_generator, "team_entity_enabled", False
+        if self.loss == "weighted_mse" and not (
+            getattr(working_generator, "team_entity_enabled", False)
+            or getattr(working_generator, "defense_team_entity_enabled", False)
         ):
             return self._evaluate_prepared_weighted_mse_loss(
                 working_generator=working_generator,
