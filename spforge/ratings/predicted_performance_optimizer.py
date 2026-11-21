@@ -527,7 +527,11 @@ class PredictedPerformanceOptimizer:
         missing = [
             index
             for index in free_coefficient_indices
-            if (center_column_terms or names[index] in _RATING_STATE_TERMS)
+            if (
+                center_column_terms
+                or names[index] in _RATING_STATE_TERMS
+                or names[index].startswith("opponent_team_rating*")
+            )
             and names[index] not in predictor.feature_centers
         ]
         if not missing:

@@ -2820,6 +2820,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         selection_evidence: PerformanceRatingSelectionEvidence | None = None,
         teammate_rate: bool = False,
         team_rate: bool = False,
+        *,
+        opponent_context_terms: bool = False,
         **kwargs: Any,
     ):
         # Fixed context terms (a coefficient on a row column that is not in
@@ -2930,6 +2932,17 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             for feature in self._performance_predictor.coefficients
             if feature not in _BUILT_IN_PERFORMANCE_FEATURES
         ]
+        # opponent_context_terms (off by default): a coefficient named
+        # ``opponent_team_rating*<column>`` multiplies the opponent rating by a
+        # declared context column, so how strongly the expectation reads the
+        # opponent is fitted per context. It is computed, never a row column.
+        self.opponent_context_terms = bool(opponent_context_terms)
+        if getattr(self, "opponent_context_terms", False):
+            self._performance_features = [
+                feature
+                for feature in self._performance_features
+                if not feature.startswith("opponent_team_rating*")
+            ]
         self._performance_features.extend(
             column
             for column in getattr(self, "confidence_shocks", {})
@@ -6663,6 +6676,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             "rating_mean_over_reference": float(rating_mean - reference_rating),
         }
         features.update(self._extract_performance_context(player.other))
+        if getattr(self, "opponent_context_terms", False):
+            for name in self._performance_predictor.coefficients:
+                if name.startswith("opponent_team_rating*"):
+                    features[name] = (
+                        float(opponent_rating_value)
+                        * features[name[len("opponent_team_rating*") :]]
+                    )
         return features
 
     @staticmethod

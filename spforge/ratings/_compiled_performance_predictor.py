@@ -27,6 +27,34 @@ _FEATURE_IDS = {
     "rating_mean_over_reference": 15,
 }
 _EXTRA_FEATURE_OFFSET = 10_000
+# ``opponent_team_rating*<context>`` (off unless a predictor declares it): the opponent term's response to a
+# declared context column, i.e. the opponent rating times that row's context value, with its own fitted
+# coefficient. Its id is this offset plus the context column's extra index.
+_OPPONENT_CONTEXT_OFFSET = 20_000
+OPPONENT_CONTEXT_PREFIX = "opponent_team_rating*"
+
+
+def opponent_context_column(feature: str) -> str | None:
+    """The context column of an ``opponent_team_rating*<context>`` term; None for any other feature."""
+    return (
+        feature[len(OPPONENT_CONTEXT_PREFIX) :]
+        if feature.startswith(OPPONENT_CONTEXT_PREFIX)
+        else None
+    )
+
+
+def _feature_id(feature: str, extra_feature_ids: dict[str, int]) -> int | None:
+    if feature in _FEATURE_IDS:
+        return _FEATURE_IDS[feature]
+    context = opponent_context_column(feature)
+    if context is not None:
+        if context not in extra_feature_ids:
+            raise ValueError(
+                f"{feature} needs its context column {context!r} declared as a predictor term"
+            )
+        return _OPPONENT_CONTEXT_OFFSET + extra_feature_ids[context] - _EXTRA_FEATURE_OFFSET
+    return extra_feature_ids.get(feature)
+
 
 _TARGET_MODEL_IDS = {
     "linear": 0,
@@ -292,11 +320,8 @@ class CompiledPerformancePredictor:
         feature_ids = []
         coefficients = []
         for feature, coefficient in predictor.coefficients.items():
-            if feature in _FEATURE_IDS:
-                feature_id = _FEATURE_IDS[feature]
-            elif feature in extra_feature_ids:
-                feature_id = extra_feature_ids[feature]
-            else:
+            feature_id = _feature_id(feature, extra_feature_ids)
+            if feature_id is None:
                 raise ValueError(f"Unsupported performance predictor feature {feature!r}")
             feature_ids.append(feature_id)
             coefficients.append(float(coefficient))
@@ -380,10 +405,7 @@ class CompiledPerformancePredictor:
         extra_ids = {
             name: _EXTRA_FEATURE_OFFSET + index for index, name in enumerate(extra_features)
         }
-        expected_ids = tuple(
-            _FEATURE_IDS[name] if name in _FEATURE_IDS else extra_ids.get(name)
-            for name in feature_names
-        )
+        expected_ids = tuple(_feature_id(name, extra_ids) for name in feature_names)
         numeric_signature = (
             tuple(zip(feature_names, self.coefficients.tolist(), strict=False)),
             self.intercept,
@@ -8804,6 +8826,8 @@ def _feature_value(
     reference_rating: float,
     extra_values: np.ndarray,
 ) -> float:
+    if feature_id >= _OPPONENT_CONTEXT_OFFSET:
+        return opponent_rating * extra_values[feature_id - _OPPONENT_CONTEXT_OFFSET]
     if feature_id >= _EXTRA_FEATURE_OFFSET:
         return extra_values[feature_id - _EXTRA_FEATURE_OFFSET]
     if feature_id == 0:
