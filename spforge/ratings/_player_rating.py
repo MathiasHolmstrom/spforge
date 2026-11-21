@@ -2814,9 +2814,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         team_entity_prior_strength: float | None = None,
         team_entity_max_weight: float | None = None,
         team_entity_reversion_retention: float = 1.0,
-        defense_team_entity_prior_strength: float | None = None,
-        defense_team_entity_max_weight: float | None = None,
-        defense_team_entity_reversion_retention: float = 1.0,
         center_opponent_on_league: bool = False,
         calibrate_offset_residual: bool = False,
         calibration_state: PerformanceRatingCalibration | None = None,
@@ -2825,6 +2822,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         team_rate: bool = False,
         *,
         opponent_context_terms: bool = False,
+        defense_team_entity_prior_strength: float | None = None,
+        defense_team_entity_max_weight: float | None = None,
+        defense_team_entity_reversion_retention: float = 1.0,
         **kwargs: Any,
     ):
         # Fixed context terms (a coefficient on a row column that is not in
