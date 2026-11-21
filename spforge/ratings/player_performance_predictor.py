@@ -549,15 +549,16 @@ class PerformancePredictor(RestoresInitParameters):
         if x_columns:
             x = np.column_stack([values[valid_mask] for values in x_columns])[fit_mask]
             centers = x.mean(axis=0)
-            fitted_centers = {
+            if self.keep_held_feature_centers:
+                held_centers = dict(self.feature_centers)
+            self.feature_centers = {
                 feature: float(center)
                 for feature, center in zip(column_fit_features, centers, strict=True)
             }
             if self.keep_held_feature_centers:
                 # A term this fit holds keeps its center: coefficient and
                 # center jointly define its share of the score.
-                fitted_centers = {**self.feature_centers, **fitted_centers}
-            self.feature_centers = fitted_centers
+                self.feature_centers = {**held_centers, **self.feature_centers}
             x = x - centers
         else:
             x = np.empty((transformed_y.size, 0))
