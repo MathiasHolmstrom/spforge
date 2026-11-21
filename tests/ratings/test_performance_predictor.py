@@ -530,7 +530,7 @@ def test_performance_predictor_fit__subset_fit_keeps_held_centers_only_when_swit
     assert predictor.predict(at_mean) == pytest.approx(0.0)
 
     predictor.fit_features = ["rest"]
-    predictor.keep_held_feature_centers = keep_held
+    predictor.keep_held_centers = keep_held
     predictor.fit(df, "perf")
 
     if keep_held:

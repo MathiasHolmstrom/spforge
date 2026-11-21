@@ -103,6 +103,8 @@ class PredictedPerformanceOptimizationResult:
 
 
 class PredictedPerformanceOptimizer:
+    keep_held_centers: bool = False
+
     def __init__(
         self,
         rating_generator: Any,
@@ -199,7 +201,7 @@ class PredictedPerformanceOptimizer:
         if self.fit_features == []:
             predictor.fit_features = []
         if self.keep_held_centers:
-            predictor.keep_held_feature_centers = True
+            predictor.keep_held_centers = True
         working_generator.fit_calibration(df)
         coefficients = dict(predictor.coefficients)
         intercept = float(predictor.intercept)
