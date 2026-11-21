@@ -718,6 +718,37 @@ def _team_entity_side_change(
     return team, step * residual_sum / weight_sum, weight_sum
 
 
+def _defense_team_entity_rating_scale(compiled_predictor: CompiledPerformancePredictor) -> float:
+    """The prediction score's slope (either sign) in the defending rating, the unit of a defense team component
+    stepped in that rating's units (``defense_team_entity_rating_scale``); 0.0 (target units) when the slope is zero
+    (the neutral seed before the optimizer fits it: no prediction reads the component, so every unit gives the same
+    output). Only the linear ``opponent_team_rating`` term may read the defending rating."""
+    feature_ids = np.asarray(compiled_predictor.feature_ids)
+    coefficients = np.asarray(compiled_predictor.coefficients, dtype=np.float64)
+    other_readers = [
+        _FEATURE_IDS[name]
+        for name in (
+            "log_opponent_team_rating",
+            "opponent_rating",
+            "log_opponent_rating",
+            "rating_difference",
+            "team_rating_diff",
+            "team_rating_difference",
+        )
+    ]
+    reads_opponent = np.isin(feature_ids, other_readers) | (feature_ids >= _OPPONENT_CONTEXT_OFFSET)
+    if bool(np.any(reads_opponent & (coefficients != 0.0))):
+        raise ValueError(
+            "defense_team_entity_rating_scale needs the defending rating read only by opponent_team_rating"
+        )
+    scale = float(coefficients[feature_ids == _FEATURE_IDS["opponent_team_rating"]].sum())
+    if not math.isfinite(scale):
+        raise ValueError(
+            "defense_team_entity_rating_scale needs a finite opponent_team_rating coefficient"
+        )
+    return scale
+
+
 @njit(cache=True)
 def _defense_team_entity_side_change(
     side: int,
@@ -735,6 +766,7 @@ def _defense_team_entity_side_change(
     zero_inflated_probability: float,
     weights: np.ndarray,
     prior_strength: float,
+    defense_team_entity_rating_scale: float = 0.0,
 ) -> tuple[int, float, float]:
     """The defense team component's precision step from its defenders' weighted working residual.
 
@@ -773,6 +805,9 @@ def _defense_team_entity_side_change(
     if weight_sum <= 0.0:
         return -1, 0.0, 0.0
     step = weight_sum / (weights[team] + prior_strength + weight_sum)
+    if defense_team_entity_rating_scale:
+        # In the defending rating's units: the step over the prediction's slope in that rating.
+        return team, step * residual_sum / weight_sum / defense_team_entity_rating_scale, weight_sum
     return team, step * residual_sum / weight_sum, weight_sum
 
 
@@ -1827,7 +1862,10 @@ def run_historical_rating_kernel(
     teammate_rate: bool = False,
     team_rate: bool = False,
     defense_team_entity: TeamEntityArrays | None = None,
+    defense_team_entity_rating_scale: bool = False,
 ) -> HistoricalRatingKernelResult:
+    if defense_team_entity_rating_scale:
+        defense_team_entity_rating_scale = _defense_team_entity_rating_scale(compiled_predictor)
     if defense_prediction_uses_observed_team_mixture and (
         not defense_opponent_context
         or not use_off_def_split
@@ -2013,6 +2051,7 @@ def run_historical_rating_kernel(
         *_league_level_kernel_args(league_level),
         teammate_rate=bool(teammate_rate),
         team_rate=bool(team_rate),
+        defense_team_entity_rating_scale=defense_team_entity_rating_scale,
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -6567,6 +6606,7 @@ def _run_historical_rating_kernel(
     league_def_values: np.ndarray | None = None,
     teammate_rate: bool = False,
     team_rate: bool = False,
+    defense_team_entity_rating_scale: float = 0.0,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -7367,6 +7407,7 @@ def _run_historical_rating_kernel(
                 zero_inflated_probability,
                 defense_team_entity_weights,
                 defense_team_entity_prior_strength,
+                defense_team_entity_rating_scale=defense_team_entity_rating_scale,
             )
             if team >= 0:
                 pending_defense_team_ids[pending_defense_team_count] = team

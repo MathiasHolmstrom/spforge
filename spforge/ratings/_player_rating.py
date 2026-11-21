@@ -2720,6 +2720,9 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
 
 class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
+    # Saved before the switch existed: off.
+    defense_team_entity_rating_scale: bool = False
+
     def __init__(
         self,
         performance_column: str,
@@ -2825,6 +2828,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         defense_team_entity_prior_strength: float | None = None,
         defense_team_entity_max_weight: float | None = None,
         defense_team_entity_reversion_retention: float = 1.0,
+        defense_team_entity_rating_scale: bool = False,
         **kwargs: Any,
     ):
         # Fixed context terms (a coefficient on a row column that is not in
@@ -3093,6 +3097,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self.defense_team_entity_reversion_retention = float(
             defense_team_entity_reversion_retention
         )
+        # On: the defense team component steps in the defending rating's units (its defenders' mean residual over
+        # the prediction's slope in that rating), so the attackers face the whole level it learns. Off (today's
+        # output): target units, read through the opponent_team_rating coefficient.
+        self.defense_team_entity_rating_scale = bool(defense_team_entity_rating_scale)
         self._validate_team_entity_config()
         self._team_entity_index: dict[Any, int] = {}
         self._team_entity_state: tuple[np.ndarray, np.ndarray, np.ndarray] = (
@@ -4406,6 +4414,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             teammate_log=self._teammate_log_form(),
             teammate_rate=getattr(self, "teammate_rate", False),
             team_rate=getattr(self, "team_rate", False),
+            defense_team_entity_rating_scale=self.defense_team_entity_rating_scale,
         )
         return result
 

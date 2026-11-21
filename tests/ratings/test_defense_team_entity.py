@@ -117,3 +117,29 @@ def test_defense_team_entity_continues_across_fits_as_one_history():
 def test_defense_team_entity_refuses_invalid_settings(overrides):
     with pytest.raises(ValueError):
         _generator(**overrides)
+
+
+def test_defense_team_entity_rating_scale_carries_the_level_through_a_small_opponent_coefficient():
+    """With the observed attacking mixture the defense expectation, like the attackers' prediction, reads the
+    defending rating through ``opponent_team_rating``. Stepped in target units, the entity then moves predictions by
+    only that coefficient's share of each step; stepped in the defending rating's units it learns the level exactly
+    as with a unit coefficient."""
+    history = _history()
+    mixture = {
+        "defense_context_side": "opponent",
+        "defense_prediction_uses_observed_team_mixture": True,
+    }
+    small = {"performance_coefficients": {"player_rating": 1.0, "opponent_team_rating": 0.1}}
+
+    def gaps(**overrides) -> list[float]:
+        frame = _fit(
+            _generator(defense_team_entity_prior_strength=2.0, **mixture, **overrides), history
+        )
+        return [_attack_gap(frame, season) for season in (2020, 2021, 2022)]
+
+    unit = gaps()
+    target_units = gaps(**small)
+    rating_units = gaps(defense_team_entity_rating_scale=True, **small)
+
+    assert all(slow < 0.5 * full for slow, full in zip(target_units, unit, strict=False))
+    assert rating_units == pytest.approx(unit)
