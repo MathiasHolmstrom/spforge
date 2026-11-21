@@ -512,6 +512,37 @@ def test_performance_predictor_fit__learns_linear_context_coefficient():
     assert predictor.target_zero_fraction == pytest.approx(0.0)
 
 
+@pytest.mark.parametrize("keep_held", [False, True])
+def test_performance_predictor_fit__subset_fit_keeps_held_centers_only_when_switched_on(keep_held):
+    # A rating without an intercept (as on a log target): "home" was fitted
+    # earlier (center 0.5); a later fit of only the new term "rest" holds it.
+    predictor = PerformancePredictor(
+        coefficients={"rating_difference": 0.0, "home": 0.0, "rest": 0.0},
+        sigmoid=False,
+        fit_features=["home"],
+        fit_intercept=False,
+    )
+    df = pl.DataFrame({"home": [0, 0, 1, 1], "rest": [0, 1, 0, 1], "perf": [-0.5, -0.5, 0.5, 0.5]})
+    predictor.fit(df, "perf")
+    assert predictor.feature_centers["home"] == pytest.approx(0.5)
+    assert predictor.coefficients["home"] == pytest.approx(1.0)
+    at_mean = {"rating_difference": 0.0, "home": 0.5, "rest": 0.5}
+    assert predictor.predict(at_mean) == pytest.approx(0.0)
+
+    predictor.fit_features = ["rest"]
+    predictor.keep_held_feature_centers = keep_held
+    predictor.fit(df, "perf")
+
+    if keep_held:
+        assert predictor.feature_centers == pytest.approx({"home": 0.5, "rest": 0.5})
+        assert predictor.predict(at_mean) == pytest.approx(0.0)
+    else:
+        # Off reproduces the earlier fit: the held term loses its center and
+        # its coefficient * center (1.0 * 0.5) moves the level.
+        assert predictor.feature_centers == pytest.approx({"rest": 0.5})
+        assert predictor.predict(at_mean) == pytest.approx(0.5)
+
+
 def test_performance_predictor_fit__learns_sigmoid_context_coefficient():
     predictor = PerformancePredictor(
         coefficients={"home": 0.0},

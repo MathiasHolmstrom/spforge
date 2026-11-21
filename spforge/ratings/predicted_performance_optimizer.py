@@ -116,6 +116,7 @@ class PredictedPerformanceOptimizer:
         backtrack_infeasible: bool = False,
         unclipped_search_start: bool = False,
         center_column_terms: bool = False,
+        keep_held_centers: bool = False,
     ):
         """``replay_workers`` threads evaluate a finite-difference gradient's
         replays concurrently, each on its own copy of the working generator
@@ -147,7 +148,13 @@ class PredictedPerformanceOptimizer:
         the center into its intercept. In a rating without an intercept (a log
         target) an uncentered column term with a large mean (a log rate) moves
         every expectation's level with its coefficient, which the ratings own,
-        so the replayed fit holds it near zero."""
+        so the replayed fit holds it near zero.
+
+        ``keep_held_centers`` (correctness fix, per configuration; off
+        reproduces the earlier output): the calibration fit of a subset of the
+        terms keeps the centers of the terms it holds. Off, it keeps only the
+        fitted terms' centers, so every held term's coefficient * center moves
+        the level of a rating without an intercept."""
         if loss not in {"weighted_mse", "binomial"}:
             raise ValueError("loss must be 'weighted_mse' or 'binomial'")
         self.rating_generator = rating_generator
@@ -162,6 +169,7 @@ class PredictedPerformanceOptimizer:
         self.backtrack_infeasible = bool(backtrack_infeasible)
         self.unclipped_search_start = bool(unclipped_search_start)
         self.center_column_terms = bool(center_column_terms)
+        self.keep_held_centers = bool(keep_held_centers)
         self.replay_workers = int(
             replay_workers if replay_workers is not None else (os.cpu_count() or 1)
         )
@@ -190,6 +198,8 @@ class PredictedPerformanceOptimizer:
         predictor.fit_intercept = self.fit_intercept
         if self.fit_features == []:
             predictor.fit_features = []
+        if self.keep_held_centers:
+            predictor.keep_held_feature_centers = True
         working_generator.fit_calibration(df)
         coefficients = dict(predictor.coefficients)
         intercept = float(predictor.intercept)

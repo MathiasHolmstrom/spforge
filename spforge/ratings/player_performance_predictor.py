@@ -270,6 +270,11 @@ def _solve_weighted_least_squares(
 class PerformancePredictor(RestoresInitParameters):
     requires_centered_target_mean = True
 
+    # Set per fit by PredictedPerformanceOptimizer(keep_held_centers=); a
+    # working-fit flag, never fitted state (the class default reproduces the
+    # earlier fit, which keeps only the fitted terms' centers).
+    keep_held_feature_centers: bool = False
+
     def __init__(
         self,
         coefficients: Mapping[str, float] | None = None,
@@ -544,10 +549,15 @@ class PerformancePredictor(RestoresInitParameters):
         if x_columns:
             x = np.column_stack([values[valid_mask] for values in x_columns])[fit_mask]
             centers = x.mean(axis=0)
-            self.feature_centers = {
+            fitted_centers = {
                 feature: float(center)
                 for feature, center in zip(column_fit_features, centers, strict=True)
             }
+            if self.keep_held_feature_centers:
+                # A term this fit holds keeps its center: coefficient and
+                # center jointly define its share of the score.
+                fitted_centers = {**self.feature_centers, **fitted_centers}
+            self.feature_centers = fitted_centers
             x = x - centers
         else:
             x = np.empty((transformed_y.size, 0))
