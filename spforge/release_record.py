@@ -395,6 +395,55 @@ def _fitted_rating(shape: str):
     return fitted, future, fitted.fit_transform(history)
 
 
+def _fitted_rating_opponent_context():
+    """The NBA usage shape with the opponent context entity on: each team's state learns how its
+    opponents' usage tilts along a player context column (the opposing defence moving usage
+    between a side's players), the coefficient search fitting the other terms."""
+    options, fit = _FITTED_RATINGS["log_split_precision"]
+    terms = ["opponent_team_rating", "is_home"]
+    league = _league().with_columns(
+        ctx=(pl.col("pid").str.slice(-1).cast(pl.Int64).cast(pl.Float64) - 1.5) / 10
+    )
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=ColumnNames(
+            player_id="pid",
+            team_id="tid",
+            match_id="mid",
+            start_date="dt",
+            participation_weight="pw",
+            projected_participation_weight="ppw",
+            defense_participation_weight="dpw",
+            projected_defense_participation_weight="pdpw",
+        ),
+        performance_predictor="difference",
+        performance_coefficients={
+            "player_rating": 1.0,
+            "ctx": 0.0,
+            "opponent_context_state": 1.0,
+            **dict.fromkeys(terms, 0.0),
+        },
+        intercept=0.0,
+        reference_rating=float("nan"),
+        requires_centered_target_mean=False,
+        non_predictor_features_out=["player_predicted_performance"],
+        opponent_context_entity="ctx",
+        opponent_context_entity_prior_strength=0.5,
+        **options,
+    )
+    last = league["dt"].max()
+    history = league.filter(pl.col("dt") != last)
+    future = league.filter(pl.col("dt") == last).drop("perf", "perf_against")
+    fitted = (
+        PredictedPerformanceOptimizer(
+            rating_generator=generator, fit_features=terms, replay_workers=1, **fit
+        )
+        .optimize(history)
+        .rating_generator
+    )
+    return fitted, future, fitted.fit_transform(history)
+
+
 Case = Callable[[], tuple[object, pl.DataFrame, pl.DataFrame]]
 
 # Each returns (fitted object, rows to serve, the rows its fit computed). Add a case for any
@@ -409,6 +458,7 @@ CASES: dict[str, Case] = {
         f"fitted_rating_{shape}": (lambda shape=shape: _fitted_rating(shape))
         for shape in _FITTED_RATINGS
     },
+    "fitted_rating_opponent_context": _fitted_rating_opponent_context,
 }
 
 
