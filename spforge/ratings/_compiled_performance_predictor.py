@@ -1996,12 +1996,8 @@ def run_historical_rating_kernel(
     opponent_context_state_column: int = -1,
     opponent_context_column: int = -1,
 ) -> HistoricalRatingKernelResult:
-    if (opponent_context_entity is None) != (opponent_context_state_column < 0) or (
-        opponent_context_state_column >= 0 and opponent_context_column < 0
-    ):
-        raise ValueError(
-            "opponent_context_state needs the opponent context entity and its context column"
-        )
+    if opponent_context_state_column >= 0 and opponent_context_column < 0:
+        raise ValueError("opponent_context_state needs its context column")
     if defense_team_entity_rating_scale:
         defense_team_entity_rating_scale = _defense_team_entity_rating_scale(compiled_predictor)
     if defense_prediction_uses_observed_team_mixture and (

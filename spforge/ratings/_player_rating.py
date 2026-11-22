@@ -4736,6 +4736,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def opponent_context_entity_enabled(self) -> bool:
         return getattr(self, "opponent_context_entity_prior_strength", None) is not None
 
+    @property
+    def computes_opponent_context_term(self) -> bool:
+        """The rating reads the opponent context term: only the historical kernel computes it."""
+        return OPPONENT_CONTEXT_STATE_FEATURE in getattr(self, "_performance_features", ())
+
     def _team_entity_kind_enabled(self, kind: str) -> bool:
         if kind == "opponent_context":
             return self.opponent_context_entity_enabled
@@ -4747,29 +4752,31 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         return "team_entity" if kind == "offense" else "defense_team_entity"
 
     def _opponent_context_kernel_kwargs(self) -> dict[str, int]:
-        """Where the kernel writes the opponent context term and reads its context column (-1: off)."""
-        if not self.opponent_context_entity_enabled:
-            return {}
+        """Where the kernel writes the opponent context term and reads its context column (none: no term).
+
+        Without a prior strength the entity learns nothing and every state stays 0: the declared term reads 0."""
         features = self._performance_features
+        if OPPONENT_CONTEXT_STATE_FEATURE not in features:
+            return {}
         return {
             "opponent_context_state_column": features.index(OPPONENT_CONTEXT_STATE_FEATURE),
             "opponent_context_column": features.index(self.opponent_context_entity_column),
         }
 
     def _validate_opponent_context_entity_config(self) -> None:
-        enabled = self.opponent_context_entity_enabled
         column = self.opponent_context_entity_column
-        if enabled != (column is not None):
-            raise ValueError(
-                "opponent_context_entity_prior_strength and opponent_context_entity_column go together"
-            )
         features = self._performance_features
         reads = OPPONENT_CONTEXT_STATE_FEATURE in features
-        if reads != enabled:
+        if (self.opponent_context_entity_enabled or reads) and column is None:
             raise ValueError(
-                f"The {OPPONENT_CONTEXT_STATE_FEATURE} term and the opponent context entity go together"
+                f"The opponent context entity and its {OPPONENT_CONTEXT_STATE_FEATURE} term need "
+                "opponent_context_entity_column"
             )
-        if enabled and column not in features:
+        if self.opponent_context_entity_enabled and not reads:
+            raise ValueError(
+                f"The opponent context entity needs its {OPPONENT_CONTEXT_STATE_FEATURE} predictor term"
+            )
+        if column is not None and column not in features:
             raise ValueError(
                 f"opponent_context_entity_column {column!r} must be declared as a predictor term"
             )
@@ -4880,7 +4887,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if (
             self.team_entity_enabled
             or self.defense_team_entity_enabled
-            or self.opponent_context_entity_enabled
+            or self.computes_opponent_context_term
         ):
             raise ValueError(f"The team entity is not supported by {path}")
         self._require_no_league_centering(path)
