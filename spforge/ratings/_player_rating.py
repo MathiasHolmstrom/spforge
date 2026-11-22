@@ -81,8 +81,6 @@ from spforge.ratings.performance_calibration import (
 )
 from spforge.ratings.player_performance_predictor import (
     COMPUTED_PERFORMANCE_FEATURES,
-    OPPONENT_CONTEXT_STATE_FEATURE,
-    TEAMMATE_PERFORMANCE_FEATURES,
     PerformancePredictor,
     PredictedPerformanceSample,
     PredictedPerformanceSampleBatch,
@@ -531,6 +529,12 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         """Row columns the rating reads besides its own state: its predictor's context terms
         (e.g. a league environment offset) and its confidence-shock columns, known before the match.
         Terms the kernels compute from the rating state (the teammate terms) are not columns."""
+        if self.opponent_context_entity:
+            return tuple(
+                f
+                for f in self._performance_features
+                if f not in COMPUTED_PERFORMANCE_FEATURES and f != "opponent_context_state"
+            )
         return tuple(
             f for f in self._performance_features if f not in COMPUTED_PERFORMANCE_FEATURES
         )
@@ -2724,11 +2728,13 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     # Saved before the switch existed: off.
     defense_team_entity_rating_scale: bool = False
-    # Saved before the opponent context entity existed: off.
+    # The opponent context entity (off unless opponent_context_entity names its context column), saved before it
+    # existed: off. Its state: (team index, values, weights, periods), None until a pass builds it.
+    opponent_context_entity: str | None = None
     opponent_context_entity_prior_strength: float | None = None
     opponent_context_entity_max_weight: float | None = None
-    opponent_context_entity_reversion_retention: float = 1.0
-    opponent_context_entity_column: str | None = None
+    opponent_context_entity_reversion_retention: float | None = None
+    _opponent_context_entity_state: tuple | None = None
 
     def __init__(
         self,
@@ -2838,8 +2844,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         defense_team_entity_rating_scale: bool = False,
         opponent_context_entity_prior_strength: float | None = None,
         opponent_context_entity_max_weight: float | None = None,
-        opponent_context_entity_reversion_retention: float = 1.0,
-        opponent_context_entity_column: str | None = None,
+        opponent_context_entity_reversion_retention: float | None = None,
+        opponent_context_entity: str | None = None,
         **kwargs: Any,
     ):
         # Fixed context terms (a coefficient on a row column that is not in
@@ -3112,37 +3118,33 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         # the prediction's slope in that rating), so the attackers face the whole level it learns. Off (today's
         # output): target units, read through the opponent_team_rating coefficient.
         self.defense_team_entity_rating_scale = bool(defense_team_entity_rating_scale)
-        # The opponent context entity (off when opponent_context_entity_prior_strength is None): one state
-        # per team, how far the attackers it faces tilt along a declared context column (their working
-        # residuals' slope on it), a shrunk running mean of what that team's defence does to how the
-        # attackers' predictions split between them. The attackers read it through the predictor term
-        # ``opponent_context_state`` (the state times their context value centered on their side).
-        self.opponent_context_entity_prior_strength = (
-            None
-            if opponent_context_entity_prior_strength is None
-            else float(opponent_context_entity_prior_strength)
-        )
-        self.opponent_context_entity_max_weight = (
-            None
-            if opponent_context_entity_max_weight is None
-            else float(opponent_context_entity_max_weight)
-        )
-        self.opponent_context_entity_reversion_retention = float(
+        # The opponent context entity (off unless opponent_context_entity names a context column, a declared
+        # predictor term): one state per team, how far the attackers it faces tilt along that column (their working
+        # residuals' slope on it, the column centered on their side), a shrunk running mean of what that team's
+        # defence does to how the attackers' expectation splits between them. The attackers read it through the
+        # computed predictor term ``opponent_context_state`` (the state times their side-centered context value),
+        # so it moves predictions only between a side's players. Without a prior strength it learns nothing and
+        # the term reads 0 (a rating may declare it before its tuning selects the prior); a reversion retention
+        # (None: 1, none) shrinks it toward 0 at each reversion period.
+        self.opponent_context_entity_prior_strength = opponent_context_entity_prior_strength
+        self.opponent_context_entity_max_weight = opponent_context_entity_max_weight
+        self.opponent_context_entity_reversion_retention = (
             opponent_context_entity_reversion_retention
         )
-        self.opponent_context_entity_column = opponent_context_entity_column
+        self.opponent_context_entity = opponent_context_entity
+        if self.opponent_context_entity_prior_strength and not self.opponent_context_entity:
+            raise ValueError(
+                "opponent_context_entity_prior_strength needs opponent_context_entity (its context column)"
+            )
+        if self.opponent_context_entity:
+            self._validate_opponent_context_entity()
         self._validate_team_entity_config()
-        self._validate_opponent_context_entity_config()
         self._team_entity_index: dict[Any, int] = {}
         self._team_entity_state: tuple[np.ndarray, np.ndarray, np.ndarray] = (
             TeamEntityArrays.new_state(0)
         )
         self._defense_team_entity_index: dict[Any, int] = {}
         self._defense_team_entity_state: tuple[np.ndarray, np.ndarray, np.ndarray] = (
-            TeamEntityArrays.new_state(0)
-        )
-        self._opponent_context_entity_index: dict[Any, int] = {}
-        self._opponent_context_entity_state: tuple[np.ndarray, np.ndarray, np.ndarray] = (
             TeamEntityArrays.new_state(0)
         )
         # center_opponent_on_league (off by default: today's raw opponent
@@ -3230,13 +3232,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state.setdefault("defense_team_entity_reversion_retention", 1.0)
         state.setdefault("_defense_team_entity_index", {})
         state.setdefault("_defense_team_entity_state", TeamEntityArrays.new_state(0))
-        # Saved before the opponent context entity existed: off.
-        state.setdefault("opponent_context_entity_prior_strength", None)
-        state.setdefault("opponent_context_entity_max_weight", None)
-        state.setdefault("opponent_context_entity_reversion_retention", 1.0)
-        state.setdefault("opponent_context_entity_column", None)
-        state.setdefault("_opponent_context_entity_index", {})
-        state.setdefault("_opponent_context_entity_state", TeamEntityArrays.new_state(0))
         # Saved before the league level existed: off.
         state.setdefault("_league_level_index", {})
         state.setdefault("_league_level_state", LeagueLevelArrays.new_state(0))
@@ -3694,13 +3689,17 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         # Period transitions are tracked whenever they can change a rating:
         # reversion toward the lookback anchor, a declared transition shift or
         # the team entity's own reversion.
+        if (
+            self.opponent_context_entity
+            and (self.opponent_context_entity_reversion_retention or 1.0) < 1.0
+        ):
+            return True
         return (
             self.rating_reversion_retention < 1.0
             or self._effective_rating_reversion_defense_retention < 1.0
             or self.rating_transition_shift_column is not None
             or getattr(self, "team_entity_reversion_retention", 1.0) < 1.0
             or getattr(self, "defense_team_entity_reversion_retention", 1.0) < 1.0
-            or getattr(self, "opponent_context_entity_reversion_retention", 1.0) < 1.0
             or self.offense_game_retention < 1.0
             or self.offense_population_game_retention < 1.0
             or self._effective_offense_anchor_game_retention < 1.0
@@ -4390,12 +4389,16 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             defense_team_entity=self._fresh_team_entity_arrays(
                 prepared_input.spans.side_team_codes, "defense"
             ),
-            opponent_context_entity=self._fresh_team_entity_arrays(
-                prepared_input.spans.side_team_codes, "opponent_context"
-            ),
             league_level=self._fresh_league_level_arrays(prepared_input.spans.side_team_codes),
         )
-        return self._run_historical_rating_kernel(**kwargs)
+        return self._run_historical_rating_kernel(
+            **kwargs,
+            opponent_context_entity=self._scratch_opponent_context_entity(
+                prepared_input.spans.side_team_codes
+            )
+            if self.opponent_context_entity
+            else None,
+        )
 
     def _unscaled_defense_context_weights(self, frame: pl.DataFrame) -> np.ndarray | None:
         if self.defense_context_side == "own":
@@ -4440,7 +4443,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
         return work_df[column].to_numpy().astype(np.float64, copy=False)
 
-    def _run_historical_rating_kernel(self, **kwargs: Any) -> HistoricalRatingKernelResult:
+    def _run_historical_rating_kernel(
+        self, opponent_context_entity: tuple | None = None, **kwargs: Any
+    ) -> HistoricalRatingKernelResult:
         owns_state = kwargs["off_ratings"] is self._array_player_state.off_rating
         off_start_values, def_start_values = self._kernel_start_values(
             kwargs["off_ratings"].shape[0], continuing=owns_state
@@ -4461,7 +4466,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             teammate_rate=getattr(self, "teammate_rate", False),
             team_rate=getattr(self, "team_rate", False),
             defense_team_entity_rating_scale=self.defense_team_entity_rating_scale,
-            **self._opponent_context_kernel_kwargs(),
+            opponent_context_entity=opponent_context_entity,
         )
         return result
 
@@ -4495,7 +4500,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def _computed_feature_column(self) -> int:
         """Where the kernels write the teammate term in the context values (-1: not used)."""
         features = self._performance_features
-        computed = [f for f in features if f in TEAMMATE_PERFORMANCE_FEATURES]
+        computed = [f for f in features if f in COMPUTED_PERFORMANCE_FEATURES]
         if len(computed) > 1:
             raise ValueError(f"A rating reads one teammate term, not {computed}")
         return features.index(computed[0]) if computed else -1
@@ -4506,6 +4511,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
     def _with_computed_feature_columns(self, frame: pl.DataFrame) -> pl.DataFrame:
         """The context columns the kernels compute, as placeholders the kernel overwrites before reading."""
+        if self.opponent_context_entity:
+            frame = frame.with_columns(
+                pl.lit(math.nan, dtype=pl.Float64).alias("opponent_context_state")
+            )
         computed = [f for f in self._performance_features if f in COMPUTED_PERFORMANCE_FEATURES]
         if not computed:
             return frame
@@ -4719,8 +4728,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._team_entity_state = TeamEntityArrays.new_state(0)
         self._defense_team_entity_index = {}
         self._defense_team_entity_state = TeamEntityArrays.new_state(0)
-        self._opponent_context_entity_index = {}
-        self._opponent_context_entity_state = TeamEntityArrays.new_state(0)
         self._league_level_index = {}
         self._league_level_state = LeagueLevelArrays.new_state(0)
 
@@ -4732,57 +4739,14 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def defense_team_entity_enabled(self) -> bool:
         return getattr(self, "defense_team_entity_prior_strength", None) is not None
 
-    @property
-    def opponent_context_entity_enabled(self) -> bool:
-        return getattr(self, "opponent_context_entity_prior_strength", None) is not None
-
-    @property
-    def computes_opponent_context_term(self) -> bool:
-        """The rating reads the opponent context term: only the historical kernel computes it."""
-        return OPPONENT_CONTEXT_STATE_FEATURE in getattr(self, "_performance_features", ())
-
     def _team_entity_kind_enabled(self, kind: str) -> bool:
-        if kind == "opponent_context":
-            return self.opponent_context_entity_enabled
         return self.team_entity_enabled if kind == "offense" else self.defense_team_entity_enabled
 
     def _team_entity_prefix(self, kind: str) -> str:
-        if kind == "opponent_context":
-            return "opponent_context_entity"
         return "team_entity" if kind == "offense" else "defense_team_entity"
 
-    def _opponent_context_kernel_kwargs(self) -> dict[str, int]:
-        """Where the kernel writes the opponent context term and reads its context column (none: no term).
-
-        Without a prior strength the entity learns nothing and every state stays 0: the declared term reads 0."""
-        features = self._performance_features
-        if OPPONENT_CONTEXT_STATE_FEATURE not in features:
-            return {}
-        return {
-            "opponent_context_state_column": features.index(OPPONENT_CONTEXT_STATE_FEATURE),
-            "opponent_context_column": features.index(self.opponent_context_entity_column),
-        }
-
-    def _validate_opponent_context_entity_config(self) -> None:
-        column = self.opponent_context_entity_column
-        features = self._performance_features
-        reads = OPPONENT_CONTEXT_STATE_FEATURE in features
-        if (self.opponent_context_entity_enabled or reads) and column is None:
-            raise ValueError(
-                f"The opponent context entity and its {OPPONENT_CONTEXT_STATE_FEATURE} term need "
-                "opponent_context_entity_column"
-            )
-        if self.opponent_context_entity_enabled and not reads:
-            raise ValueError(
-                f"The opponent context entity needs its {OPPONENT_CONTEXT_STATE_FEATURE} predictor term"
-            )
-        if column is not None and column not in features:
-            raise ValueError(
-                f"opponent_context_entity_column {column!r} must be declared as a predictor term"
-            )
-
     def _validate_team_entity_config(self) -> None:
-        for kind in ("offense", "defense", "opponent_context"):
+        for kind in ("offense", "defense"):
             prefix = self._team_entity_prefix(kind)
             prior_strength = getattr(self, f"{prefix}_prior_strength")
             max_weight = getattr(self, f"{prefix}_max_weight")
@@ -4883,12 +4847,104 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             retention=float(getattr(self, f"{prefix}_reversion_retention")),
         )
 
-    def _require_no_team_entity(self, path: str) -> None:
-        if (
-            self.team_entity_enabled
-            or self.defense_team_entity_enabled
-            or self.computes_opponent_context_term
+    def _validate_opponent_context_entity(self) -> None:
+        features = self._performance_features
+        if "opponent_context_state" not in features:
+            raise ValueError(
+                "The opponent context entity needs its opponent_context_state predictor term"
+            )
+        if self.opponent_context_entity not in features:
+            raise ValueError(
+                f"opponent_context_entity {self.opponent_context_entity!r} must be declared as a predictor term"
+            )
+        if not self.column_names or not self.column_names.projected_participation_weight:
+            raise ValueError(
+                "The opponent context term needs projected participation weights: realized playing time "
+                "is not known before the match"
+            )
+        prior_strength = self.opponent_context_entity_prior_strength
+        if prior_strength is not None and not (
+            math.isfinite(prior_strength) and prior_strength > 0.0
         ):
+            raise ValueError("opponent_context_entity_prior_strength must be finite and positive")
+        max_weight = self.opponent_context_entity_max_weight
+        if max_weight is not None and not max_weight > 0.0:
+            raise ValueError("opponent_context_entity_max_weight must be positive")
+        retention = self.opponent_context_entity_reversion_retention
+        if retention is not None:
+            if not 0.0 < retention <= 1.0:
+                raise ValueError("opponent_context_entity_reversion_retention must be in (0, 1]")
+            if retention < 1.0 and not self.rating_reversion_configured:
+                raise ValueError(
+                    "opponent_context_entity_reversion_retention below 1 needs reversion periods "
+                    "(rating_reversion_period_column or rating_reversion_period_start_month)"
+                )
+
+    def _opponent_context_kernel_input(
+        self,
+        side_team_entity: np.ndarray,
+        values: np.ndarray,
+        weights: np.ndarray,
+        periods: np.ndarray,
+    ) -> tuple:
+        """What the kernel reads for the opponent context term: (the team state or None, where it writes the term
+        in the context values, where it reads the context column). Without a prior strength nothing is learned
+        and the term reads 0."""
+        features = self._performance_features
+        columns = (
+            features.index("opponent_context_state"),
+            features.index(self.opponent_context_entity),
+        )
+        prior_strength = self.opponent_context_entity_prior_strength
+        if prior_strength is None:
+            return None, *columns
+        max_weight = self.opponent_context_entity_max_weight
+        retention = self.opponent_context_entity_reversion_retention
+        entity = TeamEntityArrays(
+            side_team_entity=side_team_entity,
+            values=values,
+            weights=weights,
+            periods=periods,
+            prior_strength=float(prior_strength),
+            max_weight=math.inf if max_weight is None else float(max_weight),
+            retention=1.0 if retention is None else float(retention),
+        )
+        return entity, *columns
+
+    def _opponent_context_entity_arrays(self, side_team_ids: Sequence[Any], fresh: bool) -> tuple:
+        """The persistent opponent context state, grown for new teams, with each side's index (``fresh``: it starts
+        empty and is kept for what follows)."""
+        if fresh or self._opponent_context_entity_state is None:
+            self._opponent_context_entity_state = ({}, *TeamEntityArrays.new_state(0))
+        index, values, weights, periods = self._opponent_context_entity_state
+        side_team_entity = np.empty(len(side_team_ids), dtype=np.int64)
+        for side, team_id in enumerate(side_team_ids):
+            if team_id is None:
+                side_team_entity[side] = -1
+                continue
+            key = str(team_id)
+            if key not in index:
+                index[key] = len(index)
+            side_team_entity[side] = index[key]
+        if values.shape[0] < len(index):
+            new_values, new_weights, new_periods = TeamEntityArrays.new_state(len(index))
+            new_values[: values.shape[0]] = values
+            new_weights[: weights.shape[0]] = weights
+            new_periods[: periods.shape[0]] = periods
+            values, weights, periods = new_values, new_weights, new_periods
+            self._opponent_context_entity_state = (index, values, weights, periods)
+        return self._opponent_context_kernel_input(side_team_entity, values, weights, periods)
+
+    def _scratch_opponent_context_entity(self, side_team_codes: np.ndarray) -> tuple:
+        """A scratch opponent context state for a replay that keeps no state (tuning, calibration)."""
+        codes = np.asarray(side_team_codes, dtype=np.int64)
+        n_teams = int(codes.max()) + 1 if codes.size else 0
+        return self._opponent_context_kernel_input(codes, *TeamEntityArrays.new_state(n_teams))
+
+    def _require_no_team_entity(self, path: str) -> None:
+        if self.opponent_context_entity:
+            raise ValueError(f"The opponent context entity is not supported by {path}")
+        if self.team_entity_enabled or self.defense_team_entity_enabled:
             raise ValueError(f"The team entity is not supported by {path}")
         self._require_no_league_centering(path)
 
@@ -5352,7 +5408,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **state_prior_kwargs,
             team_entity=self._team_entity_arrays(side_team_ids),
             defense_team_entity=self._team_entity_arrays(side_team_ids, "defense"),
-            opponent_context_entity=self._team_entity_arrays(side_team_ids, "opponent_context"),
+            opponent_context_entity=self._opponent_context_entity_arrays(side_team_ids, False)
+            if self.opponent_context_entity
+            else None,
             league_level=self._league_level_arrays(side_team_ids),
             performance=performance_values,
             performance_valid=performance_valid_values,
@@ -5996,9 +6054,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             defense_team_entity=self._fresh_path_team_entity_arrays(
                 team_id_by_code, spans.side_team_codes, "defense"
             ),
-            opponent_context_entity=self._fresh_path_team_entity_arrays(
-                team_id_by_code, spans.side_team_codes, "opponent_context"
-            ),
+            opponent_context_entity=self._opponent_context_entity_arrays(
+                [team_id_by_code[int(code)] for code in spans.side_team_codes], True
+            )
+            if self.opponent_context_entity
+            else None,
             league_level=self._fresh_path_league_level_arrays(
                 team_id_by_code, spans.side_team_codes
             ),
@@ -6319,7 +6379,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **future_prior_kwargs,
             team_entity=self._team_entity_arrays(side_team_ids),
             defense_team_entity=self._team_entity_arrays(side_team_ids, "defense"),
-            opponent_context_entity=self._team_entity_arrays(side_team_ids, "opponent_context"),
+            opponent_context_entity=self._opponent_context_entity_arrays(side_team_ids, False)
+            if self.opponent_context_entity
+            else None,
             league_level=self._league_level_arrays(side_team_ids),
             performance=np.asarray(performance_values, dtype=np.float64),
             performance_valid=np.asarray(performance_valid_values, dtype=np.bool_),
@@ -6665,6 +6727,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def _validate_performance_features(self, df: pl.DataFrame) -> None:
         # Computed terms are written by the kernels, never read from a column.
         columns = [f for f in self._performance_features if f not in COMPUTED_PERFORMANCE_FEATURES]
+        if self.opponent_context_entity:
+            columns = [f for f in columns if f != "opponent_context_state"]
         missing = [feature for feature in columns if feature not in df.columns]
         if missing:
             raise ValueError(f"Missing performance coefficient feature columns: {missing}")
@@ -6721,6 +6785,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         for index, feature in enumerate(self._performance_features):
             if feature in COMPUTED_PERFORMANCE_FEATURES:
                 # Written by the kernel from the rating state before it is read.
+                values[index] = math.nan
+                continue
+            if self.opponent_context_entity and feature == "opponent_context_state":
+                # Written by the kernel from the opponent context state before it is read.
                 values[index] = math.nan
                 continue
             if feature not in source:

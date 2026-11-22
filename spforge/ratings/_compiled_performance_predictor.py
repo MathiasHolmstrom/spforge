@@ -1992,12 +1992,16 @@ def run_historical_rating_kernel(
     team_rate: bool = False,
     defense_team_entity: TeamEntityArrays | None = None,
     defense_team_entity_rating_scale: bool = False,
-    opponent_context_entity: TeamEntityArrays | None = None,
-    opponent_context_state_column: int = -1,
-    opponent_context_column: int = -1,
+    opponent_context_entity: tuple[TeamEntityArrays | None, int, int] | None = None,
 ) -> HistoricalRatingKernelResult:
-    if opponent_context_state_column >= 0 and opponent_context_column < 0:
-        raise ValueError("opponent_context_state needs its context column")
+    # The opponent context term (off: None): the team state (None: it learns nothing and the term reads 0), where
+    # the term is written in the context values and where its context column is read.
+    opponent_context_state_column = opponent_context_column = -1
+    opponent_context_team_entity = None
+    if opponent_context_entity:
+        opponent_context_team_entity, opponent_context_state_column, opponent_context_column = (
+            opponent_context_entity
+        )
     if defense_team_entity_rating_scale:
         defense_team_entity_rating_scale = _defense_team_entity_rating_scale(compiled_predictor)
     if defense_prediction_uses_observed_team_mixture and (
@@ -2186,7 +2190,7 @@ def run_historical_rating_kernel(
         teammate_rate=bool(teammate_rate),
         team_rate=bool(team_rate),
         defense_team_entity_rating_scale=defense_team_entity_rating_scale,
-        opponent_context_args=_team_entity_kernel_args(opponent_context_entity),
+        opponent_context_args=_team_entity_kernel_args(opponent_context_team_entity),
         opponent_context_state_column=int(opponent_context_state_column),
         opponent_context_column=int(opponent_context_column),
     )
