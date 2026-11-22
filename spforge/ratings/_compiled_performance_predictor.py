@@ -827,6 +827,135 @@ def _apply_team_entity_updates(
         weights[team] = min(weights[team] + pending_weights[index], max_weight)
 
 
+@njit(cache=True)
+def _working_weight(prediction: float, target_model_id: int, zero_probability: float) -> float:
+    """The IRLS weight factor that goes with ``_working_residual``: the prediction's slope in the score
+    for a log-family target (the residual's denominator), 1.0 for linear and logistic targets."""
+    if target_model_id == 2:
+        return prediction
+    if target_model_id == 3:
+        return prediction + 1.0
+    if target_model_id == 4:
+        return prediction + zero_probability
+    return 1.0
+
+
+@njit(cache=True)
+def _fill_opponent_context_feature(
+    side: int,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    projected_participation_weight: np.ndarray,
+    extra_values: np.ndarray,
+    state_column: int,
+    context_column: int,
+    opponent_value: float,
+) -> None:
+    """Each attacker's ``opponent_context_state`` term: the defending team's opponent context state times his
+    context value centered on his side (projected-participation-weighted mean), so the term only moves the
+    side's prediction between its players. Pre-match state and projected weights only: the same in history
+    and serving. A missing context value reads 0 (the side's mean)."""
+    start = side_starts[side]
+    end = start + side_lengths[side]
+    weighted_sum = 0.0
+    weight_sum = 0.0
+    for occurrence in range(start, end):
+        weight = projected_participation_weight[occurrence]
+        context = extra_values[occurrence, context_column]
+        if weight > 0.0 and math.isfinite(context):
+            weighted_sum += weight * context
+            weight_sum += weight
+    mean = weighted_sum / weight_sum if weight_sum > 0.0 else 0.0
+    for occurrence in range(start, end):
+        context = extra_values[occurrence, context_column]
+        extra_values[occurrence, state_column] = (
+            opponent_value * (context - mean) if math.isfinite(context) else 0.0
+        )
+
+
+@njit(cache=True)
+def _opponent_context_side_change(
+    side: int,
+    opponent_side: int,
+    output_start: int,
+    side_starts: np.ndarray,
+    side_lengths: np.ndarray,
+    side_team_entity: np.ndarray,
+    performance: np.ndarray,
+    performance_valid: np.ndarray,
+    participation_weight: np.ndarray,
+    extra_values: np.ndarray,
+    context_column: int,
+    out_pred_off: np.ndarray,
+    target_model_id: int,
+    zero_inflated_probability: float,
+    weights: np.ndarray,
+    prior_strength: float,
+) -> tuple[int, float, float]:
+    """The defending team's opponent context state: its precision step from the attackers it faced.
+
+    The state is how far the attackers' working residuals tilt along their context value (centered on
+    the side) when they face this team: the weighted slope num / info with num = sum w r c and
+    info = sum w c**2, w the participation weight times the IRLS weight. The residuals are against
+    predictions that already hold the state's term, so a match of information I moves the state
+    I / (accumulated information + prior_strength + I) of the way along that slope: a running shrunk
+    mean. Returns (team, change, I); team -1 when nothing is learned.
+    """
+    if side_team_entity.shape[0] == 0 or math.isnan(prior_strength):
+        return -1, 0.0, 0.0
+    team = side_team_entity[opponent_side]
+    if team < 0:
+        return -1, 0.0, 0.0
+    start = side_starts[side]
+    weighted_sum = 0.0
+    weight_sum = 0.0
+    for item in range(side_lengths[side]):
+        occurrence = start + item
+        weight = participation_weight[occurrence]
+        context = extra_values[occurrence, context_column]
+        if (
+            performance_valid[occurrence]
+            and math.isfinite(weight)
+            and weight > 0.0
+            and math.isfinite(context)
+        ):
+            weight *= _working_weight(
+                out_pred_off[output_start + item], target_model_id, zero_inflated_probability
+            )
+            weighted_sum += weight * context
+            weight_sum += weight
+    if weight_sum <= 0.0:
+        return -1, 0.0, 0.0
+    mean = weighted_sum / weight_sum
+    slope_sum = 0.0
+    information = 0.0
+    for item in range(side_lengths[side]):
+        occurrence = start + item
+        weight = participation_weight[occurrence]
+        context = extra_values[occurrence, context_column]
+        if (
+            performance_valid[occurrence]
+            and math.isfinite(weight)
+            and weight > 0.0
+            and math.isfinite(context)
+        ):
+            prediction = out_pred_off[output_start + item]
+            weight *= _working_weight(prediction, target_model_id, zero_inflated_probability)
+            centered = context - mean
+            slope_sum += (
+                weight
+                * centered
+                * _working_residual(
+                    performance[occurrence], prediction, target_model_id, zero_inflated_probability
+                )
+            )
+            information += weight * centered * centered
+    if information <= 0.0:
+        return -1, 0.0, 0.0
+    step = information / (weights[team] + prior_strength + information)
+    return team, step * slope_sum / information, information
+
+
 def run_staged_historical_rating_kernel(
     *,
     compiled_predictor: CompiledPerformancePredictor,
@@ -1863,7 +1992,16 @@ def run_historical_rating_kernel(
     team_rate: bool = False,
     defense_team_entity: TeamEntityArrays | None = None,
     defense_team_entity_rating_scale: bool = False,
+    opponent_context_entity: TeamEntityArrays | None = None,
+    opponent_context_state_column: int = -1,
+    opponent_context_column: int = -1,
 ) -> HistoricalRatingKernelResult:
+    if (opponent_context_entity is None) != (opponent_context_state_column < 0) or (
+        opponent_context_state_column >= 0 and opponent_context_column < 0
+    ):
+        raise ValueError(
+            "opponent_context_state needs the opponent context entity and its context column"
+        )
     if defense_team_entity_rating_scale:
         defense_team_entity_rating_scale = _defense_team_entity_rating_scale(compiled_predictor)
     if defense_prediction_uses_observed_team_mixture and (
@@ -2052,6 +2190,9 @@ def run_historical_rating_kernel(
         teammate_rate=bool(teammate_rate),
         team_rate=bool(team_rate),
         defense_team_entity_rating_scale=defense_team_entity_rating_scale,
+        opponent_context_args=_team_entity_kernel_args(opponent_context_entity),
+        opponent_context_state_column=int(opponent_context_state_column),
+        opponent_context_column=int(opponent_context_column),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -6607,6 +6748,9 @@ def _run_historical_rating_kernel(
     teammate_rate: bool = False,
     team_rate: bool = False,
     defense_team_entity_rating_scale: float = 0.0,
+    opponent_context_args: tuple | None = None,
+    opponent_context_state_column: int = -1,
+    opponent_context_column: int = -1,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -6617,6 +6761,15 @@ def _run_historical_rating_kernel(
     np.ndarray,
     np.ndarray,
 ]:
+    (
+        opponent_context_side_team,
+        opponent_context_values,
+        opponent_context_weights,
+        opponent_context_periods,
+        opponent_context_prior_strength,
+        opponent_context_max_weight,
+        opponent_context_retention,
+    ) = opponent_context_args
     n_occurrences = player_indices.shape[0]
     n_matches = match_day_numbers.shape[0]
     out_player_indices = np.empty(n_occurrences, dtype=np.int64)
@@ -6671,6 +6824,10 @@ def _run_historical_rating_kernel(
     pending_defense_team_weights = np.empty(2 * n_matches, dtype=np.float64)
     pending_defense_team_count = 0
     pending_team_count = 0
+    pending_context_team_ids = np.empty(2 * n_matches, dtype=np.int64)
+    pending_context_team_changes = np.empty(2 * n_matches, dtype=np.float64)
+    pending_context_team_weights = np.empty(2 * n_matches, dtype=np.float64)
+    pending_context_team_count = 0
     cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
     cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
     population_off_sums = np.zeros(off_ratings.shape[0] + 1)
@@ -6797,6 +6954,16 @@ def _run_historical_rating_kernel(
                 defense_team_entity_max_weight,
             )
             pending_defense_team_count = 0
+            _apply_team_entity_updates(
+                opponent_context_values,
+                opponent_context_weights,
+                pending_context_team_ids,
+                pending_context_team_changes,
+                pending_context_team_weights,
+                pending_context_team_count,
+                opponent_context_max_weight,
+            )
+            pending_context_team_count = 0
             for league_item in range(league_pending_count):
                 league_team = league_pending_team[league_item]
                 if math.isnan(league_off_values[league_team]):
@@ -7115,6 +7282,44 @@ def _run_historical_rating_kernel(
             defense_team_entity_periods,
             defense_team_entity_retention,
         )
+        if opponent_context_state_column >= 0:
+            # Each side's attackers read the opposing team's opponent context state.
+            side1_context_state = _team_entity_pre_match(
+                side1,
+                side_starts,
+                side_lengths,
+                opponent_context_side_team,
+                rating_reversion_period,
+                opponent_context_values,
+                opponent_context_weights,
+                opponent_context_periods,
+                opponent_context_retention,
+            )
+            side2_context_state = _team_entity_pre_match(
+                side2,
+                side_starts,
+                side_lengths,
+                opponent_context_side_team,
+                rating_reversion_period,
+                opponent_context_values,
+                opponent_context_weights,
+                opponent_context_periods,
+                opponent_context_retention,
+            )
+            for context_side, context_state in (
+                (side1, side2_context_state),
+                (side2, side1_context_state),
+            ):
+                _fill_opponent_context_feature(
+                    context_side,
+                    side_starts,
+                    side_lengths,
+                    projected_participation_weight,
+                    extra_values,
+                    opponent_context_state_column,
+                    opponent_context_column,
+                    context_state,
+                )
         league_off_level = 0.0
         league_def_level = 0.0
         if use_league_level:
@@ -7414,6 +7619,34 @@ def _run_historical_rating_kernel(
                 pending_defense_team_changes[pending_defense_team_count] = team_change
                 pending_defense_team_weights[pending_defense_team_count] = team_weight
                 pending_defense_team_count += 1
+        if opponent_context_state_column >= 0:
+            for context_side, context_opponent, context_output_start in (
+                (side1, side2, side1_output_start),
+                (side2, side1, side2_output_start),
+            ):
+                team, team_change, team_weight = _opponent_context_side_change(
+                    context_side,
+                    context_opponent,
+                    context_output_start,
+                    side_starts,
+                    side_lengths,
+                    opponent_context_side_team,
+                    performance,
+                    performance_valid,
+                    participation_weight,
+                    extra_values,
+                    opponent_context_column,
+                    out_pred_off,
+                    target_model_id,
+                    zero_inflated_probability,
+                    opponent_context_weights,
+                    opponent_context_prior_strength,
+                )
+                if team >= 0:
+                    pending_context_team_ids[pending_context_team_count] = team
+                    pending_context_team_changes[pending_context_team_count] = team_change
+                    pending_context_team_weights[pending_context_team_count] = team_weight
+                    pending_context_team_count += 1
         pending_side_indices[side1_pending_start:side2_pending_start] = side1
         pending_side_indices[side2_pending_start:pending_position] = side2
         if last_update_index == -1:
@@ -7524,6 +7757,16 @@ def _run_historical_rating_kernel(
             defense_team_entity_max_weight,
         )
         pending_defense_team_count = 0
+        _apply_team_entity_updates(
+            opponent_context_values,
+            opponent_context_weights,
+            pending_context_team_ids,
+            pending_context_team_changes,
+            pending_context_team_weights,
+            pending_context_team_count,
+            opponent_context_max_weight,
+        )
+        pending_context_team_count = 0
         for league_item in range(league_pending_count):
             league_team = league_pending_team[league_item]
             if math.isnan(league_off_values[league_team]):
