@@ -2734,6 +2734,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     opponent_context_entity_prior_strength: float | None = None
     opponent_context_entity_max_weight: float | None = None
     opponent_context_entity_reversion_retention: float | None = None
+    # A secondary context column (off: weight 0, today's output): each context value the state reads is its context
+    # column plus this weight times the secondary column, so one state learns along a blend of two measures of the
+    # same quantity (a recent and a long-run one). The weight is tunable.
+    opponent_context_entity_secondary: str | None = None
+    opponent_context_entity_secondary_weight: float = 0.0
     _opponent_context_entity_state: tuple | None = None
 
     def __init__(
@@ -2846,6 +2851,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         opponent_context_entity_max_weight: float | None = None,
         opponent_context_entity_reversion_retention: float | None = None,
         opponent_context_entity: str | None = None,
+        opponent_context_entity_secondary: str | None = None,
+        opponent_context_entity_secondary_weight: float = 0.0,
         **kwargs: Any,
     ):
         # Fixed context terms (a coefficient on a row column that is not in
@@ -3132,6 +3139,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             opponent_context_entity_reversion_retention
         )
         self.opponent_context_entity = opponent_context_entity
+        self.opponent_context_entity_secondary = opponent_context_entity_secondary
+        self.opponent_context_entity_secondary_weight = opponent_context_entity_secondary_weight
+        if self.opponent_context_entity_secondary and not self.opponent_context_entity:
+            raise ValueError(
+                "opponent_context_entity_secondary needs opponent_context_entity (its context column)"
+            )
         if self.opponent_context_entity_prior_strength and not self.opponent_context_entity:
             raise ValueError(
                 "opponent_context_entity_prior_strength needs opponent_context_entity (its context column)"
@@ -4467,8 +4480,21 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             team_rate=getattr(self, "team_rate", False),
             defense_team_entity_rating_scale=self.defense_team_entity_rating_scale,
             opponent_context_entity=opponent_context_entity,
+            **self._opponent_context_secondary_kwargs(),
         )
         return result
+
+    def _opponent_context_secondary_kwargs(self) -> dict:
+        if self.opponent_context_entity_secondary_weight:
+            return {
+                "opponent_context_secondary_column": self._performance_features.index(
+                    self.opponent_context_entity_secondary
+                ),
+                "opponent_context_secondary_weight": float(
+                    self.opponent_context_entity_secondary_weight
+                ),
+            }
+        return {}
 
     @property
     def _publishes_expected_performance(self) -> bool:
@@ -4856,6 +4882,21 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if self.opponent_context_entity not in features:
             raise ValueError(
                 f"opponent_context_entity {self.opponent_context_entity!r} must be declared as a predictor term"
+            )
+        if (
+            self.opponent_context_entity_secondary
+            and self.opponent_context_entity_secondary not in features
+        ):
+            raise ValueError(
+                f"opponent_context_entity_secondary {self.opponent_context_entity_secondary!r} must be declared "
+                "as a predictor term"
+            )
+        if self.opponent_context_entity_secondary_weight and not (
+            self.opponent_context_entity_secondary
+            and math.isfinite(self.opponent_context_entity_secondary_weight)
+        ):
+            raise ValueError(
+                "opponent_context_entity_secondary_weight needs opponent_context_entity_secondary and must be finite"
             )
         if not self.column_names or not self.column_names.projected_participation_weight:
             raise ValueError(

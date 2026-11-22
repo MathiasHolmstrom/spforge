@@ -850,6 +850,8 @@ def _fill_opponent_context_feature(
     state_column: int,
     context_column: int,
     opponent_value: float,
+    opponent_context_secondary_column: int = 0,
+    opponent_context_secondary_weight: float = 0.0,
 ) -> None:
     """Each attacker's ``opponent_context_state`` term: the defending team's opponent context state times his
     context value centered on his side (projected-participation-weighted mean), so the term only moves the
@@ -862,12 +864,22 @@ def _fill_opponent_context_feature(
     for occurrence in range(start, end):
         weight = projected_participation_weight[occurrence]
         context = extra_values[occurrence, context_column]
+        if opponent_context_secondary_weight:
+            context += (
+                opponent_context_secondary_weight
+                * extra_values[occurrence, opponent_context_secondary_column]
+            )
         if weight > 0.0 and math.isfinite(context):
             weighted_sum += weight * context
             weight_sum += weight
     mean = weighted_sum / weight_sum if weight_sum > 0.0 else 0.0
     for occurrence in range(start, end):
         context = extra_values[occurrence, context_column]
+        if opponent_context_secondary_weight:
+            context += (
+                opponent_context_secondary_weight
+                * extra_values[occurrence, opponent_context_secondary_column]
+            )
         extra_values[occurrence, state_column] = (
             opponent_value * (context - mean) if math.isfinite(context) else 0.0
         )
@@ -891,6 +903,8 @@ def _opponent_context_side_change(
     zero_inflated_probability: float,
     weights: np.ndarray,
     prior_strength: float,
+    opponent_context_secondary_column: int = 0,
+    opponent_context_secondary_weight: float = 0.0,
 ) -> tuple[int, float, float]:
     """The defending team's opponent context state: its precision step from the attackers it faced.
 
@@ -913,6 +927,11 @@ def _opponent_context_side_change(
         occurrence = start + item
         weight = participation_weight[occurrence]
         context = extra_values[occurrence, context_column]
+        if opponent_context_secondary_weight:
+            context += (
+                opponent_context_secondary_weight
+                * extra_values[occurrence, opponent_context_secondary_column]
+            )
         if (
             performance_valid[occurrence]
             and math.isfinite(weight)
@@ -933,6 +952,11 @@ def _opponent_context_side_change(
         occurrence = start + item
         weight = participation_weight[occurrence]
         context = extra_values[occurrence, context_column]
+        if opponent_context_secondary_weight:
+            context += (
+                opponent_context_secondary_weight
+                * extra_values[occurrence, opponent_context_secondary_column]
+            )
         if (
             performance_valid[occurrence]
             and math.isfinite(weight)
@@ -1993,9 +2017,12 @@ def run_historical_rating_kernel(
     defense_team_entity: TeamEntityArrays | None = None,
     defense_team_entity_rating_scale: bool = False,
     opponent_context_entity: tuple[TeamEntityArrays | None, int, int] | None = None,
+    opponent_context_secondary_column: int = 0,
+    opponent_context_secondary_weight: float = 0.0,
 ) -> HistoricalRatingKernelResult:
     # The opponent context term (off: None): the team state (None: it learns nothing and the term reads 0), where
     # the term is written in the context values and where its context column is read.
+    # A secondary context column (off: weight 0) adds its weight times that column to each context value read.
     opponent_context_state_column = opponent_context_column = -1
     opponent_context_team_entity = None
     if opponent_context_entity:
@@ -2193,6 +2220,8 @@ def run_historical_rating_kernel(
         opponent_context_args=_team_entity_kernel_args(opponent_context_team_entity),
         opponent_context_state_column=int(opponent_context_state_column),
         opponent_context_column=int(opponent_context_column),
+        opponent_context_secondary_column=opponent_context_secondary_column,
+        opponent_context_secondary_weight=opponent_context_secondary_weight,
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -6751,6 +6780,8 @@ def _run_historical_rating_kernel(
     opponent_context_args: tuple | None = None,
     opponent_context_state_column: int = -1,
     opponent_context_column: int = -1,
+    opponent_context_secondary_column: int = 0,
+    opponent_context_secondary_weight: float = 0.0,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -7319,6 +7350,8 @@ def _run_historical_rating_kernel(
                     opponent_context_state_column,
                     opponent_context_column,
                     context_state,
+                    opponent_context_secondary_column=opponent_context_secondary_column,
+                    opponent_context_secondary_weight=opponent_context_secondary_weight,
                 )
         league_off_level = 0.0
         league_def_level = 0.0
@@ -7641,6 +7674,8 @@ def _run_historical_rating_kernel(
                     zero_inflated_probability,
                     opponent_context_weights,
                     opponent_context_prior_strength,
+                    opponent_context_secondary_column=opponent_context_secondary_column,
+                    opponent_context_secondary_weight=opponent_context_secondary_weight,
                 )
                 if team >= 0:
                     pending_context_team_ids[pending_context_team_count] = team
