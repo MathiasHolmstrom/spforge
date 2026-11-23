@@ -173,6 +173,23 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[pl.DataFrame], pl.DataFra
         lambda f: f,
         True,
     ),
+    "player_opponent_context_entity_2": (
+        _player_rating(
+            {"projected_participation_weight": "pw"},
+            performance_coefficients={
+                "player_rating": 1.0,
+                "ctx": 0.0,
+                "opponent_context_state_2": 1.0,
+            },
+            opponent_context_entity_2="ctx",
+            opponent_context_entity_2_prior_strength=2.0,
+        ),
+        lambda f: f.with_columns(
+            pl.lit(1.0).alias("pw"),
+            pl.when(pl.col("player").str.ends_with("1")).then(0.1).otherwise(-0.1).alias("ctx"),
+        ),
+        True,
+    ),
     "player_pooled_level_offset": (
         _player_rating(
             {"start_rating_group": "group"},

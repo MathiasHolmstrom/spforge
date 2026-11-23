@@ -2019,6 +2019,7 @@ def run_historical_rating_kernel(
     opponent_context_entity: tuple[TeamEntityArrays | None, int, int] | None = None,
     opponent_context_secondary_column: int = 0,
     opponent_context_secondary_weight: float = 0.0,
+    opponent_context_entity_2: tuple | None = None,
 ) -> HistoricalRatingKernelResult:
     # The opponent context term (off: None): the team state (None: it learns nothing and the term reads 0), where
     # the term is written in the context values and where its context column is read.
@@ -2222,6 +2223,7 @@ def run_historical_rating_kernel(
         opponent_context_column=int(opponent_context_column),
         opponent_context_secondary_column=opponent_context_secondary_column,
         opponent_context_secondary_weight=opponent_context_secondary_weight,
+        opponent_context_entity_2=opponent_context_entity_2,
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -6782,6 +6784,7 @@ def _run_historical_rating_kernel(
     opponent_context_column: int = -1,
     opponent_context_secondary_column: int = 0,
     opponent_context_secondary_weight: float = 0.0,
+    opponent_context_entity_2: tuple | None = None,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -6792,6 +6795,21 @@ def _run_historical_rating_kernel(
     np.ndarray,
     np.ndarray,
 ]:
+    # A second opponent context state (off: None): its own team state on its own context column, read and learned
+    # as the first (no secondary column). (side team, values, weights, periods, prior strength, max weight,
+    # retention, the term's column, the context column).
+    if opponent_context_entity_2 is not None:
+        (
+            opponent_context2_side_team,
+            opponent_context2_values,
+            opponent_context2_weights,
+            opponent_context2_periods,
+            opponent_context2_prior_strength,
+            opponent_context2_max_weight,
+            opponent_context2_retention,
+            opponent_context2_state_column,
+            opponent_context2_column,
+        ) = opponent_context_entity_2
     (
         opponent_context_side_team,
         opponent_context_values,
@@ -6859,6 +6877,11 @@ def _run_historical_rating_kernel(
     pending_context_team_changes = np.empty(2 * n_matches, dtype=np.float64)
     pending_context_team_weights = np.empty(2 * n_matches, dtype=np.float64)
     pending_context_team_count = 0
+    if opponent_context_entity_2 is not None:
+        pending_context2_team_ids = np.empty(2 * n_matches, dtype=np.int64)
+        pending_context2_team_changes = np.empty(2 * n_matches, dtype=np.float64)
+        pending_context2_team_weights = np.empty(2 * n_matches, dtype=np.float64)
+        pending_context2_team_count = 0
     cached_offense_start_ratings = np.full(off_ratings.shape[0] + 1, math.nan)
     cached_defense_start_ratings = np.full(def_ratings.shape[0] + 1, math.nan)
     population_off_sums = np.zeros(off_ratings.shape[0] + 1)
@@ -6995,6 +7018,17 @@ def _run_historical_rating_kernel(
                 opponent_context_max_weight,
             )
             pending_context_team_count = 0
+            if opponent_context_entity_2 is not None:
+                _apply_team_entity_updates(
+                    opponent_context2_values,
+                    opponent_context2_weights,
+                    pending_context2_team_ids,
+                    pending_context2_team_changes,
+                    pending_context2_team_weights,
+                    pending_context2_team_count,
+                    opponent_context2_max_weight,
+                )
+                pending_context2_team_count = 0
             for league_item in range(league_pending_count):
                 league_team = league_pending_team[league_item]
                 if math.isnan(league_off_values[league_team]):
@@ -7353,6 +7387,43 @@ def _run_historical_rating_kernel(
                     opponent_context_secondary_column=opponent_context_secondary_column,
                     opponent_context_secondary_weight=opponent_context_secondary_weight,
                 )
+        if opponent_context_entity_2 is not None:
+            side1_context2_state = _team_entity_pre_match(
+                side1,
+                side_starts,
+                side_lengths,
+                opponent_context2_side_team,
+                rating_reversion_period,
+                opponent_context2_values,
+                opponent_context2_weights,
+                opponent_context2_periods,
+                opponent_context2_retention,
+            )
+            side2_context2_state = _team_entity_pre_match(
+                side2,
+                side_starts,
+                side_lengths,
+                opponent_context2_side_team,
+                rating_reversion_period,
+                opponent_context2_values,
+                opponent_context2_weights,
+                opponent_context2_periods,
+                opponent_context2_retention,
+            )
+            for context_side, context_state in (
+                (side1, side2_context2_state),
+                (side2, side1_context2_state),
+            ):
+                _fill_opponent_context_feature(
+                    context_side,
+                    side_starts,
+                    side_lengths,
+                    projected_participation_weight,
+                    extra_values,
+                    opponent_context2_state_column,
+                    opponent_context2_column,
+                    context_state,
+                )
         league_off_level = 0.0
         league_def_level = 0.0
         if use_league_level:
@@ -7682,6 +7753,34 @@ def _run_historical_rating_kernel(
                     pending_context_team_changes[pending_context_team_count] = team_change
                     pending_context_team_weights[pending_context_team_count] = team_weight
                     pending_context_team_count += 1
+        if opponent_context_entity_2 is not None:
+            for context_side, context_opponent, context_output_start in (
+                (side1, side2, side1_output_start),
+                (side2, side1, side2_output_start),
+            ):
+                team, team_change, team_weight = _opponent_context_side_change(
+                    context_side,
+                    context_opponent,
+                    context_output_start,
+                    side_starts,
+                    side_lengths,
+                    opponent_context2_side_team,
+                    performance,
+                    performance_valid,
+                    participation_weight,
+                    extra_values,
+                    opponent_context2_column,
+                    out_pred_off,
+                    target_model_id,
+                    zero_inflated_probability,
+                    opponent_context2_weights,
+                    opponent_context2_prior_strength,
+                )
+                if team >= 0:
+                    pending_context2_team_ids[pending_context2_team_count] = team
+                    pending_context2_team_changes[pending_context2_team_count] = team_change
+                    pending_context2_team_weights[pending_context2_team_count] = team_weight
+                    pending_context2_team_count += 1
         pending_side_indices[side1_pending_start:side2_pending_start] = side1
         pending_side_indices[side2_pending_start:pending_position] = side2
         if last_update_index == -1:
@@ -7802,6 +7901,17 @@ def _run_historical_rating_kernel(
             opponent_context_max_weight,
         )
         pending_context_team_count = 0
+        if opponent_context_entity_2 is not None:
+            _apply_team_entity_updates(
+                opponent_context2_values,
+                opponent_context2_weights,
+                pending_context2_team_ids,
+                pending_context2_team_changes,
+                pending_context2_team_weights,
+                pending_context2_team_count,
+                opponent_context2_max_weight,
+            )
+            pending_context2_team_count = 0
         for league_item in range(league_pending_count):
             league_team = league_pending_team[league_item]
             if math.isnan(league_off_values[league_team]):

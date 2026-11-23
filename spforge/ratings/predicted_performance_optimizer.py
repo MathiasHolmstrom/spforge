@@ -726,6 +726,7 @@ class PredictedPerformanceOptimizer:
             getattr(working_generator, "team_entity_enabled", False)
             or getattr(working_generator, "defense_team_entity_enabled", False)
             or getattr(working_generator, "opponent_context_entity", None)
+            or getattr(working_generator, "opponent_context_entity_2", None)
         ):
             return self._evaluate_prepared_weighted_mse_loss(
                 working_generator=working_generator,
