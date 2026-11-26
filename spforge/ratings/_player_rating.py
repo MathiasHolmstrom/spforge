@@ -3772,7 +3772,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if not 0.0 <= self.rating_reversion_retention <= 1.0:
             raise ValueError("rating_reversion_retention must be in [0, 1]")
         if getattr(self, "rating_reversion_team_shrink", 0.0) and not (
-            0.0 < self.rating_reversion_team_shrink <= 1.0
+            0.0 < getattr(self, "rating_reversion_team_shrink", 0.0) <= 1.0
         ):
             raise ValueError("rating_reversion_team_shrink must be in [0, 1]")
         if not 0.0 <= self._effective_rating_reversion_defense_retention <= 1.0:
@@ -3942,7 +3942,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         off.rating_reversion_team_shrink = 0.0
         return {
             **off._period_reversion_kernel_kwargs(*args),
-            "rating_reversion_team_shrink": self.rating_reversion_team_shrink,
+            "rating_reversion_team_shrink": getattr(self, "rating_reversion_team_shrink", 0.0),
         }
 
     def _period_reversion_kernel_kwargs(
