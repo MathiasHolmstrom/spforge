@@ -3071,7 +3071,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self.rating_reversion_count_column = rating_reversion_count_column
         self.rating_reversion_retention = float(rating_reversion_retention)
         # The share of the deviation a side's players carry into a new period together that the period removes (0: off).
-        self.rating_reversion_team_shrink = float(rating_reversion_team_shrink)
+        self.rating_reversion_team_shrink = rating_reversion_team_shrink
         # The defense rating's own season retention (None: the offense's).
         self.rating_reversion_defense_retention = (
             None
@@ -3272,7 +3272,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state.setdefault("defense_team_entity_prior_strength", None)
         state.setdefault("defense_team_entity_max_weight", None)
         state.setdefault("defense_team_entity_reversion_retention", 1.0)
-        state.setdefault("rating_reversion_team_shrink", 0.0)
         state.setdefault("_defense_team_entity_index", {})
         state.setdefault("_defense_team_entity_state", TeamEntityArrays.new_state(0))
         # Saved before the league level existed: off.
@@ -3772,7 +3771,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
     def _validate_rating_reversion_config(self) -> None:
         if not 0.0 <= self.rating_reversion_retention <= 1.0:
             raise ValueError("rating_reversion_retention must be in [0, 1]")
-        if not 0.0 <= getattr(self, "rating_reversion_team_shrink", 0.0) <= 1.0:
+        if getattr(self, "rating_reversion_team_shrink", 0.0) and not (
+            0.0 < self.rating_reversion_team_shrink <= 1.0
+        ):
             raise ValueError("rating_reversion_team_shrink must be in [0, 1]")
         if not 0.0 <= self._effective_rating_reversion_defense_retention <= 1.0:
             raise ValueError("rating_reversion_defense_retention must be in [0, 1]")
@@ -3941,7 +3942,15 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         period: np.ndarray,
         count: np.ndarray,
         transition_code: np.ndarray,
+        without_team_shrink: bool = False,
     ) -> dict[str, Any]:
+        if getattr(self, "rating_reversion_team_shrink", 0.0) and not without_team_shrink:
+            return {
+                **self._period_reversion_kernel_kwargs(
+                    state, period, count, transition_code, without_team_shrink=True
+                ),
+                "rating_reversion_team_shrink": self.rating_reversion_team_shrink,
+            }
         self._validate_rating_reversion_config()
         # Shift values are read from the current parameters on every call, so a
         # tuning trial evaluates its own shifts on shared encoded codes.
@@ -3972,7 +3981,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             "offense_game_retention": self.offense_game_retention,
             "offense_population_game_retention": self.offense_population_game_retention,
             "offense_anchor_game_retention": self._effective_offense_anchor_game_retention,
-            "rating_reversion_team_shrink": getattr(self, "rating_reversion_team_shrink", 0.0),
             "rating_reversion_min_periods": self.rating_reversion_min_periods,
             "rating_reversion_min_count": self.rating_reversion_min_count,
             "rating_reversion_population_anchor": REVERSION_ANCHOR_CODES[
