@@ -3936,21 +3936,26 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             counts,
         )
 
+    def _team_shrink_period_reversion_kernel_kwargs(self, *args: Any) -> dict[str, Any]:
+        # The kernel arguments with the team shrink switch off, plus the shrink itself.
+        off = copy.copy(self)
+        off.rating_reversion_team_shrink = 0.0
+        return {
+            **off._period_reversion_kernel_kwargs(*args),
+            "rating_reversion_team_shrink": self.rating_reversion_team_shrink,
+        }
+
     def _period_reversion_kernel_kwargs(
         self,
         state: EncodedPeriodReversionState,
         period: np.ndarray,
         count: np.ndarray,
         transition_code: np.ndarray,
-        without_team_shrink: bool = False,
     ) -> dict[str, Any]:
-        if getattr(self, "rating_reversion_team_shrink", 0.0) and not without_team_shrink:
-            return {
-                **self._period_reversion_kernel_kwargs(
-                    state, period, count, transition_code, without_team_shrink=True
-                ),
-                "rating_reversion_team_shrink": self.rating_reversion_team_shrink,
-            }
+        if getattr(self, "rating_reversion_team_shrink", 0.0):
+            return self._team_shrink_period_reversion_kernel_kwargs(
+                state, period, count, transition_code
+            )
         self._validate_rating_reversion_config()
         # Shift values are read from the current parameters on every call, so a
         # tuning trial evaluates its own shifts on shared encoded codes.
