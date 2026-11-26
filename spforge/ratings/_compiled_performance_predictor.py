@@ -1744,6 +1744,7 @@ def run_weighted_mse_loss_kernel(
     defense_prediction_uses_observed_team_mixture: bool = False,
     teammate_rate: bool = False,
     team_rate: bool = False,
+    rating_reversion_team_shrink: float = 0.0,
 ) -> float:
     if defense_prediction_uses_observed_team_mixture and (
         not defense_opponent_context
@@ -1894,6 +1895,7 @@ def run_weighted_mse_loss_kernel(
         bool(defense_prediction_uses_observed_team_mixture),
         teammate_rate=bool(teammate_rate),
         team_rate=bool(team_rate),
+        rating_reversion_team_shrink=rating_reversion_team_shrink,
     )
 
 
@@ -2020,6 +2022,7 @@ def run_historical_rating_kernel(
     opponent_context_secondary_column: int = 0,
     opponent_context_secondary_weight: float = 0.0,
     opponent_context_entity_2: tuple | None = None,
+    rating_reversion_team_shrink: float = 0.0,
 ) -> HistoricalRatingKernelResult:
     # The opponent context term (off: None): the team state (None: it learns nothing and the term reads 0), where
     # the term is written in the context values and where its context column is read.
@@ -2224,6 +2227,7 @@ def run_historical_rating_kernel(
         opponent_context_secondary_column=opponent_context_secondary_column,
         opponent_context_secondary_weight=opponent_context_secondary_weight,
         opponent_context_entity_2=opponent_context_entity_2,
+        rating_reversion_team_shrink=rating_reversion_team_shrink,
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -2543,6 +2547,7 @@ def _run_weighted_mse_direct_kernel(
     defense_prediction_uses_observed_team_mixture: bool = False,
     teammate_rate: bool = False,
     team_rate: bool = False,
+    rating_reversion_team_shrink: float = 0.0,
 ) -> tuple[float, np.ndarray, float]:
     n_occurrences = player_indices.shape[0]
     n_matches = match_day_numbers.shape[0]
@@ -2833,6 +2838,7 @@ def _run_weighted_mse_direct_kernel(
             population_off_counts,
             population_def_sums,
             population_def_counts,
+            rating_reversion_team_shrink=rating_reversion_team_shrink,
         )
         _apply_period_reversion_for_side(
             side2,
@@ -2879,6 +2885,7 @@ def _run_weighted_mse_direct_kernel(
             population_off_counts,
             population_def_sums,
             population_def_counts,
+            rating_reversion_team_shrink=rating_reversion_team_shrink,
         )
 
         for teammate_side in (side1, side2):
@@ -3763,6 +3770,7 @@ def _run_weighted_mse_loss_kernel(
     defense_prediction_uses_observed_team_mixture: bool = False,
     teammate_rate: bool = False,
     team_rate: bool = False,
+    rating_reversion_team_shrink: float = 0.0,
 ) -> float:
     loss, _, _ = _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -3885,6 +3893,7 @@ def _run_weighted_mse_loss_kernel(
         defense_prediction_uses_observed_team_mixture,
         teammate_rate=teammate_rate,
         team_rate=team_rate,
+        rating_reversion_team_shrink=rating_reversion_team_shrink,
     )
     return loss
 
@@ -4510,10 +4519,59 @@ def _apply_period_reversion_for_side(
     population_off_counts: np.ndarray,
     population_def_sums: np.ndarray,
     population_def_counts: np.ndarray,
+    rating_reversion_team_shrink: float = 0.0,
 ) -> None:
     start = side_starts[side_index]
     length = side_lengths[side_index]
     lookback = history_count.shape[1]
+    if rating_reversion_team_shrink > 0.0:
+        # rating_reversion_team_shrink k (0: off, today's output): the players
+        # of a side entering a new period in this match (a season's opening
+        # roster) carry in a shared part, the team context they played in last
+        # period; before each one's own reversion, that shared deviation from
+        # the active population mean loses k of itself.
+        entering = np.empty(length, dtype=np.int64)
+        n_entering = 0
+        for item in range(length):
+            occurrence_index = start + item
+            player_index = player_indices[occurrence_index]
+            previous_period = current_period[player_index]
+            if (
+                previous_period >= 0
+                and rating_reversion_period[occurrence_index] != previous_period
+            ):
+                entering[n_entering] = player_index
+                n_entering += 1
+        if n_entering >= 2:
+            population_mean = _cached_active_population_mean(
+                current_day,
+                -1,
+                player_league_indices,
+                pool_off_ratings,
+                pool_off_last_day,
+                max_days_ago_league_entities,
+                0.0,
+                population_off_sums,
+                population_off_counts,
+            )
+            shared = 0.0
+            for entering_item in range(n_entering):
+                shared += off_ratings[entering[entering_item]] - population_mean
+            change = -rating_reversion_team_shrink * shared / n_entering
+            for entering_item in range(n_entering):
+                player_index = entering[entering_item]
+                off_ratings[player_index] += change
+                if pool_is_live:
+                    _shift_active_population_sum(
+                        player_index,
+                        change,
+                        current_day,
+                        player_league_indices,
+                        pool_off_last_day,
+                        max_days_ago_league_entities,
+                        population_off_sums,
+                        population_off_counts,
+                    )
     for item in range(length):
         occurrence_index = start + item
         player_index = player_indices[occurrence_index]
@@ -6785,6 +6843,7 @@ def _run_historical_rating_kernel(
     opponent_context_secondary_column: int = 0,
     opponent_context_secondary_weight: float = 0.0,
     opponent_context_entity_2: tuple | None = None,
+    rating_reversion_team_shrink: float = 0.0,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -7203,6 +7262,7 @@ def _run_historical_rating_kernel(
             population_off_counts,
             population_def_sums,
             population_def_counts,
+            rating_reversion_team_shrink=rating_reversion_team_shrink,
         )
         _apply_period_reversion_for_side(
             side2,
@@ -7249,6 +7309,7 @@ def _run_historical_rating_kernel(
             population_off_counts,
             population_def_sums,
             population_def_counts,
+            rating_reversion_team_shrink=rating_reversion_team_shrink,
         )
 
         for teammate_side in (side1, side2):
