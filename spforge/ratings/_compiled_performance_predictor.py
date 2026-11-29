@@ -1745,6 +1745,7 @@ def run_weighted_mse_loss_kernel(
     teammate_rate: bool = False,
     team_rate: bool = False,
     rating_reversion_team_shrink: float = 0.0,
+    start_experience_split: bool = False,
 ) -> float:
     if defense_prediction_uses_observed_team_mixture and (
         not defense_opponent_context
@@ -1896,6 +1897,7 @@ def run_weighted_mse_loss_kernel(
         teammate_rate=bool(teammate_rate),
         team_rate=bool(team_rate),
         rating_reversion_team_shrink=rating_reversion_team_shrink,
+        start_experience_split=bool(start_experience_split),
     )
 
 
@@ -2023,6 +2025,7 @@ def run_historical_rating_kernel(
     opponent_context_secondary_weight: float = 0.0,
     opponent_context_entity_2: tuple | None = None,
     rating_reversion_team_shrink: float = 0.0,
+    start_experience_split: bool = False,
 ) -> HistoricalRatingKernelResult:
     # The opponent context term (off: None): the team state (None: it learns nothing and the term reads 0), where
     # the term is written in the context values and where its context column is read.
@@ -2228,6 +2231,7 @@ def run_historical_rating_kernel(
         opponent_context_secondary_weight=opponent_context_secondary_weight,
         opponent_context_entity_2=opponent_context_entity_2,
         rating_reversion_team_shrink=rating_reversion_team_shrink,
+        start_experience_split=bool(start_experience_split),
     )
     return HistoricalRatingKernelResult(
         player_indices=out_player_indices,
@@ -2548,6 +2552,7 @@ def _run_weighted_mse_direct_kernel(
     teammate_rate: bool = False,
     team_rate: bool = False,
     rating_reversion_team_shrink: float = 0.0,
+    start_experience_split: bool = False,
 ) -> tuple[float, np.ndarray, float]:
     n_occurrences = player_indices.shape[0]
     n_matches = match_day_numbers.shape[0]
@@ -2555,6 +2560,8 @@ def _run_weighted_mse_direct_kernel(
     pending_pre_off = np.empty(n_occurrences, dtype=np.float64)
     pending_off_changes = np.empty(n_occurrences, dtype=np.float64)
     pending_def_changes = np.empty(n_occurrences, dtype=np.float64)
+    pending_off_steps = np.zeros(n_occurrences, dtype=np.float64)
+    pending_def_steps = np.zeros(n_occurrences, dtype=np.float64)
     pending_off_confidence_weights = np.empty(n_occurrences, dtype=np.float64)
     pending_def_confidence_weights = np.empty(n_occurrences, dtype=np.float64)
     pending_day_numbers = np.empty(n_occurrences, dtype=np.int64)
@@ -2666,6 +2673,9 @@ def _run_weighted_mse_direct_kernel(
                 start_prior_stats,
                 settled_label_games,
                 use_off_def_split,
+                pending_off_steps[:pending_position],
+                pending_def_steps[:pending_position],
+                start_experience_split,
             )
             _record_implied_prior_labels(
                 pending_player_indices[:pending_position],
@@ -3066,6 +3076,8 @@ def _run_weighted_mse_direct_kernel(
             pending_pre_off,
             pending_off_changes,
             pending_def_changes,
+            pending_off_steps,
+            pending_def_steps,
             pending_off_confidence_weights,
             pending_def_confidence_weights,
             pending_day_numbers,
@@ -3141,6 +3153,8 @@ def _run_weighted_mse_direct_kernel(
             pending_pre_off,
             pending_off_changes,
             pending_def_changes,
+            pending_off_steps,
+            pending_def_steps,
             pending_off_confidence_weights,
             pending_def_confidence_weights,
             pending_day_numbers,
@@ -3214,6 +3228,9 @@ def _run_weighted_mse_direct_kernel(
             start_prior_stats,
             settled_label_games,
             use_off_def_split,
+            pending_off_steps[:pending_position],
+            pending_def_steps[:pending_position],
+            start_experience_split,
         )
         _record_implied_prior_labels(
             pending_player_indices[:pending_position],
@@ -3364,6 +3381,8 @@ def _accumulate_side_weighted_mse(
     pending_pre_off: np.ndarray,
     pending_off_changes: np.ndarray,
     pending_def_changes: np.ndarray,
+    pending_off_steps: np.ndarray,
+    pending_def_steps: np.ndarray,
     pending_off_confidence_weights: np.ndarray,
     pending_def_confidence_weights: np.ndarray,
     pending_day_numbers: np.ndarray,
@@ -3547,6 +3566,7 @@ def _accumulate_side_weighted_mse(
                     gradient[feature_index] += weighted_gradient * feature_values[feature_index]
 
         off_change = 0.0
+        off_step = 0.0
         off_confidence_weight = 0.0
         if performance_valid[occurrence_index]:
             mult_off = _offense_update_multiplier_numba(
@@ -3580,6 +3600,17 @@ def _accumulate_side_weighted_mse(
                 arithmetic_log_step,
                 off_score,
             )
+            off_step = _newcomer_step(
+                _offense_step_numba(
+                    mult_off,
+                    participation_weight[occurrence_index],
+                    off_confidence[player_index],
+                    offense_update_prior_strength[occurrence_index],
+                    arithmetic_log_step,
+                ),
+                entry_uncertainty[player_index],
+                rating_change_multiplier_offense * off_entry_weight[player_index],
+            )
             if (
                 math.isfinite(participation_weight[occurrence_index])
                 and participation_weight[occurrence_index] > 0.0
@@ -3599,6 +3630,7 @@ def _accumulate_side_weighted_mse(
             )
 
         def_change = 0.0
+        def_step = 0.0
         def_confidence_weight = 0.0
         if (
             not math.isnan(team_defense_performance)
@@ -3634,6 +3666,7 @@ def _accumulate_side_weighted_mse(
                     arithmetic_log_step,
                     math.nan if use_off_def_split else off_score,
                 )
+                def_step = _bounded_step_numba(mult_def, defense_weight[occurrence_index])
                 if defense_weight[occurrence_index] > 0.0:
                     def_confidence_weight = defense_weight[occurrence_index]
 
@@ -3641,6 +3674,8 @@ def _accumulate_side_weighted_mse(
         pending_pre_off[pending_position] = off_pre
         pending_off_changes[pending_position] = off_change
         pending_def_changes[pending_position] = def_change
+        pending_off_steps[pending_position] = off_step
+        pending_def_steps[pending_position] = def_step
         pending_off_confidence_weights[pending_position] = off_confidence_weight
         pending_def_confidence_weights[pending_position] = def_confidence_weight
         pending_day_numbers[pending_position] = day_number
@@ -3771,6 +3806,7 @@ def _run_weighted_mse_loss_kernel(
     teammate_rate: bool = False,
     team_rate: bool = False,
     rating_reversion_team_shrink: float = 0.0,
+    start_experience_split: bool = False,
 ) -> float:
     loss, _, _ = _run_weighted_mse_direct_kernel(
         feature_ids,
@@ -3894,6 +3930,7 @@ def _run_weighted_mse_loss_kernel(
         teammate_rate=teammate_rate,
         team_rate=team_rate,
         rating_reversion_team_shrink=rating_reversion_team_shrink,
+        start_experience_split=bool(start_experience_split),
     )
     return loss
 
@@ -5064,6 +5101,8 @@ def _queue_side_updates(
     pending_pre_off: np.ndarray,
     pending_off_changes: np.ndarray,
     pending_def_changes: np.ndarray,
+    pending_off_steps: np.ndarray,
+    pending_def_steps: np.ndarray,
     pending_off_confidence_weights: np.ndarray,
     pending_def_confidence_weights: np.ndarray,
     pending_day_numbers: np.ndarray,
@@ -5225,6 +5264,7 @@ def _queue_side_updates(
             )
 
         off_change = 0.0
+        off_step = 0.0
         off_confidence_weight = 0.0
         if performance_valid[occurrence_index]:
             mult_off = _offense_update_multiplier_numba(
@@ -5258,6 +5298,17 @@ def _queue_side_updates(
                 arithmetic_log_step,
                 off_score,
             )
+            off_step = _newcomer_step(
+                _offense_step_numba(
+                    mult_off,
+                    participation_weight[occurrence_index],
+                    off_confidence[player_index],
+                    offense_update_prior_strength[occurrence_index],
+                    arithmetic_log_step,
+                ),
+                entry_uncertainty[player_index],
+                rating_change_multiplier_offense * off_entry_weight[player_index],
+            )
             if (
                 math.isfinite(participation_weight[occurrence_index])
                 and participation_weight[occurrence_index] > 0.0
@@ -5277,6 +5328,7 @@ def _queue_side_updates(
             )
 
         def_change = 0.0
+        def_step = 0.0
         def_confidence_weight = 0.0
         if (
             not math.isnan(team_defense_performance)
@@ -5312,6 +5364,7 @@ def _queue_side_updates(
                     arithmetic_log_step,
                     math.nan if use_off_def_split else off_score,
                 )
+                def_step = _bounded_step_numba(mult_def, defense_weight[occurrence_index])
                 if defense_weight[occurrence_index] > 0.0:
                     def_confidence_weight = defense_weight[occurrence_index]
 
@@ -5331,6 +5384,8 @@ def _queue_side_updates(
         pending_pre_off[pending_position] = off_pre
         pending_off_changes[pending_position] = off_change
         pending_def_changes[pending_position] = def_change
+        pending_off_steps[pending_position] = off_step
+        pending_def_steps[pending_position] = def_step
         pending_off_confidence_weights[pending_position] = off_confidence_weight
         pending_def_confidence_weights[pending_position] = def_confidence_weight
         pending_day_numbers[pending_position] = day_number
@@ -5939,6 +5994,9 @@ def _run_staged_historical_rating_kernel(
                 start_prior_stats,
                 start_prior_label_games,
                 use_off_def_split,
+                pending_off_changes[:pending_position],
+                pending_def_changes[:pending_position],
+                False,
             )
             pending_position = 0
         last_update_index = update_index
@@ -6674,6 +6732,9 @@ def _run_staged_historical_rating_kernel(
             start_prior_stats,
             start_prior_label_games,
             use_off_def_split,
+            pending_off_changes[:pending_position],
+            pending_def_changes[:pending_position],
+            False,
         )
     persisted_pool_day[0] = start_pool_day
 
@@ -6844,6 +6905,7 @@ def _run_historical_rating_kernel(
     opponent_context_secondary_weight: float = 0.0,
     opponent_context_entity_2: tuple | None = None,
     rating_reversion_team_shrink: float = 0.0,
+    start_experience_split: bool = False,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -6912,6 +6974,8 @@ def _run_historical_rating_kernel(
     pending_pre_off = np.empty(n_occurrences, dtype=np.float64)
     pending_off_changes = np.empty(n_occurrences, dtype=np.float64)
     pending_def_changes = np.empty(n_occurrences, dtype=np.float64)
+    pending_off_steps = np.zeros(n_occurrences, dtype=np.float64)
+    pending_def_steps = np.zeros(n_occurrences, dtype=np.float64)
     pending_off_confidence_weights = np.empty(n_occurrences, dtype=np.float64)
     pending_def_confidence_weights = np.empty(n_occurrences, dtype=np.float64)
     pending_day_numbers = np.empty(n_occurrences, dtype=np.int64)
@@ -7036,6 +7100,9 @@ def _run_historical_rating_kernel(
                 start_prior_stats,
                 settled_label_games,
                 use_off_def_split,
+                pending_off_steps[:pending_position],
+                pending_def_steps[:pending_position],
+                start_experience_split,
             )
             _record_implied_prior_labels(
                 pending_player_indices[:pending_position],
@@ -7630,6 +7697,8 @@ def _run_historical_rating_kernel(
             pending_pre_off,
             pending_off_changes,
             pending_def_changes,
+            pending_off_steps,
+            pending_def_steps,
             pending_off_confidence_weights,
             pending_def_confidence_weights,
             pending_day_numbers,
@@ -7708,6 +7777,8 @@ def _run_historical_rating_kernel(
             pending_pre_off,
             pending_off_changes,
             pending_def_changes,
+            pending_off_steps,
+            pending_def_steps,
             pending_off_confidence_weights,
             pending_def_confidence_weights,
             pending_day_numbers,
@@ -7921,6 +7992,9 @@ def _run_historical_rating_kernel(
             start_prior_stats,
             settled_label_games,
             use_off_def_split,
+            pending_off_steps[:pending_position],
+            pending_def_steps[:pending_position],
+            start_experience_split,
         )
         _record_implied_prior_labels(
             pending_player_indices[:pending_position],
@@ -8673,6 +8747,8 @@ def _learn_and_apply_experience_offsets(
     changes: np.ndarray,
     confidence_weights: np.ndarray,
     experience_offsets: np.ndarray,
+    steps: np.ndarray,
+    split: bool,
 ) -> None:
     """Learn and apply where newcomers perform during their first games.
 
@@ -8686,6 +8762,27 @@ def _learn_and_apply_experience_offsets(
     Each newcomer update teaches its column the newcomer's rating change minus
     the mean change of the population's established entities in the same
     update, so residual shared by everyone never accumulates into the curve.
+
+    ``split`` (``start_newcomer_experience_split``; off reproduces the rule
+    above) makes the curve a stable estimate for any update speed. The rule
+    above credits a newcomer's miss twice, to its own rating (its change) and
+    to its column (the same change), and a column moves by the sum over the
+    newcomers sharing it in one update, while each newcomer leaves a column
+    by subtracting the column's current value, not the one it carried in. With
+    n newcomers at step a in one column (a rookie class debuting together)
+    the column's error is multiplied by 1 - (n + 1) a per update, so it
+    diverges once (n + 1) a > 2: a precision update's entry step n / (n + k)
+    reaches that with one class. Split instead:
+
+    - a column learns the share of its newcomers' miss their own steps left,
+      (1 - step) * change, averaged over the newcomers sharing it in the
+      update: one miss is credited at most once in total
+      (a + a (1 - a) <= 1), so the error of a column and of its newcomers
+      decays as (1 - a)^2 per update for every step a in [0, 1];
+    - every entity whose experience the column covers moves with the
+      column's change, so a rating always carries its column's current value
+      and leaving it removes exactly what was carried: the transient never
+      stays in the skill rating.
     """
     n_games = experience_offsets.shape[1]
     if n_games == 0:
@@ -8701,6 +8798,20 @@ def _learn_and_apply_experience_offsets(
             slot = player_league_indices[state_index] + 1
             established_sum[slot] += changes[update_index]
             established_count[slot] += 1.0
+    if split:
+        _learn_and_apply_split_experience_offsets(
+            player_indices,
+            player_league_indices,
+            ratings,
+            games,
+            changes,
+            confidence_weights,
+            experience_offsets,
+            steps,
+            established_sum,
+            established_count,
+        )
+        return
     for update_index in range(player_indices.shape[0]):
         state_index = player_indices[update_index]
         experience = int(games[state_index])
@@ -8715,6 +8826,60 @@ def _learn_and_apply_experience_offsets(
             experience_offsets[slot, experience] += changes[update_index] - (
                 established_sum[slot] / established_count[slot]
             )
+
+
+@njit(cache=True)
+def _learn_and_apply_split_experience_offsets(
+    player_indices: np.ndarray,
+    player_league_indices: np.ndarray,
+    ratings: np.ndarray,
+    games: np.ndarray,
+    changes: np.ndarray,
+    confidence_weights: np.ndarray,
+    experience_offsets: np.ndarray,
+    steps: np.ndarray,
+    established_sum: np.ndarray,
+    established_count: np.ndarray,
+) -> None:
+    """The split newcomer curve (see ``_learn_and_apply_experience_offsets``)."""
+    n_slots = experience_offsets.shape[0]
+    n_games = experience_offsets.shape[1]
+    column_changes = np.zeros((n_slots, n_games))
+    column_members = np.zeros((n_slots, n_games))
+    for update_index in range(player_indices.shape[0]):
+        state_index = player_indices[update_index]
+        experience = int(games[state_index])
+        if experience >= n_games or confidence_weights[update_index] <= 0.0:
+            continue
+        slot = player_league_indices[state_index] + 1
+        if established_count[slot] <= 0.0:
+            continue
+        left = 1.0 - min(max(steps[update_index], 0.0), 1.0)
+        column_changes[slot, experience] += left * (
+            changes[update_index] - established_sum[slot] / established_count[slot]
+        )
+        column_members[slot, experience] += 1.0
+    for slot in range(n_slots):
+        for experience in range(n_games):
+            if column_members[slot, experience] > 0.0:
+                change = column_changes[slot, experience] / column_members[slot, experience]
+                column_changes[slot, experience] = change
+                experience_offsets[slot, experience] += change
+    # Every entity in a column carries its current value.
+    for state_index in range(ratings.shape[0]):
+        experience = int(games[state_index])
+        if experience < n_games:
+            slot = player_league_indices[state_index] + 1
+            ratings[state_index] += column_changes[slot, experience]
+    # Every update advances the games count, so the carried offset follows.
+    for update_index in range(player_indices.shape[0]):
+        state_index = player_indices[update_index]
+        experience = int(games[state_index])
+        if experience >= n_games:
+            continue
+        slot = player_league_indices[state_index] + 1
+        next_offset = experience_offsets[slot, experience + 1] if experience + 1 < n_games else 0.0
+        ratings[state_index] += next_offset - experience_offsets[slot, experience]
 
 
 _TEAMMATE_LEVEL_SUM = 0
@@ -9053,7 +9218,18 @@ def _apply_player_rating_updates(
     start_prior_stats: np.ndarray,
     start_prior_label_games: int,
     has_defense_state: bool,
+    off_steps: np.ndarray,
+    def_steps: np.ndarray,
+    experience_split: bool,
 ) -> None:
+    if experience_split:
+        _scale_prior_newcomer_changes(
+            player_indices,
+            off_games,
+            off_steps,
+            player_start_priors,
+            start_prior_gain_ratios,
+        )
     _scale_prior_newcomer_changes(
         player_indices,
         off_games,
@@ -9102,6 +9278,8 @@ def _apply_player_rating_updates(
         off_changes,
         off_confidence_weights,
         start_experience_offsets,
+        off_steps,
+        experience_split,
     )
     if has_defense_state:
         _learn_and_apply_experience_offsets(
@@ -9112,6 +9290,8 @@ def _apply_player_rating_updates(
             def_changes,
             def_confidence_weights,
             start_defense_experience_offsets,
+            def_steps,
+            experience_split,
         )
 
     for update_index in range(player_indices.shape[0]):

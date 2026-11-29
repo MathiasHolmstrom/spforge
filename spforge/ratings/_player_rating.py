@@ -635,6 +635,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         start_max_days_ago_league_entities: int = 600,
         start_newcomer_experience_games: int = 0,
         start_defense_newcomer_experience_games: int = 0,
+        start_newcomer_experience_split: bool = False,
         start_prior_column: str | None = None,
         start_prior_games: float = 0.0,
         start_prior_evidence_gain: bool = False,
@@ -712,6 +713,14 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         self.start_max_days_ago_league_entities = start_max_days_ago_league_entities
         self.start_newcomer_experience_games = start_newcomer_experience_games
         self.start_defense_newcomer_experience_games = start_defense_newcomer_experience_games
+        # Off (today's output): the newcomer curve learns each newcomer's full
+        # rating change, summed over the newcomers sharing a column, and can
+        # diverge at a fast update (a precision update's entry step, a rookie
+        # class debuting together). On: each column learns the share of its
+        # newcomers' miss their own steps left, averaged over them, and every
+        # rating carries its column's current value; stable for every step
+        # (see _learn_and_apply_experience_offsets).
+        self.start_newcomer_experience_split = bool(start_newcomer_experience_split)
         # A row column with an entity's pre-entry evidence (null when absent).
         # An entity with one starts its offense rating where earlier
         # prior-started entities of its population settled, by least squares
@@ -2785,6 +2794,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         start_max_days_ago_league_entities: int = 600,
         start_newcomer_experience_games: int = 0,
         start_defense_newcomer_experience_games: int = 0,
+        start_newcomer_experience_split: bool = False,
         start_prior_column: str | None = None,
         start_prior_games: float = 0.0,
         start_prior_evidence_gain: bool = False,
@@ -2935,6 +2945,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             start_max_days_ago_league_entities=start_max_days_ago_league_entities,
             start_newcomer_experience_games=start_newcomer_experience_games,
             start_defense_newcomer_experience_games=start_defense_newcomer_experience_games,
+            start_newcomer_experience_split=start_newcomer_experience_split,
             start_prior_column=start_prior_column,
             start_prior_games=start_prior_games,
             start_prior_evidence_gain=start_prior_evidence_gain,
@@ -4083,6 +4094,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 offense, league_names, fresh
             ),
             "start_experience_offsets": self._experience_offset_array(offense, league_names, fresh),
+            "start_experience_split": bool(getattr(self, "start_newcomer_experience_split", False)),
             "start_max_days_ago_league_entities": int(offense.max_days_ago_league_entities),
             "default_defense_start_rating": float(defense.default_start_rating),
             "start_defense_use_league_quantile": bool(defense.use_league_quantile),
@@ -7693,6 +7705,10 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         if getattr(self, "start_offense_target_scale_mean", False):
             raise ValueError(
                 "The staged rating kernel does not support start_offense_target_scale_mean"
+            )
+        if getattr(self, "start_newcomer_experience_split", False):
+            raise ValueError(
+                "The staged rating kernel does not support start_newcomer_experience_split"
             )
         self._ensure_compiled_performance_predictor()
         if self._compiled_post_match_performance_predictor is None:
