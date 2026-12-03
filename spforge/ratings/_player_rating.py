@@ -2194,9 +2194,12 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             self._player_off_ratings,
             self._player_def_ratings,
         )
-        future_generator = copy.deepcopy(self, {id(value): value for value in shared})
+        memo = {id(value): value for value in shared}
+        # Each fitted entity's history end: a dict of dicts of atoms, copied without deepcopy's element walk.
+        ArrayPlayerRatingState.deepcopy_atom_containers(self._feature_entity_history_end, memo)
+        future_generator = copy.deepcopy(self, memo)
         future_generator._rating_reversion_future_inference = True
-        ratings = future_generator._calculate_ratings_encoded(match_df)
+        ratings = future_generator._future_ratings_encoded(match_df)
         player_id_column = self.column_names.player_id
         ratings = ratings.with_columns(pl.col(player_id_column).cast(df.schema[player_id_column]))
 
@@ -6442,137 +6445,199 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 weight=float(weights[output_index]),
             )
 
-    def _calculate_ratings_encoded(self, match_df: pl.DataFrame) -> pl.DataFrame:
+    def _future_side_players(self, match_df: pl.DataFrame) -> tuple[pl.DataFrame, np.ndarray]:
+        """Every side's player stats in kernel order (per match row its team's list, then its opponent's, each in
+        list order), one row per player, and each side's length."""
+        team = match_df.get_column(PLAYER_STATS)
+        opponent = match_df.get_column(f"{PLAYER_STATS}_opponent")
+        side_lengths = np.empty(2 * match_df.height, dtype=np.int64)
+        side_lengths[0::2] = team.list.len().to_numpy()
+        side_lengths[1::2] = opponent.list.len().to_numpy()
+        # ``explode`` gives each list's elements, and one null row for an empty list.
+        blocks = np.maximum(side_lengths, 1)
+        exploded_starts = np.empty_like(blocks)
+        exploded_starts[0::2] = np.cumsum(blocks[0::2]) - blocks[0::2]
+        exploded_starts[1::2] = blocks[0::2].sum() + np.cumsum(blocks[1::2]) - blocks[1::2]
+        side_starts = np.cumsum(side_lengths) - side_lengths
+        order = np.arange(int(side_lengths.sum()), dtype=np.int64) + np.repeat(
+            exploded_starts - side_starts, side_lengths
+        )
+        exploded = pl.concat([team.explode(), opponent.explode()]).struct.unnest()
+        return exploded[order], side_lengths
+
+    @staticmethod
+    def _future_float_values(players: pl.DataFrame, column: str) -> np.ndarray:
+        """A player stats field as ``float(value)`` reads each value (null refused, as float() refuses None)."""
+        series = players.get_column(column)
+        if series.null_count():
+            raise TypeError(f"{column} values cannot be null")
+        return np.array(series.cast(pl.Float64).to_numpy(), dtype=np.float64)
+
+    def _future_performance_context_values(self, players: pl.DataFrame) -> np.ndarray:
+        """``_extract_performance_context_values`` of every player row, as one array."""
+        features = self._performance_features
+        n_players = players.height
+        if not n_players:
+            return np.asarray([], dtype=np.float64)
+        if (
+            type(self)._extract_performance_context_values
+            is not PlayerPerformanceRatingGenerator._extract_performance_context_values
+        ):
+            # A subclass reads a row's context its own way: each row through it.
+            return np.asarray(
+                [
+                    self._extract_performance_context_values(row)
+                    for row in players.iter_rows(named=True)
+                ],
+                dtype=np.float64,
+            )
+        values = np.empty((n_players, len(features)), dtype=np.float64)
+        for index, feature in enumerate(features):
+            if (
+                feature in COMPUTED_PERFORMANCE_FEATURES
+                or (self.opponent_context_entity and feature == "opponent_context_state")
+                or (self.opponent_context_entity_2 and feature == "opponent_context_state_2")
+            ):
+                # Written by the kernel from rating or opponent context state before it is read.
+                values[:, index] = math.nan
+                continue
+            if feature not in players.columns:
+                raise ValueError(f"Missing performance feature {feature!r}")
+            series = players.get_column(feature)
+            if series.null_count():
+                raise ValueError(f"performance feature {feature!r} contains null values")
+            column = series.cast(pl.Float64).to_numpy()
+            if not np.isfinite(column).all():
+                raise ValueError(f"performance feature {feature!r} must be finite")
+            values[:, index] = column
+        return values
+
+    def _future_ratings_encoded(self, match_df: pl.DataFrame) -> pl.DataFrame:
         self._array_player_state.validate()
         self._ensure_compiled_performance_predictor()
 
         cn = self.column_names
         state = self._array_player_state
-        rows = list(match_df.iter_rows(named=True))
-        new_start_priors: dict[int, float] = {}
-        side_starts: list[int] = []
-        side_lengths: list[int] = []
-        side_match_indices: list[int] = []
-        side_match_ids: list[Any] = []
-        side_team_ids: list[Any] = []
-        side_extra_values: list[dict[str, Any]] = []
-        match_day_numbers: list[int] = []
-        match_update_values: list[Any] = []
+        players, side_lengths = self._future_side_players(match_df)
+        n_players = players.height
+        fields = set(players.columns)
+        side_starts = np.cumsum(side_lengths) - side_lengths
+        side_match_indices = np.repeat(np.arange(match_df.height, dtype=np.int64), 2)
+        match_ids = match_df.get_column(cn.match_id).to_list()
+        side_match_ids = [match_ids[index] for index in side_match_indices.tolist()]
+        side_team_ids = [
+            team_id
+            for pair in zip(
+                match_df.get_column(cn.team_id).to_list(),
+                match_df.get_column(f"{cn.team_id}_opponent").to_list(),
+                strict=True,
+            )
+            for team_id in pair
+        ]
+        match_day_numbers = [int(day) for day in match_df.get_column("__day_number").to_list()]
         update_id_to_index: dict[Any, int] = {}
-        player_indices: list[int] = []
-        performance_values: list[float] = []
-        performance_valid_values: list[bool] = []
-        participation_values: list[float] = []
-        projected_participation_values: list[float] = []
-        defense_weight_values: list[float] = []
-        defense_performance_values: list[float] = []
-        defense_performance_valid_values: list[bool] = []
-        extra_rows: list[np.ndarray] = []
-        rating_reversion_period_values: list[int] = []
-        rating_reversion_count_values: list[float] = []
-        rating_transition_values: list[Any] = []
-
-        for match_index, row in enumerate(rows):
-            day_number = int(row["__day_number"])
-            match_day_numbers.append(day_number)
-            update_value = row[cn.update_match_id]
+        match_update_values: list[int] = []
+        for update_value in match_df.get_column(cn.update_match_id).to_list():
             if update_value not in update_id_to_index:
                 update_id_to_index[update_value] = len(update_id_to_index)
             match_update_values.append(update_id_to_index[update_value])
-            for stats_col, team_id in (
-                (PLAYER_STATS, row[cn.team_id]),
-                (f"{PLAYER_STATS}_opponent", row[f"{cn.team_id}_opponent"]),
+
+        player_values = players.get_column(cn.player_id).to_list()
+        league_column = self._start_population_column
+        league_values = (
+            players.get_column(league_column).to_list()
+            if league_column in fields
+            else [None] * n_players
+        )
+        prior_column = self._start_prior_column_name
+        prior_values = (
+            players.get_column(prior_column).to_list()
+            if prior_column and prior_column in fields
+            else None
+        )
+        new_start_priors: dict[int, float] = {}
+        player_indices = np.empty(n_players, dtype=np.int64)
+        for position, (pid, league) in enumerate(zip(player_values, league_values, strict=True)):
+            state_index = state.player_index(pid)
+            if state_index is None:
+                offense_start, defense_start = self._league_default_start_ratings(league)
+                state_index = state.ensure_player(
+                    pid,
+                    offense_start,
+                    league,
+                    defense_start_rating=defense_start,
+                )
+                if prior_column:
+                    prior = prior_values[position] if prior_values is not None else None
+                    if prior is not None and math.isfinite(float(prior)):
+                        new_start_priors[state_index] = float(prior)
+            elif state.leagues[state_index] is None and league is not None:
+                state.leagues[state_index] = league
+            player_indices[position] = state_index
+
+        # This kernel serves hypothetical future fixtures only. Caller-supplied
+        # outcomes must never become observations, including updates affecting
+        # later fixtures in this batch.
+        performance_values = np.full(n_players, math.nan, dtype=np.float64)
+        performance_valid_values = np.zeros(n_players, dtype=np.bool_)
+        if _SCALED_PPW in fields:
+            projected_participation_values = self._future_float_values(players, _SCALED_PPW)
+        elif cn.projected_participation_weight:
+            projected_participation_values = self._future_float_values(
+                players, cn.projected_participation_weight
+            )
+        else:
+            projected_participation_values = np.ones(n_players, dtype=np.float64)
+        # Future fixtures have no observed participation. Even a typed null
+        # realized-weight column must not be consulted.
+        participation_values = projected_participation_values.copy()
+        if _SCALED_PDPW in fields:
+            defense_weight_values = self._future_float_values(players, _SCALED_PDPW)
+        elif cn.projected_defense_participation_weight:
+            defense_weight_values = self._future_float_values(
+                players, cn.projected_defense_participation_weight
+            )
+        else:
+            defense_weight_values = participation_values.copy()
+        defense_performance_values = np.full(n_players, math.nan, dtype=np.float64)
+        defense_performance_valid_values = np.zeros(n_players, dtype=np.bool_)
+        extra_rows = self._future_performance_context_values(players)
+        if self.rating_reversion_enabled and n_players:
+            period_values = players.get_column(self.rating_reversion_period_column).to_list()
+            count_column = self.rating_reversion_count_column
+            # A realized reversion count is historical evidence; future
+            # inference never reads it, present or not.
+            if self._rating_reversion_future_inference:
+                rating_reversion_count_values = np.zeros(n_players, dtype=np.float64)
+            elif count_column not in fields:
+                raise ValueError(f"Missing rating reversion column: {count_column}")
+            else:
+                rating_reversion_count_values = self._future_float_values(players, count_column)
+            if any(value is None for value in period_values):
+                raise ValueError("rating reversion period values cannot be null")
+            if (
+                not np.isfinite(rating_reversion_count_values).all()
+                or (rating_reversion_count_values < 0.0).any()
             ):
-                side_starts.append(len(player_indices))
-                side_match_indices.append(match_index)
-                side_match_ids.append(row[cn.match_id])
-                side_team_ids.append(team_id)
-                side_extra_values.append(row)
-                stats = row[stats_col]
-                side_lengths.append(len(stats))
-                for team_player in stats:
-                    pid = team_player[cn.player_id]
-                    league = team_player.get(self._start_population_column, None)
-                    state_index = state.player_index(pid)
-                    if state_index is None:
-                        offense_start, defense_start = self._league_default_start_ratings(league)
-                        state_index = state.ensure_player(
-                            pid,
-                            offense_start,
-                            league,
-                            defense_start_rating=defense_start,
-                        )
-                        if self._start_prior_column_name:
-                            prior = team_player.get(self._start_prior_column_name)
-                            if prior is not None and math.isfinite(float(prior)):
-                                new_start_priors[state_index] = float(prior)
-                    elif state.leagues[state_index] is None and league is not None:
-                        state.leagues[state_index] = league
-                    player_indices.append(state_index)
-
-                    # This kernel serves hypothetical future fixtures only.
-                    # Caller-supplied outcomes must never become observations,
-                    # including updates affecting later fixtures in this batch.
-                    performance_values.append(math.nan)
-                    performance_valid_values.append(False)
-
-                    if _SCALED_PPW in team_player:
-                        ppw = float(team_player[_SCALED_PPW])
-                    elif cn.projected_participation_weight:
-                        ppw = float(team_player[cn.projected_participation_weight])
-                    else:
-                        ppw = 1.0
-                    # Future fixtures have no observed participation. Even a
-                    # typed null realized-weight column must not be consulted.
-                    pw = ppw
-                    if _SCALED_PDPW in team_player:
-                        dpw = float(team_player[_SCALED_PDPW])
-                    elif cn.projected_defense_participation_weight:
-                        dpw = float(team_player[cn.projected_defense_participation_weight])
-                    else:
-                        dpw = pw
-                    participation_values.append(pw)
-                    projected_participation_values.append(ppw)
-                    defense_weight_values.append(dpw)
-
-                    defense_performance_values.append(math.nan)
-                    defense_performance_valid_values.append(False)
-                    extra_rows.append(self._extract_performance_context_values(team_player))
-                    if self.rating_reversion_enabled:
-                        period_value = team_player[self.rating_reversion_period_column]
-                        count_column = self.rating_reversion_count_column
-                        # A realized reversion count is historical evidence;
-                        # future inference never reads it, present or not.
-                        if self._rating_reversion_future_inference:
-                            count_value = 0.0
-                        elif count_column not in team_player:
-                            raise ValueError(f"Missing rating reversion column: {count_column}")
-                        else:
-                            count_value = team_player[count_column]
-                        if period_value is None:
-                            raise ValueError("rating reversion period values cannot be null")
-                        count_float = float(count_value)
-                        if not math.isfinite(count_float) or count_float < 0.0:
-                            raise ValueError(
-                                "rating reversion count values must be finite and non-negative"
-                            )
-                        rating_reversion_period_values.append(
-                            self._encode_rating_reversion_period(period_value)
-                        )
-                        rating_reversion_count_values.append(count_float)
-                    else:
-                        rating_reversion_period_values.append(0)
-                        rating_reversion_count_values.append(0.0)
-                    if self.rating_transition_shift_column is not None:
-                        if self.rating_transition_shift_column not in team_player:
-                            raise ValueError(
-                                f"Missing rating transition column: {self.rating_transition_shift_column}"
-                            )
-                        rating_transition_values.append(
-                            team_player[self.rating_transition_shift_column]
-                        )
-                    else:
-                        rating_transition_values.append(None)
+                raise ValueError("rating reversion count values must be finite and non-negative")
+            rating_reversion_period_values = [
+                self._encode_rating_reversion_period(value) for value in period_values
+            ]
+        else:
+            rating_reversion_period_values = [0] * n_players
+            rating_reversion_count_values = np.zeros(n_players, dtype=np.float64)
+        if self.rating_transition_shift_column is not None:
+            if n_players and self.rating_transition_shift_column not in fields:
+                raise ValueError(
+                    f"Missing rating transition column: {self.rating_transition_shift_column}"
+                )
+            rating_transition_values = (
+                players.get_column(self.rating_transition_shift_column).to_list()
+                if n_players
+                else []
+            )
+        else:
+            rating_transition_values = [None] * n_players
 
         reversion_state = self._ensure_array_period_reversion_state(
             self._array_player_state.off_rating.shape[0]
@@ -6660,53 +6725,35 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **self._rating_update_propagation_kwargs(),
         )
 
-        out = {
-            cn.player_id: [],
-            cn.match_id: [],
-            cn.team_id: [],
-            self.PLAYER_OFF_RATING_COL: [],
-            self.PLAYER_DEF_RATING_COL: [],
-            self.PLAYER_PRED_OFF_PERF_COL: [],
-            self.PLAYER_PRED_DEF_PERF_COL: [],
-            self.PLAYER_RATING_COL: [],
-            self.PLAYER_PRED_PERF_COL: [],
-        }
-        emit_confidence = self.PLAYER_OFF_CONFIDENCE_COL in self._requested_output_columns()
-        if emit_confidence:
-            out[self.PLAYER_OFF_CONFIDENCE_COL] = []
-        extra_out_cols = [
-            col for col in getattr(self, "extra_granularity", []) if col in match_df.columns
-        ]
-        for col in extra_out_cols:
-            out[col] = []
+        n_out = len(kernel_result.player_indices)
+        output_players = np.asarray(kernel_result.player_indices).tolist()
+        output_sides = np.asarray(kernel_result.team_side_indices[:n_out]).tolist()
+        output_teams = [side_team_ids[side] for side in output_sides]
+        for player_index, team_id in zip(output_players, output_teams, strict=True):
+            state.most_recent_team_ids[player_index] = team_id
 
-        for output_index, player_index in enumerate(kernel_result.player_indices):
-            side_index = int(kernel_result.team_side_indices[output_index])
-            player_id = state.ids[int(player_index)]
-            team_id = side_team_ids[side_index]
-            state.most_recent_team_ids[int(player_index)] = team_id
-            out[cn.player_id].append(player_id)
-            out[cn.match_id].append(side_match_ids[side_index])
-            out[cn.team_id].append(team_id)
-            row = side_extra_values[side_index]
-            for col in extra_out_cols:
-                out[col].append(row[col])
-            off_pre = float(kernel_result.pre_off_ratings[output_index])
-            pred_off = float(kernel_result.predicted_offense[output_index])
-            out[self.PLAYER_OFF_RATING_COL].append(off_pre)
-            out[self.PLAYER_DEF_RATING_COL].append(
-                float(kernel_result.pre_def_ratings[output_index])
-            )
-            out[self.PLAYER_PRED_OFF_PERF_COL].append(pred_off)
-            out[self.PLAYER_PRED_DEF_PERF_COL].append(
-                float(kernel_result.predicted_defense[output_index])
-            )
-            out[self.PLAYER_RATING_COL].append(off_pre)
-            out[self.PLAYER_PRED_PERF_COL].append(pred_off)
-            if emit_confidence:
-                out[self.PLAYER_OFF_CONFIDENCE_COL].append(
-                    float(kernel_result.pre_off_confidence[output_index])
-                )
+        def floats(values: np.ndarray) -> list[float]:
+            return np.asarray(values[:n_out]).tolist()
+
+        pre_off = floats(kernel_result.pre_off_ratings)
+        pred_off = floats(kernel_result.predicted_offense)
+        out = {
+            cn.player_id: [state.ids[index] for index in output_players],
+            cn.match_id: [side_match_ids[side] for side in output_sides],
+            cn.team_id: output_teams,
+            self.PLAYER_OFF_RATING_COL: pre_off,
+            self.PLAYER_DEF_RATING_COL: floats(kernel_result.pre_def_ratings),
+            self.PLAYER_PRED_OFF_PERF_COL: pred_off,
+            self.PLAYER_PRED_DEF_PERF_COL: floats(kernel_result.predicted_defense),
+            self.PLAYER_RATING_COL: list(pre_off),
+            self.PLAYER_PRED_PERF_COL: list(pred_off),
+        }
+        if self.PLAYER_OFF_CONFIDENCE_COL in self._requested_output_columns():
+            out[self.PLAYER_OFF_CONFIDENCE_COL] = floats(kernel_result.pre_off_confidence)
+        for col in getattr(self, "extra_granularity", []):
+            if col in match_df.columns:
+                match_values = match_df.get_column(col).to_list()
+                out[col] = [match_values[side // 2] for side in output_sides]
 
         return pl.DataFrame(out, strict=False)
 

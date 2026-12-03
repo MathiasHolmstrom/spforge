@@ -1,11 +1,40 @@
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from spforge.data_structures import PlayerRating
+
+# Values ``copy.deepcopy`` returns as they are.
+_ATOMS = frozenset({str, int, float, bool, type(None)})
+
+
+def _atoms(values) -> bool:
+    return set(map(type, values)) <= _ATOMS
+
+
+def deepcopy_atom_containers(value, memo: dict):
+    """``copy.deepcopy(value, memo)``, made fast for a list or dict of atoms (and a dict of such dicts): a copy of
+    the container copies it deeply. Each container copied is recorded in ``memo`` as deepcopy records it."""
+    if id(value) in memo:
+        return memo[id(value)]
+    if type(value) is list and _atoms(value):
+        copied = list(value)
+    elif type(value) is dict and _atoms(value) and _atoms(value.values()):
+        copied = dict(value)
+    elif (
+        type(value) is dict
+        and _atoms(value)
+        and all(type(inner) is dict for inner in value.values())
+    ):
+        copied = {key: deepcopy_atom_containers(inner, memo) for key, inner in value.items()}
+    else:
+        return copy.deepcopy(value, memo)
+    memo[id(value)] = copied
+    return copied
 
 
 def canonical_player_id(player_id: object) -> str:
@@ -54,6 +83,17 @@ class ArrayPlayerRatingState:
 
     def __getstate__(self) -> dict[str, object]:
         return {name: getattr(self, name) for name in self.__slots__}
+
+    deepcopy_atom_containers = staticmethod(deepcopy_atom_containers)
+
+    def __deepcopy__(self, memo: dict) -> ArrayPlayerRatingState:
+        # The deepcopy the default protocol makes, without its per-element walk of the id lists and index: they
+        # hold atoms. Arrays go through ``memo``, so defense arrays that are the offense arrays stay one array.
+        copied = object.__new__(type(self))
+        memo[id(self)] = copied
+        for name in self.__slots__:
+            object.__setattr__(copied, name, deepcopy_atom_containers(getattr(self, name), memo))
+        return copied
 
     def __setstate__(self, state: object) -> None:
         if (
