@@ -173,6 +173,29 @@ def _player_rating():
     return generator, future, generator.fit_transform(fit)
 
 
+def _player_rating_earlier_levels():
+    """A rating whose expectation moves by its chronologically learned level offset, the levels
+    ranked among earlier expectations (as served NBA ratings are): fit learns the offsets and
+    the reference, the future transform ranks against them without learning."""
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=_columns(),
+        rating_change_multiplier_offense=0.5,
+        rating_change_multiplier_defense=0.5,
+        performance_coefficients={"player_rating": 1.0},
+        expectation_level_offset_rate=0.2,
+        expectation_level_offset_bins=3,
+        expectation_level_offset_earlier_levels=True,
+        features_out=[
+            RatingKnownFeatures.PLAYER_OFF_RATING,
+            RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE,
+        ],
+    )
+    generator.fit_calibration(_games("2020-12", 0.5))
+    fit, future = _history_and_future()
+    return generator, future, generator.fit_transform(fit)
+
+
 def _feature_pipeline():
     """A rating followed by lag and rolling features, as a stored lag pipeline holds them."""
     pipeline = FeatureGeneratorPipeline(
@@ -450,6 +473,7 @@ Case = Callable[[], tuple[object, pl.DataFrame, pl.DataFrame]]
 # configuration whose computation a consumer relies on; never change a recorded one.
 CASES: dict[str, Case] = {
     "player_rating": _player_rating,
+    "player_rating_earlier_levels": _player_rating_earlier_levels,
     "feature_pipeline": _feature_pipeline,
     "auto_pipeline": _auto_pipeline,
     "auto_pipeline_classifier": _auto_pipeline_classifier,

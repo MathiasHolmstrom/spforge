@@ -348,6 +348,83 @@ def _earlier_expectation_levels(
     return levels, ranked, np.sort(np.concatenate([reference, values]))
 
 
+def _earlier_expectation_levels_unlearned(
+    reference: np.ndarray,
+    day: np.ndarray,
+    raw: np.ndarray,
+    positive: np.ndarray,
+    bins: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """``_earlier_expectation_levels``' levels and ranked flags when nothing is learned (a future
+    transform): the same integer ranks without sorting ``reference`` with the rows. ``reference`` is
+    sorted (it is only ever stored sorted), so its count at or below a row is a binary search; the
+    rows' own earlier days are counted among the rows. A reference stored unsorted takes the full
+    computation."""
+    if reference.shape[0] > 1 and not bool((reference[1:] >= reference[:-1]).all()):
+        levels, ranked, _ = _earlier_expectation_levels(reference, day, raw, positive, bins)
+        return levels, ranked
+    pool = np.unique(raw[positive])
+    row_codes = np.searchsorted(pool, np.where(positive, raw, pool[0] if pool.size else 0.0))
+    reference_rank = np.searchsorted(reference, np.where(positive, raw, 0.0), side="right")
+    return _earlier_levels_after_reference_pass(
+        kernel_input(reference_rank.astype(np.int64)),
+        kernel_input(row_codes.astype(np.int64)),
+        kernel_input(np.argsort(day, kind="stable").astype(np.int64)),
+        kernel_input(day),
+        kernel_input(positive),
+        pool.shape[0],
+        reference.shape[0],
+        bins,
+    )
+
+
+@njit(cache=True)
+def _earlier_levels_after_reference_pass(
+    reference_rank: np.ndarray,
+    row_codes: np.ndarray,
+    order: np.ndarray,
+    day: np.ndarray,
+    positive: np.ndarray,
+    n_codes: int,
+    n_reference: int,
+    bins: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    # _earlier_levels_pass with the reference already counted: ``reference_rank`` is each row's count
+    # of reference values at or below it, ``n_reference`` the reference's size; the Fenwick tree holds
+    # only the rows' codes.
+    tree = np.zeros(n_codes + 1, dtype=np.int64)
+    inserted = n_reference
+    levels = np.zeros(row_codes.shape[0], dtype=np.int64)
+    ranked = np.zeros(row_codes.shape[0], dtype=np.bool_)
+    n = order.shape[0]
+    start = 0
+    while start < n:
+        stop = start
+        while stop < n and day[order[stop]] == day[order[start]]:
+            stop += 1
+        if inserted > 0:
+            for k in range(start, stop):
+                i = order[k]
+                if positive[i]:
+                    rank = reference_rank[i]
+                    j = row_codes[i] + 1
+                    while j > 0:
+                        rank += tree[j]
+                        j -= j & -j
+                    levels[i] = min(bins - 1, (bins * rank) // inserted)
+                    ranked[i] = True
+        for k in range(start, stop):
+            i = order[k]
+            if positive[i]:
+                j = row_codes[i] + 1
+                while j <= n_codes:
+                    tree[j] += 1
+                    j += j & -j
+                inserted += 1
+        start = stop
+    return levels, ranked
+
+
 @njit(cache=True)
 def _earlier_levels_pass(
     reference_codes: np.ndarray,
@@ -1331,11 +1408,15 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             reference = self._expectation_level_reference
             if reference is None:
                 reference = np.empty(0, dtype=np.float64)
-            levels, ranked, reference = _earlier_expectation_levels(
-                reference, day, raw, positive, int(self.expectation_level_offset_bins)
-            )
             if learn:
+                levels, ranked, reference = _earlier_expectation_levels(
+                    reference, day, raw, positive, int(self.expectation_level_offset_bins)
+                )
                 self._expectation_level_reference = reference
+            else:
+                levels, ranked = _earlier_expectation_levels_unlearned(
+                    reference, day, raw, positive, int(self.expectation_level_offset_bins)
+                )
             # A row with no earlier expectation has no level: emitted as is,
             # and its outcome moves no offset.
             positive = positive & ranked
