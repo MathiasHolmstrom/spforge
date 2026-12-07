@@ -30,6 +30,8 @@ from spforge.ratings.performance_calibration import PerformanceRatingCalibration
 from spforge.ratings.predicted_performance_optimizer import (
     OptimizerLoss,
     PredictedPerformanceOptimizer,
+    poisson_deviance,
+    validate_optimizer_loss,
 )
 
 logger = logging.getLogger(__name__)
@@ -186,8 +188,7 @@ class PerformanceRatingTuner:
         timeout: float | None = None,
         show_progress_bar: bool = True,
     ):
-        if validation_loss not in {"weighted_mse", "binomial"}:
-            raise ValueError("validation_loss must be 'weighted_mse' or 'binomial'")
+        validate_optimizer_loss(validation_loss, "validation_loss")
         if storage is not None and study_name is None:
             raise ValueError("study_name is required when using storage")
         if (validation_scorer is None) != (validation_scorer_name is None):
@@ -756,6 +757,9 @@ def _validation_loss(
             return math.inf
         error = predictions - targets
         return float(np.sum(weights * error * error) / weight_sum)
+
+    if loss_name == "poisson":
+        return poisson_deviance(predictions, targets, weights)
 
     if bool(np.any((targets < 0.0) | (targets > 1.0))):
         raise ValueError("binomial loss requires target rates between 0 and 1")

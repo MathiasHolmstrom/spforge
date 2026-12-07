@@ -104,7 +104,7 @@ and put steals 7% low.
   covered by adding a case to its `CASES`, not by a new test.
 - A fit recovers known answers: `tests/ratings/test_fit_known_answer.py` fits
   every term of production-shaped ratings (log and linear target, split and
-  unsplit, weighted MSE and binomial, precision update) from a neutral seed on
+  unsplit, weighted MSE, binomial and Poisson, precision update) from a neutral seed on
   synthetic data with known effects. Each term must reach its effect, and the
   fitted generator must publish the loss the fit reported. db5c5cd left every
   fitted term at 0.0 with no test failing; this catches that in under a

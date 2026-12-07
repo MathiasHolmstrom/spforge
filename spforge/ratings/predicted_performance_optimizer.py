@@ -7,11 +7,12 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, get_args, runtime_checkable
 
 import numpy as np
 from narwhals.typing import IntoFrameT
 from scipy.optimize import minimize
+from scipy.special import xlogy
 from threadpoolctl import threadpool_limits
 
 from spforge.ratings._compiled_performance_predictor import (
@@ -30,15 +31,37 @@ from spforge.ratings.player_performance_predictor import (
 # Fitted terms computed from the rating state, not read from a column.
 _RATING_STATE_TERMS = PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES | COMPUTED_PERFORMANCE_FEATURES
 
-OptimizerLoss = Literal["weighted_mse", "binomial"]
+OptimizerLoss = Literal["weighted_mse", "binomial", "poisson"]
 _PROBABILITY_EPSILON = 1e-12
 _WEIGHTED_MSE_MAX_ITERATIONS = 25
 _BINOMIAL_MAX_ITERATIONS = 50
+_POISSON_MAX_ITERATIONS = 50
 # Structural (a search procedure value, never a result): what the coefficient search scores, in units of its
 # start's loss, at coefficients whose replay has no finite loss (a log-link prediction at or below zero). L-BFGS-B's
 # line search cannot backtrack from an infinite value and stops at its start; any finite value above the start
 # (1) lets it backtrack, and its accepted steps only lower the loss, so the search never ends there.
 _INFEASIBLE_SEARCH_LOSS = 1e3
+
+
+def validate_optimizer_loss(loss: str, name: str = "loss") -> None:
+    if loss not in get_args(OptimizerLoss):
+        raise ValueError(f"{name} must be one of {', '.join(map(repr, get_args(OptimizerLoss)))}")
+
+
+def poisson_deviance(predictions: np.ndarray, targets: np.ndarray, weights: np.ndarray) -> float:
+    """Mean Poisson deviance per unit of exposure of rates (``targets``: events per exposure; ``weights``: exposure).
+
+    ``2 * sum(w * (y * log(y / mu) - y + mu)) / sum(w)``, which is the deviance of the counts ``w * y`` around
+    ``w * mu`` over the total exposure. A zero target contributes ``2 * w * mu``.
+    """
+    if bool(np.any(targets < 0.0)):
+        raise ValueError("poisson loss requires non-negative targets")
+    exposure_sum = float(np.sum(weights))
+    if not exposure_sum:
+        return math.inf
+    rates = np.maximum(predictions, _PROBABILITY_EPSILON)
+    deviance = 2.0 * (xlogy(targets, targets) - xlogy(targets, rates) - targets + rates)
+    return float(np.sum(weights * deviance) / exposure_sum)
 
 
 @runtime_checkable
@@ -157,8 +180,7 @@ class PredictedPerformanceOptimizer:
         terms keeps the centers of the terms it holds. Off, it keeps only the
         fitted terms' centers, so every held term's coefficient * center moves
         the level of a rating without an intercept."""
-        if loss not in {"weighted_mse", "binomial"}:
-            raise ValueError("loss must be 'weighted_mse' or 'binomial'")
+        validate_optimizer_loss(loss)
         self.rating_generator = rating_generator
         self.loss = loss
         self.fit_features = list(fit_features) if fit_features is not None else None
@@ -358,7 +380,7 @@ class PredictedPerformanceOptimizer:
         loss_history: list[float] = []
 
         # The coefficients also steer every rating update, so the loss (squared
-        # error or binomial) is minimized over the complete chronological
+        # error, binomial or poisson) is minimized over the complete chronological
         # replay. A gradient that holds the ratings fixed can point uphill (for
         # example an opponent-defense term the passer and defender updates
         # absorb) and leave the fit at its start. The finite-difference
@@ -756,6 +778,8 @@ class PredictedPerformanceOptimizer:
             error = predictions - targets
             weight_sum = float(np.sum(weights))
             return float(np.sum(weights * error * error) / weight_sum) if weight_sum else math.inf
+        if self.loss == "poisson":
+            return poisson_deviance(predictions, targets, weights)
         return self._binomial_loss(predictions, targets, weights)
 
     def _evaluate_prepared_weighted_mse_loss(
@@ -786,6 +810,8 @@ class PredictedPerformanceOptimizer:
     def _default_max_iterations(loss: OptimizerLoss) -> int:
         if loss == "binomial":
             return _BINOMIAL_MAX_ITERATIONS
+        if loss == "poisson":
+            return _POISSON_MAX_ITERATIONS
         return _WEIGHTED_MSE_MAX_ITERATIONS
 
     def _evaluate(
@@ -864,6 +890,8 @@ class PredictedPerformanceOptimizer:
     def _loss(self, samples: PredictedPerformanceSampleBatch) -> float:
         if self.loss == "binomial":
             return self._batch_binomial_loss(samples)
+        if self.loss == "poisson":
+            return poisson_deviance(samples.predictions, samples.targets, samples.weights)
         return self._batch_weighted_mse_loss(samples)
 
     @staticmethod

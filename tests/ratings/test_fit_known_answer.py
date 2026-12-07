@@ -26,6 +26,7 @@ from datetime import date, timedelta
 import numpy as np
 import polars as pl
 import pytest
+from sklearn.metrics import mean_poisson_deviance
 
 from spforge.data_structures import ColumnNames
 from spforge.ratings import PlayerPerformanceRatingGenerator, PredictedPerformanceOptimizer
@@ -135,6 +136,25 @@ CASES = {
             "environment": (0.5, 1.3),
         },
     ),
+    # Count rates per exposure fitted on the Poisson deviance: the binomial case's shape and bounds.
+    "log_split_poisson": dict(
+        generator=dict(
+            target_model="log",
+            use_off_def_split=True,
+            defense_performance_column="perf_against",
+            rating_change_multiplier_offense=0.05,
+            rating_change_multiplier_defense=0.02,
+            scale_participation_weights=False,
+            auto_scale_participation_weights=False,
+        ),
+        fit=dict(loss="poisson", fit_intercept=False, backtrack_infeasible=True),
+        bounds={
+            "opponent_team_rating": (-8.0, -0.5),
+            "is_home": (0.04, 0.12),
+            "is_playoffs": (-0.16, -0.05),
+            "environment": (0.5, 1.3),
+        },
+    ),
     # Shooting success shape: linear target, one rating per player, a fitted intercept.
     "linear_unsplit_intercept": dict(
         generator=dict(
@@ -163,6 +183,8 @@ def _published_loss(
     target, weights = df["perf"].to_numpy(), df["pw"].to_numpy()
     if loss == "weighted_mse":
         return float(np.average((prediction - target) ** 2, weights=weights))
+    if loss == "poisson":
+        return float(mean_poisson_deviance(target, prediction, sample_weight=weights))
     prediction = np.clip(prediction, 1e-12, 1.0 - 1e-12)
     log_likelihood = target * np.log(prediction) + (1.0 - target) * np.log(1.0 - prediction)
     return float(-np.average(log_likelihood, weights=weights))
