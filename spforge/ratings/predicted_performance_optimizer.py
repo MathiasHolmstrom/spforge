@@ -981,7 +981,10 @@ class PredictedPerformanceOptimizer:
         predictor.feature_centers = dict(state["feature_centers"])
         predictor.defense_center_gaps = dict(state["defense_center_gaps"])
 
-    def _optimize_with_loss_context(
+    def _optimize_with_loss_context(self, **kwargs: Any) -> PredictedPerformanceOptimizationResult:
+        return self._optimize_with_warm_loss_context(**kwargs)
+
+    def _optimize_with_warm_loss_context(
         self,
         *,
         loss_context: Any,
@@ -1005,16 +1008,20 @@ class PredictedPerformanceOptimizer:
         telemetry_lock = threading.Lock()
         replay_wall_start = time.perf_counter()
 
-        main_scratch = loss_context.create_scratch()
+        main_scratch: Any = None
         worker_local = threading.local()
+        use_vec = bool(loss_context.supports_vectorized)
+        main_vec_scratches: dict[int, Any] = {}
 
         def _eval_with_context(
             resolved_coefficients: np.ndarray,
             resolved_intercept: float,
         ) -> float:
-            nonlocal replay_count, replay_thread_seconds
+            nonlocal main_scratch, replay_count, replay_thread_seconds
             scratch = getattr(worker_local, "scratch", None)
             if scratch is None:
+                if main_scratch is None:
+                    main_scratch = loss_context.create_scratch()
                 scratch = main_scratch
             t0 = time.perf_counter()
             try:
@@ -1035,19 +1042,62 @@ class PredictedPerformanceOptimizer:
                 )
             return float(loss) if math.isfinite(loss) else math.inf
 
+        def _eval_vec_chunk(chunk: list[tuple[np.ndarray, float]]) -> list[float]:
+            nonlocal replay_count, replay_thread_seconds
+            k = len(chunk)
+            scratches = getattr(worker_local, "vec_scratches", None)
+            if scratches is None:
+                scratches = main_vec_scratches
+            sc = scratches.get(k)
+            if sc is None:
+                sc = loss_context.create_vectorized_scratch(k)
+                scratches[k] = sc
+            t0 = time.perf_counter()
+            raw_losses = loss_context.evaluate_batch(chunk, sc)
+            dt = time.perf_counter() - t0
+            with telemetry_lock:
+                replay_count += k
+                replay_thread_seconds += dt
+            if self.l2_penalty:
+                pen = self.l2_penalty
+                return [
+                    float(val + pen * float(np.dot(c_arr, c_arr)))
+                    if math.isfinite(val)
+                    else math.inf
+                    for val, (c_arr, _) in zip(raw_losses, chunk, strict=True)
+                ]
+            return raw_losses
+
         def objective(values: np.ndarray) -> float:
             arr = np.asarray(values, dtype=np.float64)
             key = arr.tobytes()
             if key in evaluated:
                 return evaluated[key]
             resolved_coefficients, resolved_intercept = unpack(arr)
-            evaluated[key] = _eval_with_context(resolved_coefficients, resolved_intercept)
+            if use_vec:
+                evaluated[key] = _eval_vec_chunk([(resolved_coefficients, resolved_intercept)])[0]
+            else:
+                evaluated[key] = _eval_with_context(resolved_coefficients, resolved_intercept)
             return evaluated[key]
 
         initial_values = to_search(initial_values)
         start = to_search(start)
-        loss_history.append(objective(initial_values))
-        start_loss = objective(start)
+        if use_vec:
+            init_key = initial_values.tobytes()
+            start_key = start.tobytes()
+            if init_key == start_key:
+                init_loss = _eval_vec_chunk([unpack(initial_values)])[0]
+                evaluated[init_key] = init_loss
+                loss_history.append(init_loss)
+                start_loss = init_loss
+            else:
+                init_loss, start_loss = _eval_vec_chunk([unpack(initial_values), unpack(start)])
+                evaluated[init_key] = init_loss
+                evaluated[start_key] = start_loss
+                loss_history.append(init_loss)
+        else:
+            loss_history.append(objective(initial_values))
+            start_loss = objective(start)
         if start_loss <= loss_history[0]:
             initial_values = start
             loss_history.append(start_loss)
@@ -1073,7 +1123,6 @@ class PredictedPerformanceOptimizer:
             return scaled
 
         n_params = len(initial_values)
-        use_vec = bool(loss_context.supports_vectorized)
         n_workers = min(self.replay_workers, n_params + 1)
         if use_vec:
             n_workers = min(n_workers, max(1, (n_params + 1 + 3) // 4))
@@ -1090,14 +1139,16 @@ class PredictedPerformanceOptimizer:
                     ub[idx] = float(high)
                     has_bounds = True
         rstep = float(np.finfo(np.float64).eps ** 0.5)
-        main_vec_scratches: dict[int, Any] = {}
 
+        minimize_replays_start = replay_count
+        minimize_wall_start = time.perf_counter()
         with ExitStack() as stack:
             pool: ThreadPoolExecutor | None = None
             if n_workers > 1:
 
                 def _init_scratch() -> None:
-                    worker_local.scratch = loss_context.create_scratch()
+                    if not use_vec:
+                        worker_local.scratch = loss_context.create_scratch()
                     worker_local.vec_scratches = {}
 
                 pool = stack.enter_context(
@@ -1107,32 +1158,6 @@ class PredictedPerformanceOptimizer:
             def _eval_batch_item(item: tuple[np.ndarray, float]) -> float:
                 c_arr, intercept_val = item
                 return _eval_with_context(c_arr, intercept_val)
-
-            def _eval_vec_chunk(chunk: list[tuple[np.ndarray, float]]) -> list[float]:
-                nonlocal replay_count, replay_thread_seconds
-                k = len(chunk)
-                scratches = getattr(worker_local, "vec_scratches", None)
-                if scratches is None:
-                    scratches = main_vec_scratches
-                sc = scratches.get(k)
-                if sc is None:
-                    sc = loss_context.create_vectorized_scratch(k)
-                    scratches[k] = sc
-                t0 = time.perf_counter()
-                raw_losses = loss_context.evaluate_batch(chunk, sc)
-                dt = time.perf_counter() - t0
-                with telemetry_lock:
-                    replay_count += k
-                    replay_thread_seconds += dt
-                if self.l2_penalty:
-                    pen = self.l2_penalty
-                    return [
-                        float(val + pen * float(np.dot(c_arr, c_arr)))
-                        if math.isfinite(val)
-                        else math.inf
-                        for val, (c_arr, _) in zip(raw_losses, chunk, strict=True)
-                    ]
-                return raw_losses
 
             def fun_and_grad(values: np.ndarray) -> tuple[float, np.ndarray]:
                 x = np.asarray(values, dtype=np.float64)
@@ -1216,6 +1241,8 @@ class PredictedPerformanceOptimizer:
                 callback=record_accepted,
                 options=options,
             )
+        minimize_wall_seconds = time.perf_counter() - minimize_wall_start
+        minimize_replays = replay_count - minimize_replays_start
 
         if (
             not self.backtrack_infeasible
@@ -1256,6 +1283,14 @@ class PredictedPerformanceOptimizer:
         self._retain_learned_calibration(result_generator, working_generator)
 
         replay_wall_seconds = time.perf_counter() - replay_wall_start
+        steady_wall_ms_per_replay = (
+            1000.0 * minimize_wall_seconds / minimize_replays if minimize_replays > 0 else 0.0
+        )
+        steady_replay_wall_seconds = (
+            minimize_wall_seconds * (replay_count / minimize_replays)
+            if minimize_replays > 0
+            else 0.0
+        )
         n_rows = int(getattr(prepared_sample_input, "performance", np.empty(0)).shape[0])
         n_context_features = sum(
             1
@@ -1265,6 +1300,7 @@ class PredictedPerformanceOptimizer:
         telemetry = {
             "replay_count": int(replay_count),
             "replay_wall_seconds": float(replay_wall_seconds),
+            "steady_replay_wall_seconds": float(steady_replay_wall_seconds),
             "replay_thread_seconds": float(replay_thread_seconds),
             "ms_per_replay": (1000.0 * replay_thread_seconds / replay_count)
             if replay_count > 0
@@ -1272,6 +1308,7 @@ class PredictedPerformanceOptimizer:
             "wall_ms_per_replay": (1000.0 * replay_wall_seconds / replay_count)
             if replay_count > 0
             else 0.0,
+            "steady_wall_ms_per_replay": float(steady_wall_ms_per_replay),
             "replay_workers": int(active_workers),
             "n_free_parameters": int(len(initial_values)),
             "n_context_features": int(n_context_features),
