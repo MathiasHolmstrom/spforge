@@ -339,6 +339,7 @@ class PerformanceRatingTuner:
         trial.set_user_attr(
             "calibration_state", opt_result.rating_generator.calibration_state.to_dict()
         )
+        trial.set_user_attr("optimizer_telemetry", dict(opt_result.telemetry))
 
         validation_loss = self._evaluate_on_prepared_validation(
             opt_result.rating_generator,

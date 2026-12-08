@@ -467,6 +467,60 @@ def _fitted_rating_opponent_context():
     return fitted, future, fitted.fit_transform(history)
 
 
+def _tuned_rating():
+    """A rating tuned through PerformanceRatingTuner, then fitted over history."""
+    from spforge.hyperparameter_tuning import ParamSpec, PerformanceRatingTuner  # noqa: PLC0415
+    from spforge.hyperparameter_tuning._default_search_spaces import (  # noqa: PLC0415
+        get_default_search_space,
+    )
+
+    options, fit = _FITTED_RATINGS["linear_unsplit_intercept"]
+    terms = ["opponent_team_rating", "is_home"]
+    generator = PlayerPerformanceRatingGenerator(
+        performance_column="perf",
+        column_names=ColumnNames(
+            player_id="pid",
+            team_id="tid",
+            match_id="mid",
+            start_date="dt",
+            participation_weight="pw",
+            projected_participation_weight="ppw",
+            defense_participation_weight="dpw",
+            projected_defense_participation_weight="pdpw",
+        ),
+        performance_predictor="difference",
+        performance_coefficients={"player_rating": 1.0, **dict.fromkeys(terms, 0.0)},
+        intercept=0.0,
+        reference_rating=float("nan"),
+        requires_centered_target_mean=False,
+        non_predictor_features_out=["player_predicted_performance"],
+        **options,
+    )
+    league = _league()
+    dates = sorted(league["dt"].unique().to_list())
+    last = dates[-1]
+    val_day = dates[-2]
+    train = league.filter(pl.col("dt") < val_day)
+    val = league.filter(pl.col("dt") == val_day)
+    history = league.filter(pl.col("dt") != last)
+    future = league.filter(pl.col("dt") == last).drop("perf", "perf_against")
+    defaults = get_default_search_space(generator)
+    tuner = PerformanceRatingTuner(
+        rating_generator=generator,
+        validation_loss=fit["loss"],
+        fit_features=terms,
+        fit_intercept=fit["fit_intercept"],
+        param_search_space={
+            "rating_change_multiplier_offense": ParamSpec("categorical", choices=[0.05])
+        },
+        exclude_params=[k for k in defaults if k != "rating_change_multiplier_offense"],
+        n_trials=1,
+        optimizer_kwargs={"replay_workers": 1},
+    )
+    fitted = tuner.optimize(train, val).best_rating_generator
+    return fitted, future, fitted.fit_transform(history)
+
+
 Case = Callable[[], tuple[object, pl.DataFrame, pl.DataFrame]]
 
 # Each returns (fitted object, rows to serve, the rows its fit computed). Add a case for any
@@ -483,6 +537,7 @@ CASES: dict[str, Case] = {
         for shape in _FITTED_RATINGS
     },
     "fitted_rating_opponent_context": _fitted_rating_opponent_context,
+    "tuned_rating": _tuned_rating,
 }
 
 

@@ -4,9 +4,10 @@ import copy
 import math
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol, get_args, runtime_checkable
 
 import numpy as np
@@ -119,6 +120,7 @@ class PredictedPerformanceOptimizationResult:
     loss_history: list[float]
     n_iterations: int
     rating_generator: Any
+    telemetry: dict[str, Any] = field(default_factory=dict)
 
     @property
     def learned_coefficients(self) -> dict[str, float]:
@@ -378,6 +380,29 @@ class PredictedPerformanceOptimizer:
             return resolved_coefficients, resolved_intercept
 
         loss_history: list[float] = []
+
+        build_loss_context = getattr(working_generator, "_build_replayed_loss_context", None)
+        loss_context = (
+            build_loss_context(prepared_sample_input, self.loss)
+            if callable(build_loss_context)
+            else None
+        )
+        if loss_context is not None:
+            return self._optimize_with_loss_context(
+                loss_context=loss_context,
+                working_generator=working_generator,
+                prepared_sample_input=prepared_sample_input,
+                feature_names=feature_names,
+                coefficient_values=coefficient_values,
+                free_coefficient_indices=free_coefficient_indices,
+                free_feature_scales=free_feature_scales,
+                initial_values=initial_values,
+                start=start,
+                to_search=to_search,
+                unpack=unpack,
+                added_centers=added_centers,
+                best_predictor_state=best_predictor_state,
+            )
 
         # The coefficients also steer every rating update, so the loss (squared
         # error, binomial or poisson) is minimized over the complete chronological
@@ -955,3 +980,313 @@ class PredictedPerformanceOptimizer:
         predictor.target_max = state["target_max"]
         predictor.feature_centers = dict(state["feature_centers"])
         predictor.defense_center_gaps = dict(state["defense_center_gaps"])
+
+    def _optimize_with_loss_context(
+        self,
+        *,
+        loss_context: Any,
+        working_generator: PreparedPredictionSampleBatchCollector,
+        prepared_sample_input: Any,
+        feature_names: list[str],
+        coefficient_values: np.ndarray,
+        free_coefficient_indices: np.ndarray,
+        free_feature_scales: np.ndarray,
+        initial_values: np.ndarray,
+        start: np.ndarray,
+        to_search: Any,
+        unpack: Any,
+        added_centers: tuple[str, ...],
+        best_predictor_state: dict[str, Any],
+    ) -> PredictedPerformanceOptimizationResult:
+        loss_history: list[float] = []
+        evaluated: dict[bytes, float] = {}
+        replay_count = 0
+        replay_thread_seconds = 0.0
+        telemetry_lock = threading.Lock()
+        replay_wall_start = time.perf_counter()
+
+        main_scratch = loss_context.create_scratch()
+        worker_local = threading.local()
+
+        def _eval_with_context(
+            resolved_coefficients: np.ndarray,
+            resolved_intercept: float,
+        ) -> float:
+            nonlocal replay_count, replay_thread_seconds
+            scratch = getattr(worker_local, "scratch", None)
+            if scratch is None:
+                scratch = main_scratch
+            t0 = time.perf_counter()
+            try:
+                loss = loss_context.evaluate(
+                    coefficients=resolved_coefficients,
+                    intercept=resolved_intercept,
+                    scratch=scratch,
+                )
+            except (NonPositiveLogPredictionError, NonFiniteRatingStateError):
+                loss = math.inf
+            dt = time.perf_counter() - t0
+            with telemetry_lock:
+                replay_count += 1
+                replay_thread_seconds += dt
+            if self.l2_penalty:
+                loss += self.l2_penalty * float(
+                    np.dot(resolved_coefficients, resolved_coefficients)
+                )
+            return float(loss) if math.isfinite(loss) else math.inf
+
+        def objective(values: np.ndarray) -> float:
+            arr = np.asarray(values, dtype=np.float64)
+            key = arr.tobytes()
+            if key in evaluated:
+                return evaluated[key]
+            resolved_coefficients, resolved_intercept = unpack(arr)
+            evaluated[key] = _eval_with_context(resolved_coefficients, resolved_intercept)
+            return evaluated[key]
+
+        initial_values = to_search(initial_values)
+        start = to_search(start)
+        loss_history.append(objective(initial_values))
+        start_loss = objective(start)
+        if start_loss <= loss_history[0]:
+            initial_values = start
+            loss_history.append(start_loss)
+
+        def record_accepted(values: np.ndarray) -> None:
+            loss_history.append(objective(values))
+
+        scale = (
+            initial_loss
+            if math.isfinite(initial_loss := loss_history[-1]) and initial_loss > 0.0
+            else 1.0
+        )
+        options: dict[str, Any] = {"maxiter": self.max_iterations, "ftol": 1e-7, "gtol": 1e-5}
+        scaled_bounds = self._scaled_bounds(
+            self._stable_bounds(feature_names, coefficient_values, free_coefficient_indices),
+            free_feature_scales,
+        )
+
+        def _scale_loss(raw_loss: float) -> float:
+            scaled = raw_loss / scale
+            if self.backtrack_infeasible and not math.isfinite(scaled):
+                return _INFEASIBLE_SEARCH_LOSS
+            return scaled
+
+        n_params = len(initial_values)
+        use_vec = bool(loss_context.supports_vectorized)
+        n_workers = min(self.replay_workers, n_params + 1)
+        if use_vec:
+            n_workers = min(n_workers, max(1, (n_params + 1 + 3) // 4))
+        active_workers = max(1, int(n_workers))
+        lb = np.full(n_params, -math.inf, dtype=np.float64)
+        ub = np.full(n_params, math.inf, dtype=np.float64)
+        has_bounds = False
+        if scaled_bounds is not None:
+            for idx, (low, high) in enumerate(scaled_bounds):
+                if low is not None:
+                    lb[idx] = float(low)
+                    has_bounds = True
+                if high is not None:
+                    ub[idx] = float(high)
+                    has_bounds = True
+        rstep = float(np.finfo(np.float64).eps ** 0.5)
+        main_vec_scratches: dict[int, Any] = {}
+
+        with ExitStack() as stack:
+            pool: ThreadPoolExecutor | None = None
+            if n_workers > 1:
+
+                def _init_scratch() -> None:
+                    worker_local.scratch = loss_context.create_scratch()
+                    worker_local.vec_scratches = {}
+
+                pool = stack.enter_context(
+                    ThreadPoolExecutor(max_workers=n_workers, initializer=_init_scratch)
+                )
+
+            def _eval_batch_item(item: tuple[np.ndarray, float]) -> float:
+                c_arr, intercept_val = item
+                return _eval_with_context(c_arr, intercept_val)
+
+            def _eval_vec_chunk(chunk: list[tuple[np.ndarray, float]]) -> list[float]:
+                nonlocal replay_count, replay_thread_seconds
+                k = len(chunk)
+                scratches = getattr(worker_local, "vec_scratches", None)
+                if scratches is None:
+                    scratches = main_vec_scratches
+                sc = scratches.get(k)
+                if sc is None:
+                    sc = loss_context.create_vectorized_scratch(k)
+                    scratches[k] = sc
+                t0 = time.perf_counter()
+                raw_losses = loss_context.evaluate_batch(chunk, sc)
+                dt = time.perf_counter() - t0
+                with telemetry_lock:
+                    replay_count += k
+                    replay_thread_seconds += dt
+                if self.l2_penalty:
+                    pen = self.l2_penalty
+                    return [
+                        float(val + pen * float(np.dot(c_arr, c_arr)))
+                        if math.isfinite(val)
+                        else math.inf
+                        for val, (c_arr, _) in zip(raw_losses, chunk, strict=True)
+                    ]
+                return raw_losses
+
+            def fun_and_grad(values: np.ndarray) -> tuple[float, np.ndarray]:
+                x = np.asarray(values, dtype=np.float64)
+                c0, b0 = unpack(x)
+                sign_x = np.where(x >= 0.0, 1.0, -1.0)
+                h = rstep * sign_x * np.maximum(1.0, np.abs(x))
+                if has_bounds:
+                    lower_dist = x - lb
+                    upper_dist = ub - x
+                    x_try = x + h
+                    violated = (x_try < lb) | (x_try > ub)
+                    fitting = np.abs(h) <= np.maximum(lower_dist, upper_dist)
+                    h[violated & fitting] *= -1.0
+                    forward = (upper_dist >= lower_dist) & ~fitting
+                    h[forward] = upper_dist[forward]
+                    backward = (upper_dist < lower_dist) & ~fitting
+                    h[backward] = -lower_dist[backward]
+
+                keys: list[bytes] = [x.tobytes()]
+                dx = np.empty(n_params, dtype=np.float64)
+                pending_pos: list[int] = []
+                pending_items: list[tuple[np.ndarray, float]] = []
+                losses = np.empty(n_params + 1, dtype=np.float64)
+
+                if keys[0] in evaluated:
+                    losses[0] = evaluated[keys[0]]
+                else:
+                    pending_pos.append(0)
+                    pending_items.append((c0, b0))
+
+                for j in range(n_params):
+                    xj = x.copy()
+                    xj[j] = x[j] + h[j]
+                    dx[j] = xj[j] - x[j]
+                    key_j = xj.tobytes()
+                    keys.append(key_j)
+                    if key_j in evaluated:
+                        losses[j + 1] = evaluated[key_j]
+                    else:
+                        cj, bj = unpack(xj)
+                        pending_pos.append(j + 1)
+                        pending_items.append((cj, bj))
+
+                if pending_items:
+                    m_pending = len(pending_items)
+                    if use_vec and m_pending >= 2:
+                        n_chunks = min(n_workers, max(1, (m_pending + 3) // 4))
+                        if pool is not None and n_chunks > 1:
+                            base_sz, rem = divmod(m_pending, n_chunks)
+                            chunks: list[list[tuple[np.ndarray, float]]] = []
+                            offset = 0
+                            for c_idx in range(n_chunks):
+                                sz = base_sz + (1 if c_idx < rem else 0)
+                                chunks.append(pending_items[offset : offset + sz])
+                                offset += sz
+                            chunk_results = list(pool.map(_eval_vec_chunk, chunks))
+                            batch_results = [v for sub in chunk_results for v in sub]
+                        else:
+                            batch_results = _eval_vec_chunk(pending_items)
+                    elif pool is not None and m_pending > 1:
+                        batch_results = list(pool.map(_eval_batch_item, pending_items))
+                    else:
+                        batch_results = [_eval_batch_item(item) for item in pending_items]
+                    for pos, raw_val in zip(pending_pos, batch_results, strict=True):
+                        evaluated[keys[pos]] = raw_val
+                        losses[pos] = raw_val
+
+                s0 = _scale_loss(float(losses[0]))
+                grad = np.empty(n_params, dtype=np.float64)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    for j in range(n_params):
+                        grad[j] = (_scale_loss(float(losses[j + 1])) - s0) / dx[j]
+                return s0, grad
+
+            result = minimize(
+                fun_and_grad,
+                initial_values,
+                method="L-BFGS-B",
+                jac=True,
+                bounds=scaled_bounds,
+                callback=record_accepted,
+                options=options,
+            )
+
+        if (
+            not self.backtrack_infeasible
+            and np.array_equal(result.x, initial_values)
+            and any(math.isinf(value) for value in evaluated.values())
+        ):
+            stuck = [feature_names[index] for index in free_coefficient_indices]
+            raise ValueError(
+                "Coefficient fit stopped at its start: a search step reached coefficients whose "
+                "replay has no finite loss (a log-link prediction at or below zero), L-BFGS-B "
+                f"cannot backtrack from it, and every fitted term would keep its seed ({stuck}). "
+                "Fit with backtrack_infeasible=True (selection.optimizer_kwargs)."
+            )
+        final_loss = objective(result.x) if self.backtrack_infeasible else float(result.fun) * scale
+        if not math.isfinite(final_loss):
+            raise ValueError("Coefficient fit ended at a non-finite replayed loss")
+        best_coefficients, best_intercept = unpack(result.x)
+        if not loss_history or not math.isclose(
+            loss_history[-1], final_loss, rel_tol=1e-12, abs_tol=1e-12
+        ):
+            loss_history.append(final_loss)
+
+        best_coefficients_dict = {
+            feature: float(value)
+            for feature, value in zip(feature_names, best_coefficients, strict=False)
+        }
+        result_generator = copy.deepcopy(self.rating_generator)
+        result_predictor = self._ensure_performance_predictor(result_generator)
+        self._restore_predictor_state(result_predictor, best_predictor_state)
+        for name in added_centers:
+            best_intercept -= best_coefficients_dict[name] * result_predictor.feature_centers.pop(
+                name
+            )
+        result_predictor.coefficients = dict(best_coefficients_dict)
+        result_predictor.intercept = float(best_intercept)
+        result_predictor.fit_features = []
+        result_predictor._target_model_explicit = False
+        self._retain_learned_calibration(result_generator, working_generator)
+
+        replay_wall_seconds = time.perf_counter() - replay_wall_start
+        n_rows = int(getattr(prepared_sample_input, "performance", np.empty(0)).shape[0])
+        n_context_features = sum(
+            1
+            for idx in free_coefficient_indices
+            if feature_names[int(idx)] not in _RATING_STATE_TERMS
+        )
+        telemetry = {
+            "replay_count": int(replay_count),
+            "replay_wall_seconds": float(replay_wall_seconds),
+            "replay_thread_seconds": float(replay_thread_seconds),
+            "ms_per_replay": (1000.0 * replay_thread_seconds / replay_count)
+            if replay_count > 0
+            else 0.0,
+            "wall_ms_per_replay": (1000.0 * replay_wall_seconds / replay_count)
+            if replay_count > 0
+            else 0.0,
+            "replay_workers": int(active_workers),
+            "n_free_parameters": int(len(initial_values)),
+            "n_context_features": int(n_context_features),
+            "n_rows": n_rows,
+            "n_iterations": int(result.nit),
+            "used_fused_loss_kernel": True,
+            "used_vectorized_loss_kernel": bool(use_vec),
+            "loss": str(self.loss),
+        }
+
+        return PredictedPerformanceOptimizationResult(
+            coefficients=best_coefficients_dict,
+            intercept=best_intercept,
+            loss_history=loss_history,
+            n_iterations=int(result.nit),
+            rating_generator=result_generator,
+            telemetry=telemetry,
+        )

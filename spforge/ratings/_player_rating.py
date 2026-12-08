@@ -50,8 +50,21 @@ from spforge.ratings._compiled_performance_predictor import (
     MatchSideSpans,
     StartPoolArrays,
     TeamEntityArrays,
+    _arithmetic_log_step,
+    _confidence_shock_array,
+    _defense_context_weight_array,
+    _entry_uncertainty,
+    _league_level_kernel_args,
+    _league_propagation_arrays,
+    _league_weights,
     _logistic_share_step,
+    _population_anchor_array,
+    _prediction_exponents,
+    _read_only,
     _start_mean_scale,
+    _start_value_arrays,
+    _team_entity_kernel_args,
+    _teammate_population_array,
     build_match_side_spans,
     build_prediction_sample_arrays,
     densify_nonnegative_indices,
@@ -68,6 +81,12 @@ from spforge.ratings._player_rating_state import (
     ArrayPlayerRatingState,
     ArrayRatingMapping,
     StartPoolSnapshot,
+)
+from spforge.ratings._replayed_loss_kernel import (
+    LOSS_BINOMIAL,
+    LOSS_POISSON,
+    LOSS_WEIGHTED_MSE,
+    ReplayedLossContext,
 )
 from spforge.ratings.league_identifier import LeagueIdentifer2
 from spforge.ratings.performance_calibration import (
@@ -4906,6 +4925,397 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             **self._defense_context_kernel_kwargs(prepared_input=prepared_input),
         )
 
+    def _build_replayed_loss_context(
+        self,
+        prepared_input: EncodedPredictionSampleInput,
+        loss_name: str,
+    ) -> ReplayedLossContext | None:
+        """Build an immutable context for zero-allocation scalar-loss replays during optimization."""
+        loss_ids = {
+            "weighted_mse": LOSS_WEIGHTED_MSE,
+            "binomial": LOSS_BINOMIAL,
+            "poisson": LOSS_POISSON,
+        }
+        if loss_name not in loss_ids:
+            return None
+        FeatureFutureExecution.require_historical()
+        self._refresh_compiled_performance_predictor()
+        self._ensure_compiled_performance_predictor()
+        compiled = self._compiled_performance_predictor
+        predictor = self._performance_predictor
+
+        weights = self._league_weight_values(
+            prepared_input.participation_weight, prepared_input.offense_update_only
+        )
+        kept = prepared_input.performance_valid & np.isfinite(weights) & (weights > 0.0)
+        if not bool(np.any(kept)):
+            raise ValueError("No predicted performance samples were collected")
+        kept_targets = prepared_input.performance[kept]
+        if loss_name == "binomial" and bool(np.any((kept_targets < 0.0) | (kept_targets > 1.0))):
+            raise ValueError("binomial loss requires target rates between 0 and 1")
+        if loss_name == "poisson" and bool(np.any(kept_targets < 0.0)):
+            raise ValueError("poisson loss requires non-negative targets")
+        loss_weights = np.where(kept, weights, 0.0).astype(np.float64, copy=False)
+        kept_weights = weights[kept]
+        n_kept = int(kept_weights.shape[0])
+        total_loss_weight = float(np.sum(kept_weights))
+
+        state = self._new_encoded_rating_state(prepared_input.n_players)
+        state_size = int(state.off_ratings.shape[0])
+        reversion_state = self._new_period_reversion_state(prepared_input.n_players)
+        reversion_kwargs = self._period_reversion_kernel_kwargs(
+            reversion_state,
+            prepared_input.rating_reversion_period,
+            prepared_input.rating_reversion_count,
+            prepared_input.rating_transition_code,
+        )
+        start_prior_kwargs = self._start_prior_kwargs(
+            prepared_input.player_start_priors,
+            prepared_input.league_names,
+            fresh=True,
+        )
+        start_rating_kwargs = self._encoded_kernel_start_rating_kwargs(
+            prepared_input.league_names, fresh=True
+        )
+        prop_kwargs = self._rating_update_propagation_kwargs()
+        league_prop_kwargs = self._league_propagation_inputs(
+            prepared_input.side_leagues, (), state_size
+        )[0]
+        side_leagues, init_current_leagues = _league_propagation_arrays(
+            league_prop_kwargs.get("side_league_indices"),
+            league_prop_kwargs.get("player_current_league"),
+            state_size,
+        )
+        defense_ctx_kwargs = self._defense_context_kernel_kwargs(prepared_input=prepared_input)
+        defense_opponent_context = bool(defense_ctx_kwargs.get("defense_opponent_context", False))
+        defense_prediction_uses_observed_team_mixture = bool(
+            defense_ctx_kwargs.get("defense_prediction_uses_observed_team_mixture", False)
+        )
+        if defense_prediction_uses_observed_team_mixture and (
+            not defense_opponent_context
+            or not self.use_off_def_split
+            or self.defense_prediction_uses_opponent_role
+            or self.defense_prediction_uses_team_mixture
+        ):
+            raise ValueError(
+                "Observed team mixture requires split opponent observation context "
+                "and is distinct from legacy role and projected mixture modes"
+            )
+        if defense_opponent_context and self.defense_prediction_uses_team_mixture:
+            raise ValueError("Raw observed context and projected team mixture are distinct modes")
+        if self.defense_prediction_uses_team_mixture and not (
+            self.use_off_def_split
+            and self.shared_defense_credit
+            and self.defense_prediction_uses_opponent_role
+        ):
+            raise ValueError("Team-mixture prediction requires shared opponent-role defense")
+
+        defense_context_weight = _defense_context_weight_array(
+            defense_ctx_kwargs.get("defense_context_weight"),
+            defense_opponent_context,
+            prepared_input.extra_values.shape[0],
+        )
+
+        off_start_values, def_start_values = self._kernel_start_values(state_size, continuing=False)
+        off_start_arr, def_start_arr = _start_value_arrays(off_start_values, def_start_values)
+
+        teammate_col = int(self._computed_feature_column())
+        init_teammate_pop = _teammate_population_array(
+            self._kernel_teammate_population(continuing=False), teammate_col
+        )
+        init_pop_anchor = _population_anchor_array(self._kernel_population_anchor(continuing=False))
+
+        team_entity = self._fresh_team_entity_arrays(prepared_input.spans.side_team_codes)
+        (
+            side_team_entity,
+            team_entity_values,
+            _,
+            _,
+            team_entity_prior_strength,
+            team_entity_max_weight,
+            team_entity_retention,
+        ) = _team_entity_kernel_args(team_entity)
+
+        def_team_entity = self._fresh_team_entity_arrays(
+            prepared_input.spans.side_team_codes, "defense"
+        )
+        (
+            defense_side_team_entity,
+            defense_team_entity_values,
+            _,
+            _,
+            defense_team_entity_prior_strength,
+            defense_team_entity_max_weight,
+            defense_team_entity_retention,
+        ) = _team_entity_kernel_args(def_team_entity)
+
+        league_level = self._fresh_league_level_arrays(prepared_input.spans.side_team_codes)
+        league_side_team, league_off_values, _ = _league_level_kernel_args(league_level)
+
+        opp_ctx_state_col = opp_ctx_col = -1
+        opp_ctx_entity = (
+            self._scratch_opponent_context_entity(prepared_input.spans.side_team_codes)
+            if self.opponent_context_entity
+            else None
+        )
+        opp_ctx_team_entity = None
+        if opp_ctx_entity:
+            opp_ctx_team_entity, opp_ctx_state_col, opp_ctx_col = opp_ctx_entity
+        (
+            opp_ctx_side_team,
+            opp_ctx_values,
+            _,
+            _,
+            opp_ctx_prior_strength,
+            opp_ctx_max_weight,
+            opp_ctx_retention,
+        ) = _team_entity_kernel_args(opp_ctx_team_entity)
+
+        sec_kwargs = self._opponent_context_secondary_kwargs()
+        opp_ctx_sec_col = int(sec_kwargs.get("opponent_context_secondary_column", 0))
+        opp_ctx_sec_weight = float(sec_kwargs.get("opponent_context_secondary_weight", 0.0))
+
+        opp_ctx2 = (
+            self._scratch_opponent_context_entity_2(prepared_input.spans.side_team_codes)
+            if self.opponent_context_entity_2
+            else None
+        )
+        if opp_ctx2 is not None:
+            (
+                opp_ctx2_side_team,
+                opp_ctx2_values,
+                _,
+                _,
+                opp_ctx2_prior_strength,
+                opp_ctx2_max_weight,
+                opp_ctx2_retention,
+                opp_ctx2_state_col,
+                opp_ctx2_col,
+            ) = opp_ctx2
+        else:
+            opp_ctx2_side_team = np.empty(0, dtype=np.int64)
+            opp_ctx2_values = np.empty(0, dtype=np.float64)
+            opp_ctx2_prior_strength = math.nan
+            opp_ctx2_max_weight = math.inf
+            opp_ctx2_retention = 1.0
+            opp_ctx2_state_col = -1
+            opp_ctx2_col = -1
+
+        centers = np.asarray(
+            [predictor.feature_centers.get(feature, 0.0) for feature in predictor.coefficients],
+            dtype=np.float64,
+        )
+        start_prior_label_sums = start_prior_kwargs["start_prior_label_sums"]
+        entry_uncertainty = _entry_uncertainty(
+            self.start_newcomer_uncertainty,
+            float(start_prior_kwargs.get("start_prior_uncertainty", math.nan)),
+            prepared_input.player_start_priors,
+            state.off_entry_weight,
+        )
+        return ReplayedLossContext(
+            feature_ids=compiled.feature_ids,
+            feature_centers=centers,
+            defense_center_gaps=compiled.defense_center_gaps,
+            reference_rating=compiled.reference_rating,
+            target_model_id=compiled.target_model_id,
+            min_prediction=compiled.min_prediction,
+            max_prediction=compiled.max_prediction,
+            zero_inflated_probability=compiled.zero_inflated_probability,
+            loss_id=loss_ids[loss_name],
+            loss_weights=_read_only(loss_weights),
+            total_loss_weight=total_loss_weight,
+            n_kept=n_kept,
+            n_players=prepared_input.n_players,
+            state_size=state_size,
+            reversion_lookback=self.rating_reversion_lookback_periods,
+            offense_start_rating=float(self.start_rating_generator.default_start_rating),
+            defense_start_rating=float(self.defense_start_rating_generator.default_start_rating),
+            side_starts=prepared_input.spans.side_starts,
+            side_lengths=prepared_input.spans.side_lengths,
+            match_day_numbers=prepared_input.spans.match_day_numbers,
+            match_update_indices=prepared_input.spans.match_update_indices,
+            player_indices=prepared_input.player_indices,
+            player_league_indices=prepared_input.player_league_indices,
+            player_start_ratings=prepared_input.player_start_ratings,
+            player_defense_start_ratings=prepared_input.player_defense_start_ratings,
+            player_start_priors=prepared_input.player_start_priors,
+            start_prior_gain_ratios=start_prior_kwargs["start_prior_gain_ratios"],
+            init_start_prior_stats=np.asarray(
+                start_prior_kwargs["start_prior_stats"], dtype=np.float64
+            ).copy(),
+            start_prior_label_games=int(start_prior_kwargs["start_prior_label_games"]),
+            start_prior_label_sums_shape=tuple(start_prior_label_sums.shape),
+            performance=_read_only(prepared_input.performance),
+            performance_valid=_read_only(prepared_input.performance_valid),
+            participation_weight=_read_only(prepared_input.participation_weight),
+            offense_update_prior_strength=_read_only(prepared_input.offense_update_prior_strength),
+            offense_update_prediction_exponent=_read_only(
+                _prediction_exponents(
+                    prepared_input.offense_update_prediction_exponent,
+                    prepared_input.participation_weight,
+                )
+            ),
+            projected_participation_weight=_read_only(
+                prepared_input.projected_participation_weight
+            ),
+            projected_defense_weight=_read_only(
+                prepared_input.projected_participation_weight
+                if prepared_input.projected_defense_weight is None
+                else prepared_input.projected_defense_weight
+            ),
+            defense_weight=_read_only(prepared_input.defense_weight),
+            defense_performance=_read_only(prepared_input.defense_performance),
+            defense_performance_valid=_read_only(prepared_input.defense_performance_valid),
+            extra_values=_read_only(prepared_input.extra_values),
+            confidence_shock=_confidence_shock_array(
+                self._confidence_shock(prepared_input.extra_values),
+                prepared_input.extra_values,
+            ),
+            rating_reversion_period=reversion_kwargs["rating_reversion_period"],
+            rating_reversion_count=reversion_kwargs["rating_reversion_count"],
+            rating_transition_code=reversion_kwargs["rating_transition_code"],
+            rating_transition_off_shifts=reversion_kwargs["rating_transition_off_shifts"],
+            rating_transition_def_shifts=reversion_kwargs["rating_transition_def_shifts"],
+            rating_reversion_retention=float(reversion_kwargs["rating_reversion_retention"]),
+            rating_reversion_defense_retention=float(
+                reversion_kwargs["rating_reversion_defense_retention"]
+            ),
+            offense_game_retention=float(reversion_kwargs["offense_game_retention"]),
+            offense_population_game_retention=float(
+                reversion_kwargs["offense_population_game_retention"]
+            ),
+            offense_anchor_game_retention=float(reversion_kwargs["offense_anchor_game_retention"]),
+            rating_reversion_min_periods=int(reversion_kwargs["rating_reversion_min_periods"]),
+            rating_reversion_min_count=float(reversion_kwargs["rating_reversion_min_count"]),
+            rating_reversion_population_anchor=int(
+                reversion_kwargs["rating_reversion_population_anchor"]
+            ),
+            use_off_def_split=bool(self.use_off_def_split),
+            shared_defense_credit=bool(self.shared_defense_credit),
+            defense_prediction_uses_opponent_role=bool(self.defense_prediction_uses_opponent_role),
+            defense_prediction_uses_team_mixture=bool(self.defense_prediction_uses_team_mixture),
+            use_projected_participation_weight=bool(
+                self.column_names.projected_participation_weight
+            ),
+            rating_change_multiplier_offense=float(self.rating_change_multiplier_offense),
+            rating_change_multiplier_defense=float(self._defense_update_multiplier),
+            min_rating_change_multiplier_ratio=float(self.min_rating_change_multiplier_ratio),
+            arithmetic_log_step=_arithmetic_log_step(self.arithmetic_log_step, compiled),
+            entry_uncertainty=entry_uncertainty,
+            confidence_value_denom=float(self.confidence_value_denom),
+            confidence_weight=float(self.confidence_weight),
+            confidence_max_days=float(self.confidence_max_days),
+            confidence_days_ago_multiplier=float(self.confidence_days_ago_multiplier),
+            confidence_max_sum=float(self.confidence_max_sum),
+            default_start_rating=float(start_rating_kwargs["default_start_rating"]),
+            start_use_league_quantile=bool(start_rating_kwargs["start_use_league_quantile"]),
+            start_league_quantile=float(start_rating_kwargs["start_league_quantile"]),
+            start_mean_scale=float(start_rating_kwargs["start_mean_scale"]),
+            init_start_population_first_days=np.asarray(
+                start_rating_kwargs["start_population_first_days"], dtype=np.int64
+            ).copy(),
+            init_start_experience_offsets=np.asarray(
+                start_rating_kwargs["start_experience_offsets"], dtype=np.float64
+            ).copy(),
+            start_max_days_ago_league_entities=int(
+                start_rating_kwargs["start_max_days_ago_league_entities"]
+            ),
+            default_defense_start_rating=float(start_rating_kwargs["default_defense_start_rating"]),
+            start_defense_use_league_quantile=bool(
+                start_rating_kwargs["start_defense_use_league_quantile"]
+            ),
+            start_defense_league_quantile=float(
+                start_rating_kwargs["start_defense_league_quantile"]
+            ),
+            start_defense_mean_scale=float(start_rating_kwargs["start_defense_mean_scale"]),
+            init_start_defense_population_first_days=np.asarray(
+                start_rating_kwargs["start_defense_population_first_days"], dtype=np.int64
+            ).copy(),
+            init_start_defense_experience_offsets=np.asarray(
+                start_rating_kwargs["start_defense_experience_offsets"], dtype=np.float64
+            ).copy(),
+            start_defense_max_days_ago_league_entities=int(
+                start_rating_kwargs["start_defense_max_days_ago_league_entities"]
+            ),
+            rating_update_propagation_strength=float(
+                prop_kwargs["rating_update_propagation_strength"]
+            ),
+            rating_update_propagation_decay=float(prop_kwargs["rating_update_propagation_decay"]),
+            rating_update_propagation_iterations=int(
+                prop_kwargs["rating_update_propagation_iterations"]
+            ),
+            rating_update_relation_update_rate=float(
+                prop_kwargs["rating_update_relation_update_rate"]
+            ),
+            rating_update_relation_mode_id=int(prop_kwargs["rating_update_relation_mode_id"]),
+            rating_update_propagation_cross_weight_power=float(
+                prop_kwargs["rating_update_propagation_cross_weight_power"]
+            ),
+            rating_update_schedule_direct_weight=float(
+                prop_kwargs["rating_update_schedule_direct_weight"]
+            ),
+            rating_update_schedule_common_weight=float(
+                prop_kwargs["rating_update_schedule_common_weight"]
+            ),
+            rating_update_schedule_score_scale=float(
+                prop_kwargs["rating_update_schedule_score_scale"]
+            ),
+            rating_update_relation_decay_days=float(
+                prop_kwargs["rating_update_relation_decay_days"]
+            ),
+            side_league_indices=side_leagues,
+            init_player_current_league=init_current_leagues.copy(),
+            init_population_anchor=init_pop_anchor.copy(),
+            teammate_feature_column=teammate_col,
+            init_teammate_population=init_teammate_pop.copy(),
+            teammate_log=bool(self._teammate_log_form()),
+            league_weight=_read_only(
+                _league_weights(
+                    prepared_input.offense_update_only, prepared_input.participation_weight
+                )
+            ),
+            off_start_values_len=int(off_start_arr.shape[0]),
+            def_start_values_len=int(def_start_arr.shape[0]),
+            side_team_entity=side_team_entity,
+            team_entity_len=int(team_entity_values.shape[0]),
+            team_entity_prior_strength=float(team_entity_prior_strength),
+            team_entity_max_weight=float(team_entity_max_weight),
+            team_entity_retention=float(team_entity_retention),
+            defense_side_team_entity=defense_side_team_entity,
+            defense_team_entity_len=int(defense_team_entity_values.shape[0]),
+            defense_team_entity_prior_strength=float(defense_team_entity_prior_strength),
+            defense_team_entity_max_weight=float(defense_team_entity_max_weight),
+            defense_team_entity_retention=float(defense_team_entity_retention),
+            defense_opponent_context=defense_opponent_context,
+            defense_context_weight=_read_only(defense_context_weight),
+            defense_prediction_uses_observed_team_mixture=defense_prediction_uses_observed_team_mixture,
+            league_side_team=league_side_team,
+            league_values_len=int(league_off_values.shape[0]),
+            teammate_rate=bool(getattr(self, "teammate_rate", False)),
+            team_rate=bool(getattr(self, "team_rate", False)),
+            defense_team_entity_rating_scale_enabled=bool(self.defense_team_entity_rating_scale),
+            opponent_context_side_team=opp_ctx_side_team,
+            opponent_context_len=int(opp_ctx_values.shape[0]),
+            opponent_context_prior_strength=float(opp_ctx_prior_strength),
+            opponent_context_max_weight=float(opp_ctx_max_weight),
+            opponent_context_retention=float(opp_ctx_retention),
+            opponent_context_state_column=int(opp_ctx_state_col),
+            opponent_context_column=int(opp_ctx_col),
+            opponent_context_secondary_column=opp_ctx_sec_col,
+            opponent_context_secondary_weight=opp_ctx_sec_weight,
+            opponent_context2_side_team=opp_ctx2_side_team,
+            opponent_context2_len=int(opp_ctx2_values.shape[0]),
+            opponent_context2_prior_strength=float(opp_ctx2_prior_strength),
+            opponent_context2_max_weight=float(opp_ctx2_max_weight),
+            opponent_context2_retention=float(opp_ctx2_retention),
+            opponent_context2_state_column=int(opp_ctx2_state_col),
+            opponent_context2_column=int(opp_ctx2_col),
+            rating_reversion_team_shrink=float(
+                reversion_kwargs.get("rating_reversion_team_shrink", 0.0)
+            ),
+            start_experience_split=bool(start_rating_kwargs.get("start_experience_split", False)),
+        )
+
     def _reset_rating_state(self) -> None:
         super()._reset_rating_state()
         self._array_player_state.reset(defense_state=self.use_off_def_split)
@@ -7686,6 +8096,13 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
 
     def _replayed_defense_term_values(self, prepared_input: EncodedPredictionSampleInput) -> None:
         """The staged kernel scores both sides with one prediction: one population, no gap."""
+        return None
+
+    def _build_replayed_loss_context(
+        self,
+        prepared_input: EncodedPredictionSampleInput,
+        loss_name: str,
+    ) -> ReplayedLossContext | None:
         return None
 
     @to_polars
