@@ -164,6 +164,31 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[pl.DataFrame], pl.DataFra
         lambda f: f,
         True,
     ),
+    # A retention moves a precision rating's confidence before each game.
+    "player_precision_update_retention": (
+        _player_rating(
+            {"participation_weight": "opportunities"},
+            offense_update_prior_strength=20.0,
+            confidence_weight=0.0,
+            confidence_days_ago_multiplier=0.0,
+            confidence_max_sum=2000.0,
+            scale_participation_weights=False,
+            auto_scale_participation_weights=False,
+            rating_reversion_period_start_month=1,
+            rating_reversion_count_column="opportunities",
+            rating_reversion_lookback_periods=1,
+            rating_reversion_min_periods=1,
+            rating_reversion_min_count=0.0,
+            rating_reversion_anchor="zero",
+            offense_anchor_game_retention=0.7,
+            features_out=[
+                RatingKnownFeatures.PLAYER_OFF_RATING,
+                RatingKnownFeatures.PLAYER_OFF_CONFIDENCE,
+            ],
+        ),
+        lambda f: f.with_columns(pl.lit(1.0).alias("opportunities")),
+        True,
+    ),
     "player_team_entity": (
         _player_rating(
             {"start_rating_group": "group"},

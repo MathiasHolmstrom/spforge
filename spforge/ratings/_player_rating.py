@@ -6956,6 +6956,15 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         exploded = pl.concat([team.explode(), opponent.explode()]).struct.unnest()
         return exploded[order], side_lengths
 
+    def _future_offense_update_prior(self, players: pl.DataFrame) -> np.ndarray:
+        """Each future player's precision prior strength, from the rule history rows use."""
+        if not players.height:
+            return np.empty(0, dtype=np.float64)
+        return np.asarray(
+            self._with_offense_update_prior(players).get_column(_OFF_PRIOR).to_numpy(),
+            dtype=np.float64,
+        )
+
     @staticmethod
     def _future_float_values(players: pl.DataFrame, column: str) -> np.ndarray:
         """A player stats field as ``float(value)`` reads each value (null refused, as float() refuses None)."""
@@ -7169,10 +7178,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             performance=np.asarray(performance_values, dtype=np.float64),
             performance_valid=np.asarray(performance_valid_values, dtype=np.bool_),
             participation_weight=np.asarray(participation_values, dtype=np.float64),
-            # Future rows carry no performance: no rating update to schedule.
-            offense_update_prior_strength=np.full(
-                len(participation_values), math.nan, dtype=np.float64
-            ),
+            # Future rows carry no performance, so no update runs; the prior
+            # strength still sets the pre-game precision a retention or period
+            # reversion leaves, as it does for the same history row.
+            offense_update_prior_strength=self._future_offense_update_prior(players),
             projected_participation_weight=np.asarray(
                 projected_participation_values, dtype=np.float64
             ),
