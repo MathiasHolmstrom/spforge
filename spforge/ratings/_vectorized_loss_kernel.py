@@ -476,8 +476,8 @@ def _vec_league_start_ratings(
     for idx in range(pool_last_day.shape[0]):
         ld = pool_last_day[idx]
         if (
-            (league_index < 0 or player_league_indices[idx] == league_index)
-            and ld >= 0
+            ld >= 0
+            and (league_index < 0 or player_league_indices[idx] == league_index)
             and current_day - ld <= max_days_ago
         ):
             active_idx_buf[count] = idx
@@ -534,8 +534,8 @@ def _vec_cached_active_pop_mean(
         for idx in range(pool_last_day.shape[0]):
             ld = pool_last_day[idx]
             if (
-                (league_index < 0 or player_league_indices[idx] == league_index)
-                and ld >= 0
+                ld >= 0
+                and (league_index < 0 or player_league_indices[idx] == league_index)
                 and current_day - ld <= max_days_ago
             ):
                 count += 1

@@ -4123,17 +4123,19 @@ def _league_start_rating_numba(
     rating whose expectation is the active entities' mean expectation. The
     link-scale mean (c = 0) is their geometric mean, below the mean by about
     half the pool's rating variance.
+
+    The state arrays may be longer than ``player_league_indices`` (capacity
+    rows past the encoded players); those rows never have a day, so every scan
+    checks the day before it reads an entity's population.
     """
     count = 0
     total = 0.0
     for index in range(off_last_day.shape[0]):
         last_day = off_last_day[index]
-        in_league = league_index < 0 or player_league_indices[index] == league_index
-        if (
-            in_league
-            and last_day >= 0
-            and current_day - last_day <= start_max_days_ago_league_entities
-        ):
+        in_league = last_day >= 0 and (
+            league_index < 0 or player_league_indices[index] == league_index
+        )
+        if in_league and current_day - last_day <= start_max_days_ago_league_entities:
             count += 1
             total += off_ratings[index]
     if count == 0:
@@ -4162,12 +4164,10 @@ def _league_start_rating_numba(
     value_index = 0
     for index in range(off_last_day.shape[0]):
         last_day = off_last_day[index]
-        in_league = league_index < 0 or player_league_indices[index] == league_index
-        if (
-            in_league
-            and last_day >= 0
-            and current_day - last_day <= start_max_days_ago_league_entities
-        ):
+        in_league = last_day >= 0 and (
+            league_index < 0 or player_league_indices[index] == league_index
+        )
+        if in_league and current_day - last_day <= start_max_days_ago_league_entities:
             values[value_index] = off_ratings[index]
             value_index += 1
     earned = start_values.shape[0] > 0
@@ -4176,12 +4176,10 @@ def _league_start_rating_numba(
         value_index = 0
         for index in range(off_last_day.shape[0]):
             last_day = off_last_day[index]
-            in_league = league_index < 0 or player_league_indices[index] == league_index
-            if (
-                in_league
-                and last_day >= 0
-                and current_day - last_day <= start_max_days_ago_league_entities
-            ):
+            in_league = last_day >= 0 and (
+                league_index < 0 or player_league_indices[index] == league_index
+            )
+            if in_league and current_day - last_day <= start_max_days_ago_league_entities:
                 entity_start = start_values[index]
                 if not math.isfinite(entity_start):
                     raise ValueError("An active rating entity has no recorded start rating")
@@ -4216,23 +4214,19 @@ def _target_scale_mean(
     largest = -math.inf
     for index in range(off_last_day.shape[0]):
         last_day = off_last_day[index]
-        in_league = league_index < 0 or player_league_indices[index] == league_index
-        if (
-            in_league
-            and last_day >= 0
-            and current_day - last_day <= start_max_days_ago_league_entities
-        ):
+        in_league = last_day >= 0 and (
+            league_index < 0 or player_league_indices[index] == league_index
+        )
+        if in_league and current_day - last_day <= start_max_days_ago_league_entities:
             largest = max(largest, scale * off_ratings[index])
     count = 0
     total = 0.0
     for index in range(off_last_day.shape[0]):
         last_day = off_last_day[index]
-        in_league = league_index < 0 or player_league_indices[index] == league_index
-        if (
-            in_league
-            and last_day >= 0
-            and current_day - last_day <= start_max_days_ago_league_entities
-        ):
+        in_league = last_day >= 0 and (
+            league_index < 0 or player_league_indices[index] == league_index
+        )
+        if in_league and current_day - last_day <= start_max_days_ago_league_entities:
             count += 1
             total += math.exp(scale * off_ratings[index] - largest)
     return (largest + math.log(total / count)) / scale
@@ -4409,8 +4403,8 @@ def _active_population_mean(
     for index in range(last_days.shape[0]):
         last_day = last_days[index]
         if (
-            (league_index < 0 or player_league_indices[index] == league_index)
-            and last_day >= 0
+            last_day >= 0
+            and (league_index < 0 or player_league_indices[index] == league_index)
             and current_day - last_day <= max_days_ago_league_entities
         ):
             count += 1
@@ -4438,8 +4432,8 @@ def _active_population_power_mean(
     for index in range(last_days.shape[0]):
         last_day = last_days[index]
         if (
-            (league_index < 0 or player_league_indices[index] == league_index)
-            and last_day >= 0
+            last_day >= 0
+            and (league_index < 0 or player_league_indices[index] == league_index)
             and current_day - last_day <= max_days_ago_league_entities
         ):
             count += 1
@@ -4475,8 +4469,8 @@ def _cached_active_population_mean(
         for index in range(last_days.shape[0]):
             last_day = last_days[index]
             if (
-                (league_index < 0 or player_league_indices[index] == league_index)
-                and last_day >= 0
+                last_day >= 0
+                and (league_index < 0 or player_league_indices[index] == league_index)
                 and current_day - last_day <= max_days_ago_league_entities
             ):
                 count += 1
@@ -8865,8 +8859,9 @@ def _learn_and_apply_split_experience_offsets(
                 change = column_changes[slot, experience] / column_members[slot, experience]
                 column_changes[slot, experience] = change
                 experience_offsets[slot, experience] += change
-    # Every entity in a column carries its current value.
-    for state_index in range(ratings.shape[0]):
+    # Every entity in a column carries its current value. Capacity rows past
+    # the encoded players have no population and are never read.
+    for state_index in range(player_league_indices.shape[0]):
         experience = int(games[state_index])
         if experience < n_games:
             slot = player_league_indices[state_index] + 1
