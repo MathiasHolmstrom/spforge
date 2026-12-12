@@ -26,4 +26,7 @@ from ._rolling_mean_days import RollingMeanDaysTransformer as RollingMeanDaysTra
 from ._rolling_window import RollingWindowTransformer as RollingWindowTransformer
 from ._roster_weighted_mean import RosterWeightedMean as RosterWeightedMean
 from ._row_function import RowFunctionFeature as RowFunctionFeature
+from ._prior_period_carryover import (
+    PriorPeriodCarryoverGenerator as PriorPeriodCarryoverGenerator,
+)
 from ._season_team_history import SeasonTeamGameMeanGenerator as SeasonTeamGameMeanGenerator

@@ -81,6 +81,7 @@ from spforge.ratings._compiled_performance_predictor import (
     run_weighted_mse_loss_kernel,
     scatter_historical_outputs,
 )
+from spforge.ratings import _period_transition_fit as _transition_fit
 from spforge.ratings._player_rating_state import (
     ArrayPlayerRatingState,
     ArrayRatingMapping,
@@ -143,6 +144,7 @@ _FLAG_MAPPING_FIXED_POINT_TOLERANCE = 1e-4
 _FLAG_MAPPING_TERM = "__spforge_flag_newcomer_term__"
 _FLAG_MAPPING_ROW = "__spforge_flag_mapping_row__"
 _REVERSION_PERIOD = "__spforge_reversion_period__"
+_TRANSITION_FIT_ROW = "__spforge_transition_fit_row__"
 _DEBUT_PRIOR = "__spforge_debut_start_prior__"
 _MAX_PRIOR_GAIN_GAMES = 1000
 
@@ -617,12 +619,17 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         "extra_granularity": FromDefault(lambda d: list(d) if d else []),
         "rating_transition_shifts": FromDefault(lambda d: dict(d or {})),
         "defense_rating_transition_shifts": FromDefault(lambda d: dict(d or {})),
+        "rating_transition_fit_columns": FromDefault(lambda d: tuple(d or ())),
     }
 
     # Optional period-transition shifts; a fitted state saved without them has none.
     rating_transition_shift_column: str | None = None
     rating_transition_shifts: dict[str, float] = {}  # noqa: RUF012 - replaced per instance
     defense_rating_transition_shifts: dict[str, float] = {}  # noqa: RUF012 - replaced per instance
+    # The fitted period transition (off without columns); a state saved before it has none.
+    rating_transition_fit_columns: tuple[str, ...] = ()
+    rating_transition_fitted_coefficients: dict[Any, tuple[float, ...]] = {}  # noqa: RUF012
+    rating_transition_fitted_latest: tuple[float, ...] = ()
 
     @property
     def context_feature_columns(self) -> tuple[str, ...]:
@@ -2102,6 +2109,165 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         full[fitted] = coefficients
         return full
 
+    def _transition_fit_replay(
+        self,
+        frame: pl.DataFrame,
+        coefficients: Mapping[Any, Sequence[float]],
+        latest: Sequence[float],
+    ) -> pl.DataFrame:
+        """The history replayed under the given transition coefficients: each row's id,
+        performance, expectation and pre-match rating."""
+        probe = copy.deepcopy(self)
+        probe.offense_update_flag_fit_performance_mapping = False
+        probe.rating_transition_fitted_coefficients = {
+            period: tuple(float(c) for c in values) for period, values in coefficients.items()
+        }
+        probe.rating_transition_fitted_latest = tuple(float(c) for c in latest)
+        predicted = probe._suffix(str(RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE))
+        rating = probe.PLAYER_OFF_RATING_COL
+        probe.non_predictor_features_out = list(
+            dict.fromkeys(
+                [
+                    *(probe.non_predictor_features_out or []),
+                    predicted,
+                    *([] if rating in probe._requested_output_columns() else [rating]),
+                ]
+            )
+        )
+        replay = probe._historical_transform(frame)
+        return replay.select(
+            pl.col(_TRANSITION_FIT_ROW),
+            pl.col(self.performance_column).cast(pl.Float64).fill_nan(None).alias("p"),
+            pl.col(predicted).cast(pl.Float64).fill_nan(None).alias("e"),
+            pl.col(rating).cast(pl.Float64).fill_nan(None).alias("rating"),
+        ).sort(_TRANSITION_FIT_ROW)
+
+    def _fit_rating_transition(self, pl_df: pl.DataFrame) -> None:
+        """Fit the period transition's coefficients on this history (see the constructor and
+        spforge/ratings/_period_transition_fit.py)."""
+        if self._performance_predictor.target_model_name != "log":
+            raise ValueError("rating_transition_fit_columns are defined for the log target model")
+        self.rating_transition_fitted_coefficients = {}
+        self.rating_transition_fitted_latest = ()
+        columns = list(self.rating_transition_fit_columns)
+        cn = self.column_names
+        frame = pl_df.with_columns(
+            pl.int_range(pl.len(), dtype=pl.UInt32).alias(_TRANSITION_FIT_ROW)
+        )
+        flag_column = getattr(self, "offense_update_flag_column", None)
+        weight_column = cn.participation_weight
+        inputs = [f"x{index}" for index in range(len(columns))]
+        rows = (
+            self._with_start_population(frame)
+            .select(
+                pl.col(_TRANSITION_FIT_ROW),
+                pl.col(cn.player_id).cast(pl.String).alias("pid"),
+                pl.col(cn.start_date).alias("t"),
+                pl.col(self.rating_reversion_period_column).alias("period"),
+                (
+                    pl.col(flag_column).cast(pl.Boolean).fill_null(False)
+                    if flag_column is not None and flag_column in frame.columns
+                    else pl.lit(False)
+                ).alias("f"),
+                (
+                    pl.col(weight_column).cast(pl.Float64)
+                    if weight_column and weight_column in frame.columns
+                    else pl.lit(1.0, dtype=pl.Float64)
+                ).alias("w"),
+                *(
+                    pl.col(column).cast(pl.Float64).fill_null(math.nan).alias(name)
+                    for column, name in zip(columns, inputs, strict=True)
+                ),
+            )
+            .sort("pid", "t", _TRANSITION_FIT_ROW)
+            .with_columns(
+                (pl.col("period") != pl.col("period").shift(1).over("pid"))
+                .fill_null(False)
+                .alias("entering")
+            )
+            .sort(_TRANSITION_FIT_ROW)
+        )
+        # Periods in time order: the coefficients of a period read the periods before it.
+        order = rows.group_by("period").agg(pl.col("t").min()).sort("t")["period"].to_list()
+        period_index = (
+            rows["period"]
+            .replace_strict(order, list(range(len(order))), return_dtype=pl.Int64)
+            .to_numpy()
+        )
+        entering = rows.filter(
+            pl.col("entering") & pl.all_horizontal(pl.col(name).is_finite() for name in inputs)
+        )
+        if not entering.height:
+            # No transition with inputs to fit on (a history inside its first period).
+            return
+        root_mean_squares = [
+            float(np.sqrt(np.mean(np.square(entering[name].to_numpy())))) for name in inputs
+        ]
+        width = len(columns) + 1
+        solution = np.zeros(width, dtype=np.float64)
+        base = self._transition_fit_replay(frame, {}, ())
+        rating_spread = float(base["rating"].drop_nulls().std() or 0.0)
+        if not math.isfinite(rating_spread) or rating_spread <= 0.0:
+            return
+        steps = np.array(
+            [
+                _transition_fit.STEP * rating_spread,
+                *(
+                    _transition_fit.STEP * rating_spread / value if value > 0.0 else 0.0
+                    for value in root_mean_squares
+                ),
+            ],
+            dtype=np.float64,
+        )
+        scale = np.array([1.0, *root_mean_squares], dtype=np.float64) / rating_spread
+        weight = rows["w"].to_numpy()
+        unflagged = ~rows["f"].to_numpy()
+        fitted = np.zeros((len(order), width), dtype=np.float64)
+        for _ in range(_transition_fit.PASSES):
+            performance = base["p"].to_numpy()
+            expectation = base["e"].to_numpy()
+            usable = (
+                unflagged
+                & np.isfinite(performance)
+                & np.isfinite(expectation)
+                & (expectation > 0.0)
+                & np.isfinite(weight)
+                & (weight > 0.0)
+            )
+            derivative = np.zeros((rows.height, width), dtype=np.float64)
+            for index in range(width):
+                if steps[index] == 0.0:
+                    continue
+                moved = solution.copy()
+                moved[index] += steps[index]
+                shifted = self._transition_fit_replay(
+                    frame, dict.fromkeys(order, tuple(moved)), tuple(moved)
+                )["e"].to_numpy()
+                usable &= np.isfinite(shifted) & (shifted > 0.0)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    derivative[:, index] = (np.log(shifted) - np.log(expectation)) / steps[index]
+            gauss_newton, evidence, latest = _transition_fit.walk_forward_steps(
+                period_index[usable],
+                weight[usable],
+                performance[usable],
+                expectation[usable],
+                derivative[usable],
+                len(order),
+            )
+            fitted = np.where(evidence[:, None], solution + gauss_newton, 0.0)
+            change = float(np.max(np.abs(latest * scale)))
+            solution = solution + latest
+            if change < _transition_fit.TOLERANCE:
+                break
+            # Re-linearise where the fit now stands: every period under the same coefficients.
+            base = self._transition_fit_replay(
+                frame, dict.fromkeys(order, tuple(solution)), tuple(solution)
+            )
+        self.rating_transition_fitted_coefficients = {
+            period: tuple(float(c) for c in fitted[index]) for index, period in enumerate(order)
+        }
+        self.rating_transition_fitted_latest = tuple(float(c) for c in solution)
+
     def _fit_flag_performance_mapping(self, pl_df: pl.DataFrame) -> None:
         """Fit the flagged rows' performance mapping on this history (see the constructor)."""
         if self._performance_predictor.target_model_name != "log":
@@ -2726,6 +2892,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 if transition_column not in df.columns:
                     raise ValueError(f"Missing rating transition column: {transition_column}")
                 player_stat_cols.append(transition_column)
+            for fit_column in getattr(self, "rating_transition_fit_columns", ()):
+                if fit_column not in df.columns:
+                    raise ValueError(f"Missing rating transition column: {fit_column}")
+                player_stat_cols.append(fit_column)
 
         player_stat_cols = list(dict.fromkeys(player_stat_cols))
         df = df.with_columns(pl.struct(player_stat_cols).alias(PLAYER_STATS))
@@ -2963,6 +3133,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_transition_shift_column: str | None = None,
         rating_transition_shifts: dict[str, float] | None = None,
         defense_rating_transition_shifts: dict[str, float] | None = None,
+        rating_transition_fit_columns: Sequence[str] | None = None,
         team_entity_prior_strength: float | None = None,
         team_entity_max_weight: float | None = None,
         team_entity_reversion_retention: float = 1.0,
@@ -3223,6 +3394,16 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self.rating_transition_shift_column = rating_transition_shift_column
         self.rating_transition_shifts = dict(rating_transition_shifts or {})
         self.defense_rating_transition_shifts = dict(defense_rating_transition_shifts or {})
+        # Fitted instead of declared: entering a new period the offense rating also moves by
+        # a linear function (with intercept) of these numeric row columns, read on the row
+        # that enters the period (a null or non-finite input: no fitted shift on that row).
+        # Each historical fit fits the coefficients on the rating's own count likelihood;
+        # the ones applied to entries into a period come from the rows of earlier periods
+        # only (none: no shift), later periods read the ones from every row
+        # (spforge/ratings/_period_transition_fit.py). Empty: off.
+        self.rating_transition_fit_columns = tuple(rating_transition_fit_columns or ())
+        self.rating_transition_fitted_coefficients = {}
+        self.rating_transition_fitted_latest = ()
         self._validate_rating_reversion_config()
         self._array_period_reversion_state: EncodedPeriodReversionState | None = None
         self._rating_reversion_period_codes: dict[Any, int] = {}
@@ -3540,6 +3721,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 and getattr(self, "rating_reversion_period_start_month", None) is None
                 else None,
                 self.rating_transition_shift_column,
+                *getattr(self, "rating_transition_fit_columns", ()),
             )
             if column
         )
@@ -3864,6 +4046,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             self.rating_reversion_retention < 1.0
             or self._effective_rating_reversion_defense_retention < 1.0
             or self.rating_transition_shift_column is not None
+            or bool(getattr(self, "rating_transition_fit_columns", ()))
             or getattr(self, "team_entity_reversion_retention", 1.0) < 1.0
             or getattr(self, "defense_team_entity_reversion_retention", 1.0) < 1.0
             or self.offense_game_retention < 1.0
@@ -3927,6 +4110,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise ValueError(
                 "rating reversion period and count columns are required when reversion is enabled"
             )
+        fit_columns = getattr(self, "rating_transition_fit_columns", ())
+        if fit_columns and not self.rating_reversion_configured:
+            raise ValueError(
+                "rating_transition_fit_columns need the rating reversion period and count columns"
+            )
+        if len(set(fit_columns)) != len(fit_columns):
+            raise ValueError("rating_transition_fit_columns must be distinct")
         if self.rating_transition_shift_column is None and (
             self.rating_transition_shifts or self.defense_rating_transition_shifts
         ):
@@ -3964,7 +4154,52 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             dtype=np.int64,
         )
 
-    def _encoded_rating_transition_codes(self, df: pl.DataFrame) -> np.ndarray:
+    def _encoded_rating_transition_codes(
+        self, df: pl.DataFrame
+    ) -> np.ndarray | _transition_fit.TransitionRows:
+        fit_columns = getattr(self, "rating_transition_fit_columns", ())
+        if not fit_columns:
+            return self._encoded_rating_transition_buckets(df)
+        missing = [column for column in fit_columns if column not in df.columns]
+        if missing:
+            raise ValueError(f"Missing rating transition columns: {missing}")
+        return self._rating_transition_rows(
+            self._encoded_rating_transition_buckets(df),
+            [df[column] for column in fit_columns],
+        )
+
+    @staticmethod
+    def _rating_transition_rows(
+        codes: np.ndarray, columns: Sequence[pl.Series]
+    ) -> _transition_fit.TransitionRows:
+        inputs = np.column_stack(
+            [
+                column.cast(pl.Float64).fill_null(math.nan).to_numpy().astype(np.float64)
+                for column in columns
+            ]
+        ).reshape(codes.shape[0], len(columns))
+        return _transition_fit.TransitionRows(codes=codes, inputs=inputs)
+
+    def _fitted_transition_shifts(self, inputs: np.ndarray, period: np.ndarray) -> np.ndarray:
+        """Each occurrence's fitted shift on entering its period: its inputs under the
+        coefficients fitted for that period, 0 without finite inputs or coefficients."""
+        shifts = np.zeros(inputs.shape[0], dtype=np.float64)
+        fitted = getattr(self, "rating_transition_fitted_coefficients", {})
+        latest = getattr(self, "rating_transition_fitted_latest", ())
+        if not fitted and not latest:
+            return shifts
+        valid = np.isfinite(inputs).all(axis=1)
+        values = {code: value for value, code in self._rating_reversion_period_codes.items()}
+        for code in np.unique(period[valid]).tolist():
+            coefficients = fitted.get(values.get(code), latest)
+            if not coefficients:
+                continue
+            beta = np.asarray(coefficients, dtype=np.float64)
+            rows = valid & (period == code)
+            shifts[rows] = beta[0] + inputs[rows] @ beta[1:]
+        return shifts
+
+    def _encoded_rating_transition_buckets(self, df: pl.DataFrame) -> np.ndarray:
         if self.rating_transition_shift_column is None:
             return np.full(df.height, -1, dtype=np.int64)
         if self.rating_transition_shift_column not in df.columns:
@@ -4067,7 +4302,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         state: EncodedPeriodReversionState,
         period: np.ndarray,
         count: np.ndarray,
-        transition_code: np.ndarray,
+        transition_code: np.ndarray | _transition_fit.TransitionRows,
     ) -> dict[str, Any]:
         if getattr(self, "rating_reversion_team_shrink", 0.0):
             return self._team_shrink_period_reversion_kernel_kwargs(
@@ -4077,18 +4312,28 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         # Shift values are read from the current parameters on every call, so a
         # tuning trial evaluates its own shifts on shared encoded codes.
         keys = self._rating_transition_bucket_keys()
+        off_shifts = np.asarray(
+            [float(self.rating_transition_shifts.get(key, 0.0)) for key in keys],
+            dtype=np.float64,
+        )
+        def_shifts = np.asarray(
+            [float(self.defense_rating_transition_shifts.get(key, 0.0)) for key in keys],
+            dtype=np.float64,
+        )
+        if isinstance(transition_code, _transition_fit.TransitionRows):
+            # The fitted shift is read from the current coefficients on every call too.
+            transition_code, off_shifts, def_shifts = _transition_fit.transition_tables(
+                transition_code.codes,
+                self._fitted_transition_shifts(transition_code.inputs, period),
+                off_shifts,
+                def_shifts,
+            )
         return {
             "rating_reversion_period": period,
             "rating_reversion_count": count,
             "rating_transition_code": transition_code,
-            "rating_transition_off_shifts": np.asarray(
-                [float(self.rating_transition_shifts.get(key, 0.0)) for key in keys],
-                dtype=np.float64,
-            ),
-            "rating_transition_def_shifts": np.asarray(
-                [float(self.defense_rating_transition_shifts.get(key, 0.0)) for key in keys],
-                dtype=np.float64,
-            ),
+            "rating_transition_off_shifts": off_shifts,
+            "rating_transition_def_shifts": def_shifts,
             "reversion_current_period": state.current_period,
             "reversion_current_period_count": state.current_period_count,
             "reversion_current_period_off_rating_sum": (state.current_period_off_rating_sum),
@@ -7143,6 +7388,24 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             )
         else:
             rating_transition_values = [None] * n_players
+        rating_transition_rows: np.ndarray | _transition_fit.TransitionRows = (
+            self._encode_rating_transition_codes(rating_transition_values)
+        )
+        if fit_columns := getattr(self, "rating_transition_fit_columns", ()):
+            missing = [column for column in fit_columns if column not in fields]
+            if n_players and missing:
+                raise ValueError(f"Missing rating transition columns: {missing}")
+            rating_transition_rows = (
+                self._rating_transition_rows(
+                    rating_transition_rows,
+                    [players.get_column(column) for column in fit_columns],
+                )
+                if n_players
+                else _transition_fit.TransitionRows(
+                    codes=rating_transition_rows,
+                    inputs=np.zeros((0, len(fit_columns)), dtype=np.float64),
+                )
+            )
 
         reversion_state = self._ensure_array_period_reversion_state(
             self._array_player_state.off_rating.shape[0]
@@ -7224,7 +7487,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 reversion_state,
                 np.asarray(rating_reversion_period_values, dtype=np.int64),
                 np.asarray(rating_reversion_count_values, dtype=np.float64),
-                self._encode_rating_transition_codes(rating_transition_values),
+                rating_transition_rows,
             ),
             **start_kwargs,
             **self._rating_update_propagation_kwargs(),
@@ -7373,6 +7636,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         fresh_state = not self._array_player_state.ids
         if fresh_state and getattr(self, "offense_update_flag_fit_performance_mapping", False):
             self._fit_flag_performance_mapping(pl_df)
+        if fresh_state and getattr(self, "rating_transition_fit_columns", ()):
+            self._fit_rating_transition(pl_df)
         result = self._historical_transform(pl_df)
         result = self._with_expectation_level_offset(result, learn=True, fresh=fresh_state)
         performance_output = self._suffix(str(RatingUnknownFeatures.PERFORMANCE))
