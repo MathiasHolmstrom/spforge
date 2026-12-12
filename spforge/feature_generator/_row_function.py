@@ -41,6 +41,8 @@ class RowFunctionFeature(StatelessFeatureGenerator):
         input_columns: Sequence[str],
         produced_columns: Sequence[str],
         kwargs: Mapping[str, Any] | None = None,
+        optional_input_columns: Sequence[str] = (),
+        non_null_produced_columns: Sequence[str] = (),
     ) -> None:
         if not produced_columns:
             raise ValueError("RowFunctionFeature must declare its produced columns")
@@ -55,6 +57,9 @@ class RowFunctionFeature(StatelessFeatureGenerator):
             key_columns=(),
             produced_columns=self.produced_columns,
             entity_columns=(),
+            # A column the function reads when the request carries it (e.g. a scenario key): serving keeps it.
+            optional_future_columns=frozenset(optional_input_columns),
+            non_null_produced_columns=tuple(non_null_produced_columns),
         )
 
     @polars_native

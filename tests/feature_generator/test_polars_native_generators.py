@@ -62,6 +62,33 @@ def test_row_function_refuses_an_undeclared_column():
         step.fit_transform(pl.DataFrame({"share": [0.1]}))
 
 
+def scenario_share(frame: pl.DataFrame) -> pl.DataFrame:
+    keys = ["scenario", "team"] if "scenario" in frame.columns else ["team"]
+    return frame.with_columns(pl.col("share").sum().over(keys).alias("team_share"))
+
+
+def test_row_function_serves_a_declared_optional_input_and_refuses_a_null_declared_non_null():
+    step = RowFunctionFeature(
+        function=f"{__name__}:scenario_share",
+        input_columns=["team", "share"],
+        produced_columns=["team_share"],
+        optional_input_columns=["scenario"],
+        non_null_produced_columns=["team_share"],
+    )
+    assert step.serving_contract.optional_future_columns == frozenset({"scenario"})
+    historical = pl.DataFrame({"team": ["A", "A"], "share": [0.25, 0.5]})
+    future = pl.DataFrame({"scenario": [0, 1], "team": ["A", "A"], "share": [0.25, 0.5]})
+    output = exercise_persisted_future_contract(step, historical=historical, future=future)
+    # The scenario key reaches the function: each scenario sums only its own rows.
+    assert output["team_share"].to_list() == [0.25, 0.5]
+    with pytest.raises(ValueError):
+        step.serving_contract.validate_future_output(
+            future,
+            future.with_columns(pl.lit(None, dtype=pl.Float64).alias("team_share")),
+            owner="step",
+        )
+
+
 def _rows() -> pl.DataFrame:
     rows = []
     for day in range(1, 7):
