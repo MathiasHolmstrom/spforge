@@ -24,6 +24,7 @@ from spforge.feature_generator._rolling_mean_days import RollingMeanDaysTransfor
 from spforge.feature_generator._rolling_window import RollingWindowTransformer
 from spforge.feature_generator._roster_weighted_mean import RosterWeightedMean
 from spforge.feature_generator._season_team_history import SeasonTeamGameMeanGenerator
+from spforge.ratings import LeagueStartRatingOptimizer
 from spforge.ratings.utils import (
     add_rating_mean_projected,
     add_team_rating,
@@ -281,3 +282,28 @@ def test_polars_nan_propagates_and_empty_mean_is_null():
     assert math.isnan(reduced["x"][0])
     assert reduced["x"][1] is None
     assert exact_group_agg(frame, ["g"], {"x": "sum"})["x"].to_list()[1] == 0.0
+
+
+def test_opponent_mode_league_ties_ignore_row_order():
+    # Each team fields two players from each of two leagues, so every mode is a tie.
+    rows = [
+        {"mid": f"M{m}", "tid": team, "league": league}
+        for m in range(6)
+        for team, leagues in (("A", ("LCK", "LEC")), ("B", ("LPL", "LCS")))
+        for league in leagues
+        for _ in range(2)
+    ]
+    df = pl.DataFrame(rows)
+    optimizer = LeagueStartRatingOptimizer(None, exact_group_reductions=True)
+    results = [
+        optimizer._opponent_mode_league(
+            df.sample(fraction=1.0, shuffle=True, seed=seed), "mid", "tid", "league"
+        ).sort("mid", "tid")
+        for seed in range(5)
+    ]
+    for result in results[1:]:
+        assert_frame_equal(result, results[0])
+    assert dict(zip(results[0]["tid"], results[0]["opp_mode_league"], strict=True)) == {
+        "A": "LCS",
+        "B": "LCK",
+    }

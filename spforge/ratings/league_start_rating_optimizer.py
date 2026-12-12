@@ -149,7 +149,12 @@ class LeagueStartRatingOptimizer:
         step_shrink: float = 0.5,
         regularization_strength: float = 0.0,
         min_improvement: float = 1e-12,
+        exact_group_reductions: bool = False,
     ):
+        """``exact_group_reductions`` picks each team's and opponent's mode league
+        deterministically: count ties go to the smallest league value. Off, a tie
+        keeps whichever row ``unique`` happens to keep, which can differ between
+        runs of the same inputs."""
         if validation_loss not in {"weighted_mse", "binomial"}:
             raise ValueError("validation_loss must be 'weighted_mse' or 'binomial'")
         if sample_target not in {"offense", "defense", "both"}:
@@ -177,6 +182,7 @@ class LeagueStartRatingOptimizer:
         self.step_shrink = float(step_shrink)
         self.regularization_strength = float(regularization_strength)
         self.min_improvement = float(min_improvement)
+        self.exact_group_reductions = bool(exact_group_reductions)
 
     def optimize(
         self,
@@ -563,8 +569,7 @@ class LeagueStartRatingOptimizer:
         team_mode = (
             df.group_by([match_id, team_id, league_col])
             .agg(pl.len().alias("__count"))
-            .sort(["__count"], descending=True)
-            .unique([match_id, team_id])
+            .pipe(self._mode_rows, [match_id, team_id], league_col)
             .select([match_id, team_id, league_col])
             .rename({league_col: "team_mode_league"})
         )
@@ -573,12 +578,18 @@ class LeagueStartRatingOptimizer:
             .filter(pl.col(team_id) != pl.col(f"{team_id}_opp"))
             .group_by([match_id, team_id, "team_mode_league_opp"])
             .agg(pl.len().alias("__count"))
-            .sort(["__count"], descending=True)
-            .unique([match_id, team_id])
+            .pipe(self._mode_rows, [match_id, team_id], "team_mode_league_opp")
             .select([match_id, team_id, "team_mode_league_opp"])
             .rename({"team_mode_league_opp": "opp_mode_league"})
         )
         return opponents
+
+    def _mode_rows(self, counts: pl.DataFrame, keys: list[str], value: str) -> pl.DataFrame:
+        if not self.exact_group_reductions:
+            return counts.sort(["__count"], descending=True).unique(keys)
+        return counts.sort(["__count", value], descending=[True, False], nulls_last=True).unique(
+            keys, keep="first", maintain_order=True
+        )
 
     def _league_column_name(self, rating_generator: PlayerPerformanceRatingGenerator) -> str:
         league_col = rating_generator.column_names.league
