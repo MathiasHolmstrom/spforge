@@ -27,6 +27,7 @@ from dataclasses import dataclass
 import polars as pl
 
 from spforge.base_feature_generator import FeatureGenerator
+from spforge.exact_reduce import exact_sums_by, with_exact_sums_over
 from spforge.feature_generator._polars_native import polars_native
 from spforge.feature_generator._source_evidence import canonical_history_projection
 from spforge.serving_contract import (
@@ -287,7 +288,11 @@ class CandidateHistoryGenerator(FeatureGenerator):
         window_games: str = "all",
         require_season: bool = True,
         opportunity_weight_column: str | None = None,
+        exact_group_reductions: bool = False,
     ):
+        """``exact_group_reductions``: per-game sums and choice-set shares are correctly rounded and independent
+        of row order (``spforge.exact_reduce``), so the same rows give bit-identical output and state. Default
+        False (the dataframe engine's own reductions)."""
         if entity_games_per_date not in {"one", "many"}:
             raise ValueError("entity_games_per_date is 'one' or 'many'")
         if window_games not in {"all", "labelled"}:
@@ -306,6 +311,7 @@ class CandidateHistoryGenerator(FeatureGenerator):
                 "Exposure-weighted history observes rates, not choice/residual expectations"
             )
         self.opportunity_weight_column = opportunity_weight_column
+        self.exact_group_reductions = exact_group_reductions
         parsed = tuple(CandidateHistoryFeature.parse(feature) for feature in features)
         if not isinstance(require_season, bool):
             raise ValueError("require_season must be a boolean")
@@ -919,12 +925,17 @@ class CandidateHistoryGenerator(FeatureGenerator):
                     f"{choice_sets.head(20).to_dicts()}"
                 )
             observed_share = pl.when(label.is_not_null()).then(pl.col(self.expected_share_column))
-            share = (observed_share / observed_share.sum().over("game_id", "play_id")).fill_null(
-                0.0
-            )
+            if self.exact_group_reductions:
+                source = with_exact_sums_over(
+                    source, ["game_id", "play_id"], {"__share_total": observed_share}
+                )
+                share_total = pl.col("__share_total")
+            else:
+                share_total = observed_share.sum().over("game_id", "play_id")
+            share = (observed_share / share_total).fill_null(0.0)
             source = source.with_columns(
                 share.alias("_expected"), (share * (1.0 - share)).alias("_variance")
-            )
+            ).drop("__share_total", strict=False)
         elif self.expected_probability_column is not None:
             probability = pl.col(self.expected_probability_column)
             invalid = source.filter(
@@ -950,6 +961,7 @@ class CandidateHistoryGenerator(FeatureGenerator):
         for match in dict.fromkeys(match for _, match, _, _ in self._measures):
             measures = [(index, m) for index, m in enumerate(self._measures) if m[1] == match]
             aggregations = []
+            exact_sums = {}
             for index, (where, _, value, expects) in measures:
                 known = pl.col(value).is_not_null()
                 if expects:
@@ -976,6 +988,20 @@ class CandidateHistoryGenerator(FeatureGenerator):
                         pl.col("_variance").filter(selected).sum().alias(f"_v{index}"),
                     )
                 )
+                exact_sums.update(
+                    {
+                        f"_o{index}": pl.when(selected).then(
+                            weight if self.opportunity_weight_column is not None else pl.lit(1.0)
+                        ),
+                        f"_s{index}": pl.when(selected).then(
+                            pl.col(value).cast(pl.Float64) * weight
+                            if self.opportunity_weight_column is not None
+                            else pl.col(value).cast(pl.Float64)
+                        ),
+                        f"_e{index}": pl.when(selected).then(pl.col("_expected")),
+                        f"_v{index}": pl.when(selected).then(pl.col("_variance")),
+                    }
+                )
             grouped = (
                 source
                 if not match
@@ -983,12 +1009,12 @@ class CandidateHistoryGenerator(FeatureGenerator):
             )
             # Measures are numbered in the order rows first observe them, and the saved state stores those
             # numbers: groups are read in key order, never in a parallel group_by's per-process order.
-            for row in (
-                grouped.group_by(*keys, *match)
-                .agg(aggregations)
-                .sort(*keys, *match)
-                .iter_rows(named=True)
-            ):
+            game_rows = (
+                exact_sums_by(grouped, [*keys, *match], exact_sums)
+                if self.exact_group_reductions
+                else grouped.group_by(*keys, *match).agg(aggregations)
+            )
+            for row in game_rows.sort(*keys, *match).iter_rows(named=True):
                 game = totals[tuple(row[key] for key in keys)]
                 for index, (where, _, value, expects) in measures:
                     if row[f"_o{index}"]:

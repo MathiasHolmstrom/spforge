@@ -9,6 +9,7 @@ from narwhals.typing import IntoFrameT
 
 from spforge.base_feature_generator import FeatureGenerator, StatelessFeatureGenerator
 from spforge.data_structures import ColumnNames
+from spforge.exact_reduce import exact_group_agg
 from spforge.ratings._base import RatingGenerator
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,7 +47,10 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         update_only_column: str | None = None,
         *,
         update_only_context_steps: bool = False,
+        exact_group_reductions: bool = False,
     ):
+        """``exact_group_reductions``: ``auto_aggregate_to_team``'s team means are correctly rounded and
+        independent of row order (``spforge.exact_reduce``). Default False."""
         invalid = [
             type(generator).__name__
             for generator in feature_generators
@@ -61,6 +65,7 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         self.column_names = column_names
         self.feature_generators = feature_generators
         self.auto_aggregate_to_team = bool(auto_aggregate_to_team)
+        self.exact_group_reductions = bool(exact_group_reductions)
         # Historical rows flagged by this boolean column (e.g. preseason games) only update the
         # pipeline's leading rating generators: they leave the frame after the last of them, so
         # no later step and no output row sees them. Off (None) by default.
@@ -167,6 +172,8 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         elif has_fallback:
             weight_expr = nw.col(fallback_weight_col)
 
+        if self.exact_group_reductions:
+            return self._exact_team_means(df, group_cols, agg_cols, weight_expr)
         if weight_expr is None:
             aggs = []
             for col in agg_cols:
@@ -184,6 +191,36 @@ class FeatureGeneratorPipeline(FeatureGenerator):
                     .alias(col)
                 )
         return df.group_by(group_cols).agg(aggs).sort(group_cols)
+
+    @staticmethod
+    def _exact_team_means(
+        df: nw.DataFrame, group_cols: list[str], agg_cols: list[str], weight_expr: nw.Expr | None
+    ) -> nw.DataFrame:
+        if weight_expr is None:
+            return exact_group_agg(df, group_cols, dict.fromkeys(agg_cols, "mean")).sort(group_cols)
+        staged, reductions = [], {}
+        for index, col in enumerate(agg_cols):
+            value = nw.col(col)
+            valid_weight = nw.when(~value.is_null()).then(weight_expr).otherwise(None)
+            staged += [
+                valid_weight.alias(f"__weight{index}"),
+                (value * valid_weight).alias(f"__weighted{index}"),
+                value.alias(f"__mean{index}"),
+            ]
+            reductions.update(
+                {f"__weight{index}": "sum", f"__weighted{index}": "sum", f"__mean{index}": "mean"}
+            )
+        grouped = exact_group_agg(df.with_columns(staged), group_cols, reductions)
+        return grouped.select(
+            *group_cols,
+            *(
+                nw.when(~nw.col(f"__weight{index}").is_null() & (nw.col(f"__weight{index}") != 0))
+                .then(nw.col(f"__weighted{index}") / nw.col(f"__weight{index}"))
+                .otherwise(nw.col(f"__mean{index}"))
+                .alias(col)
+                for index, col in enumerate(agg_cols)
+            ),
+        ).sort(group_cols)
 
     def _maybe_row_count(self, df: IntoFrameT) -> int:
         return len(df)

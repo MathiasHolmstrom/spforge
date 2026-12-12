@@ -59,8 +59,11 @@ class RollingAgainstOpponentTransformer(LagGenerator):
         team_column: str | None = None,
         opponent_column: str = "__opponent",
         transformation: Literal["rolling_mean"] = "rolling_mean",
+        exact_group_reductions: bool = False,
     ):
         """
+        :param exact_group_reductions: The opponent window's group means and state are exact and independent of
+            row order (``RollingWindowTransformer``'s option). Default False.
         :param features:   Features to create rolling mean for
         :param window: Window size for rolling mean.
             If 10 will calculate rolling mean over the prior 10 observations
@@ -90,6 +93,7 @@ class RollingAgainstOpponentTransformer(LagGenerator):
         self.team_column = team_column
         self.opponent_column = opponent_column
         self.transformation = transformation
+        self.exact_group_reductions = exact_group_reductions
         self._transformer: LagGenerator
         self._reset_pandas_index_output = True
         self._opponent_is_provided: bool | None = None
@@ -177,6 +181,7 @@ class RollingAgainstOpponentTransformer(LagGenerator):
                     self.update_column,
                     *self.granularity,
                 ],
+                exact_group_reductions=self.exact_group_reductions,
             )
         else:
             raise NotImplementedError("Only rolling_mean transformation is supported")

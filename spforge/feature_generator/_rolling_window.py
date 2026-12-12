@@ -6,6 +6,7 @@ from narwhals.typing import IntoFrameT
 from numba import njit
 
 from spforge.data_structures import ColumnNames
+from spforge.exact_reduce import exact_group_agg
 from spforge.feature_generator._base import LagGenerator
 from spforge.feature_generator._utils import (
     future_lag_transformations_wrapper,
@@ -70,8 +71,13 @@ class RollingWindowTransformer(LagGenerator):
         match_id_column: str | None = None,
         update_column: str | None = None,
         weight_group_rows: bool = False,
+        exact_group_reductions: bool = False,
     ):
         """
+        :param exact_group_reductions: Group sums and means (events aggregated to ``group_to_granularity``,
+            opponent means, the saved window state) are correctly rounded and independent of row order, and an
+            entity's rows at one event are ordered by ``unique_constraint``, so the same rows give bit-identical
+            output and state on every run and engine. Default False (the dataframe engine's own reductions).
         :param weight_group_rows: With ``group_to_granularity``, weight each grouped event by its number of input
             rows, so the window's mean is the mean over the rows of its events (the rows' sum over their count)
             instead of each event's mean counting once. Default False (each event counts once).
@@ -117,6 +123,7 @@ class RollingWindowTransformer(LagGenerator):
         self.min_periods = min_periods
         self._future_state_df = None
         self.weight_group_rows = weight_group_rows
+        self.exact_group_reductions = exact_group_reductions
         if weight_group_rows:
             if scale_by_participation_weight or aggregation == "var":
                 raise NotImplementedError(
@@ -211,17 +218,18 @@ class RollingWindowTransformer(LagGenerator):
         """Window statistics of each entity's final ``window`` events."""
         history_df = self._last_events(history, self.window)
         terms = self._window_terms()
-        aggregated = (
-            history_df.with_columns(self._term_columns(terms))
-            .group_by(self.granularity)
-            .agg(
-                [
-                    nw.col(column).sum()
-                    for feature_terms in terms.values()
-                    for column, _ in feature_terms.values()
-                ]
+        history_df = history_df.with_columns(self._term_columns(terms))
+        term_columns = [
+            column for feature_terms in terms.values() for column, _ in feature_terms.values()
+        ]
+        if self.exact_group_reductions:
+            aggregated = exact_group_agg(
+                history_df, self.granularity, dict.fromkeys(term_columns, "sum")
             )
-        )
+        else:
+            aggregated = history_df.group_by(self.granularity).agg(
+                [nw.col(column).sum() for column in term_columns]
+            )
         return (
             aggregated.with_columns(
                 [

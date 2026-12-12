@@ -16,12 +16,20 @@ class GroupByEstimator(BaseEstimator):
         granularity: list[str] | None = None,
         aggregation_weight: str | None = None,
         keep_granularity_as_features: list[str] | None = None,
+        exact_group_reductions: bool = False,
     ):
+        """``exact_group_reductions``: the reduced training and prediction rows are exact group sums and
+        means, independent of row order (``GroupByReducer``'s option). Default False."""
         self.estimator = estimator
+        self.exact_group_reductions = exact_group_reductions
         self.granularity = granularity or []
         self.aggregation_weight = aggregation_weight
         self.keep_granularity_as_features = keep_granularity_as_features or []
-        self._reducer = GroupByReducer(self.granularity, aggregation_weight=aggregation_weight)
+        self._reducer = GroupByReducer(
+            self.granularity,
+            aggregation_weight=aggregation_weight,
+            exact_group_reductions=exact_group_reductions,
+        )
         self._est = None
 
     def __sklearn_is_fitted__(self):
@@ -47,7 +55,11 @@ class GroupByEstimator(BaseEstimator):
         X = X.to_pandas()
         # Backwards compatibility: old pickled objects may not have aggregation_weight
         agg_weight = getattr(self, "aggregation_weight", None)
-        self._reducer = GroupByReducer(self.granularity, aggregation_weight=agg_weight)
+        self._reducer = GroupByReducer(
+            self.granularity,
+            aggregation_weight=agg_weight,
+            exact_group_reductions=getattr(self, "exact_group_reductions", False),
+        )
         X_red = nw.from_native(self._reducer.fit_transform(X))
         y_red, sw_red = self._reducer.reduce_y(X, y, sample_weight=sample_weight)
 
@@ -74,6 +86,7 @@ class GroupByEstimator(BaseEstimator):
         reducer = GroupByReducer(
             effective_granularity,
             aggregation_weight=getattr(self, "aggregation_weight", None),
+            exact_group_reductions=getattr(self, "exact_group_reductions", False),
         )
         X_red = nw.from_native(reducer.transform(X))
         drop = self._cols_to_drop(effective_granularity)
@@ -93,6 +106,7 @@ class GroupByEstimator(BaseEstimator):
         reducer = GroupByReducer(
             effective_granularity,
             aggregation_weight=getattr(self, "aggregation_weight", None),
+            exact_group_reductions=getattr(self, "exact_group_reductions", False),
         )
         X_red = nw.from_native(reducer.transform(X))
         drop = self._cols_to_drop(effective_granularity)

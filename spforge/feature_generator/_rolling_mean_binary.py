@@ -3,6 +3,7 @@ import polars as pl
 from narwhals.typing import IntoFrameT
 
 from spforge.data_structures import ColumnNames
+from spforge.exact_reduce import exact_group_agg
 from spforge.feature_fit import FeatureHistoryContract
 from spforge.feature_generator._base import LagGenerator
 from spforge.feature_generator._utils import (
@@ -61,7 +62,13 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
         match_id_column: str | None = None,
         update_column: str | None = None,
         column_names: ColumnNames | None = None,
+        exact_group_reductions: bool = False,
     ):
+        """
+        :param exact_group_reductions: Group means (the saved window state, opponent means) are correctly
+            rounded and independent of row order, so the same rows give bit-identical output and state on every
+            run and engine. Default False (the dataframe engine's own reductions).
+        """
         super().__init__(
             match_id_column=match_id_column,
             features=features,
@@ -74,6 +81,7 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
         self.window = window
         self.min_periods = min_periods
         self.binary_column = binary_column
+        self.exact_group_reductions = exact_group_reductions
         self.prob_column = prob_column
         self.column_names = column_names
         self._binary_future_state: pl.DataFrame | None = None
@@ -180,6 +188,8 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
         # not shifted features or a history replay recipe. Each class needs its
         # own actual observed support.
         history = self._last_events(history, self.window)
+        if self.exact_group_reductions:
+            return self._exact_binary_state(history.to_polars())
         expressions = []
         for feature in self.features:
             for outcome in (1, 0):
@@ -193,6 +203,24 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
                 )
         return history.to_polars().group_by(self.granularity).agg(expressions)
 
+    def _exact_binary_state(self, history: pl.DataFrame) -> pl.DataFrame:
+        values, reductions, outputs = [], {}, []
+        for feature in self.features:
+            for outcome in (1, 0):
+                name = f"{self.prefix}_{feature}{self.window}_{outcome}"
+                value = pl.when(pl.col(self.binary_column) == outcome).then(pl.col(feature))
+                values += [value.alias(f"__mean{name}"), value.alias(f"__count{name}")]
+                reductions.update({f"__mean{name}": "mean", f"__count{name}": "count"})
+                outputs.append(
+                    pl.when(pl.col(f"__count{name}") >= self.min_periods)
+                    .then(pl.col(f"__mean{name}"))
+                    .otherwise(None)
+                    .cast(pl.Float64)
+                    .alias(name)
+                )
+        state = exact_group_agg(history.with_columns(values), self.granularity, reductions)
+        return state.select([*self.granularity, *outputs])
+
     def _add_query_opponents(self, df: IntoFrameT) -> IntoFrameT:
         if not self.add_opponent:
             return df
@@ -202,15 +230,13 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
         team = self.column_names.team_id
         identity = list(dict.fromkeys([*self.unique_constraint, *context, team]))
         participants = df.select([*identity, *self._entity_features_out]).unique()
-        opponent = (
-            participants.group_by([*context, team])
-            .agg(nw.col(self._entity_features_out).mean())
-            .rename(
-                {
-                    team: "__opponent_team_id",
-                    **{f: f"{f}_opponent" for f in self._entity_features_out},
-                }
-            )
+        opponent = self._group_means(
+            participants, [*context, team], self._entity_features_out
+        ).rename(
+            {
+                team: "__opponent_team_id",
+                **{f: f"{f}_opponent" for f in self._entity_features_out},
+            }
         )
         rows = (
             df.select(["__row_index", *context, team])

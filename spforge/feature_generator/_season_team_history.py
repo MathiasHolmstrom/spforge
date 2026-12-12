@@ -5,6 +5,7 @@ from __future__ import annotations
 import polars as pl
 
 from spforge.base_feature_generator import FeatureGenerator
+from spforge.exact_reduce import exact_group_agg
 from spforge.feature_generator._polars_native import polars_native
 from spforge.serving_contract import FeatureGeneratorServingContract
 
@@ -38,8 +39,13 @@ class SeasonTeamGameMeanGenerator(FeatureGenerator):
         date_column: str,
         year_start_month: int,
         games_output_column: str | None = None,
+        exact_group_reductions: bool = False,
     ):
+        """``exact_group_reductions``: per-game and season sums are correctly rounded and independent of row
+        order (``spforge.exact_reduce``), and an entity's same-date games accumulate in match order, so the same
+        rows give bit-identical output and state. Default False (the dataframe engine's own reductions)."""
         self.value_column = value_column
+        self.exact_group_reductions = exact_group_reductions
         self.output_column = output_column
         self.entity_column = entity_column
         self.team_column = team_column
@@ -123,11 +129,21 @@ class SeasonTeamGameMeanGenerator(FeatureGenerator):
         )
         # fill-zero: a missing value (no recorded minutes) adds nothing to the entity's season sum.
         value = pl.col(self.value_column).cast(pl.Float64).fill_null(0.0)
+        if self.exact_group_reductions:
+            game_values = exact_group_agg(
+                rows.with_columns(value.alias("__value")),
+                [*entity_keys, self.match_column],
+                {"__value": "sum"},
+                min_column=self.date_column,
+            ).sort(self.date_column, self.match_column)
+        else:
+            game_values = (
+                rows.group_by([*entity_keys, self.match_column])
+                .agg(value.sum().alias("__value"), pl.col(self.date_column).min())
+                .sort(self.date_column)
+            )
         per_game = (
-            rows.group_by([*entity_keys, self.match_column])
-            .agg(value.sum().alias("__value"), pl.col(self.date_column).min())
-            .sort(self.date_column)
-            .with_columns(
+            game_values.with_columns(
                 (pl.col("__value").cum_sum().over(entity_keys) - pl.col("__value")).alias("__sum"),
                 pl.col(self.date_column).rank("dense").over(entity_keys).alias("__day"),
             )
@@ -155,7 +171,16 @@ class SeasonTeamGameMeanGenerator(FeatureGenerator):
             per_game = per_game.drop("__games")
         else:
             per_game = per_game.rename({"__games": self.games_output_column})
-        for *key, total in rows.group_by(entity_keys).agg(value.sum()).iter_rows():
+        season_totals = (
+            exact_group_agg(
+                rows.with_columns(value.alias(self.value_column)),
+                entity_keys,
+                {self.value_column: "sum"},
+            )
+            if self.exact_group_reductions
+            else rows.group_by(entity_keys).agg(value.sum())
+        )
+        for *key, total in season_totals.iter_rows():
             self._entity_sums[tuple(key)] = self._entity_sums.get(tuple(key), 0.0) + float(total)
         for *key, count in (
             rows.group_by(team_keys).agg(pl.col(self.match_column).n_unique()).iter_rows()

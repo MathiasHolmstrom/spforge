@@ -37,7 +37,13 @@ class LagTransformer(LagGenerator):
         unique_constraint: list[str] | None = None,
         update_column: str | None = None,
         match_id_column: str | None = None,
+        exact_group_reductions: bool = False,
     ):
+        """
+        :param exact_group_reductions: Group means (events aggregated to ``group_to_granularity``, opponent
+            means) are correctly rounded and independent of row order, and an entity's rows at one event are
+            ordered by ``unique_constraint``. Default False (the dataframe engine's own reductions).
+        """
         super().__init__(
             features=features,
             add_opponent=add_opponent,
@@ -51,6 +57,7 @@ class LagTransformer(LagGenerator):
             match_id_column=match_id_column,
         )
         self.lag_length = lag_length
+        self.exact_group_reductions = exact_group_reductions
         self.future_lag = future_lag
         self._df = None
         self._future_state_df = None

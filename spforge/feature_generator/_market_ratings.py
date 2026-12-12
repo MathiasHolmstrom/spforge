@@ -14,6 +14,7 @@ import polars as pl
 
 from spforge.base_feature_generator import FeatureGenerator
 from spforge.data_structures import ColumnNames
+from spforge.exact_reduce import with_exact_sums_over
 from spforge.feature_generator._polars_native import polars_native
 from spforge.serving_contract import FeatureGeneratorServingContract
 
@@ -297,6 +298,7 @@ def add_aggregate_preserving_update_weight(
     projection_weight: str,
     update_weight: str,
     group_columns: list[str],
+    exact_group_reductions: bool = False,
 ) -> pl.DataFrame:
     """Allocate a team residual while preserving its projected aggregate.
 
@@ -307,7 +309,16 @@ def add_aggregate_preserving_update_weight(
     missing = sorted(set([projection_weight, *group_columns]) - set(frame.columns))
     if missing:
         raise ValueError(f"Market update-weight frame is missing columns: {missing}")
-    denominator = pl.col(projection_weight).cast(pl.Float64).pow(2).sum().over(group_columns)
+    if exact_group_reductions:
+        # Correctly rounded and independent of row order (spforge.exact_reduce).
+        frame = with_exact_sums_over(
+            frame,
+            group_columns,
+            {"__exposure": pl.col(projection_weight).cast(pl.Float64).pow(2)},
+        )
+        denominator = pl.col("__exposure")
+    else:
+        denominator = pl.col(projection_weight).cast(pl.Float64).pow(2).sum().over(group_columns)
     invalid_groups = frame.filter(denominator <= 0)
     if not invalid_groups.is_empty():
         raise ValueError("Every market-rating group must have positive projected exposure")
@@ -316,4 +327,4 @@ def add_aggregate_preserving_update_weight(
         .then(0.0)
         .otherwise(pl.col(projection_weight) / denominator)
         .alias(update_weight)
-    )
+    ).drop("__exposure", strict=False)
