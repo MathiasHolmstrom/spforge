@@ -72,9 +72,13 @@ class RowFunctionFeature(StatelessFeatureGenerator):
     def _transform_future(self, frame: pl.DataFrame) -> pl.DataFrame:
         if missing := sorted(set(self.input_columns) - set(frame.columns)):
             raise ValueError(f"{self.function}: missing declared inputs {missing}")
-        # The step owns its outputs: caller-supplied values never reach it.
+        # The step owns its outputs: caller-supplied values never reach it. They are nulled where they stand, so
+        # the function places its outputs as it would on the caller's frame (overwritten in place, or dropped and
+        # appended), never moved to the end by the step.
         if supplied := [column for column in self.produced_columns if column in frame.columns]:
-            frame = frame.drop(supplied)
+            frame = frame.with_columns(
+                pl.lit(None, dtype=frame.schema[column]).alias(column) for column in supplied
+            )
         result = load_registered_object(self.function)(frame, **self.kwargs)
         if result.height != frame.height:
             raise ValueError(f"{self.function}: a row function step must keep every row")

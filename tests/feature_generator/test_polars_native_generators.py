@@ -49,6 +49,8 @@ def test_row_function_future_rows_run_the_historical_function_and_ignore_caller_
         _row_function(), historical=historical, future=future
     )
     assert output["share_available"].to_list() == [False, True]
+    # A supplied output keeps its place in the frame, as the function writes it in place.
+    assert output.columns.index("share_available") == future.columns.index("share_available")
 
 
 def test_row_function_refuses_an_undeclared_column():
