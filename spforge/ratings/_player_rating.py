@@ -16,7 +16,11 @@ from narwhals.stable.v2 import DataFrame
 from narwhals.stable.v2.typing import IntoFrameT
 from numba import njit
 
-from spforge.base_feature_generator import _history_dates
+from spforge.base_feature_generator import (
+    _history_dates,
+    collect_lazy_input,
+    restore_lazy_output,
+)
 from spforge.data_structures import (
     ColumnNames,
     PlayerRating,
@@ -3610,10 +3614,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         cn = self.column_names
         if cn is None or not cn.player_id:
             raise ValueError("Calibration requires resolved player/event/date ColumnNames")
-        source = nw.from_native(df)
-        if isinstance(source, nw.LazyFrame):
-            source = source.collect()
-        frame = self._with_computed_feature_columns(source.to_polars())
+        frame = self._with_computed_feature_columns(
+            nw.from_native(collect_lazy_input(df)[0]).to_polars()
+        )
         flag_column = getattr(self, "offense_update_flag_column", None)
         if flag_column is not None and flag_column in frame.columns:
             # Update-only rows move an entity's rating; they are not evidence of the
@@ -4362,7 +4365,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         column_names: ColumnNames | None = None,
     ) -> EncodedPredictionSampleInput:
         FeatureFutureExecution.require_historical()
-        pl_df, _ = self._to_polars_eager(df)
+        pl_df = self._as_polars(collect_lazy_input(df)[0])
         df = nw.from_native(pl_df)
         self.column_names = column_names if column_names else self.column_names
         self._require_calibration_state()
@@ -7344,7 +7347,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         *,
         column_names: ColumnNames | None,
     ) -> DataFrame | IntoFrameT:
-        pl_df, was_lazy = self._to_polars_eager(df)
+        pl_df = self._as_polars(df)
         df = nw.from_native(pl_df)
 
         self.column_names = column_names if column_names else self.column_names
@@ -7374,12 +7377,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         if performance_output in self.non_predictor_features_out:
             result = result.with_columns(pl.col(self.performance_column).alias(performance_output))
         result = self._with_calibration_evidence_flag(result, future=False)
-        return result.lazy() if was_lazy else result
+        return result
 
     @to_polars
     @nw.narwhalify
     def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
-        pl_df, was_lazy = self._to_polars_eager(df)
+        pl_df = self._as_polars(df)
         self._require_calibration_state()
         if (
             first := _history_dates(pl_df, self.column_names.start_date).min()
@@ -7410,7 +7413,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 raise RuntimeError("Future rating output must keep one row per request row")
             result = result.with_columns(request.get_column(column) for column in supplied)
         result = self._with_calibration_evidence_flag(result, future=True)
-        return result.lazy() if was_lazy else result
+        return result
 
     def _refresh_compiled_performance_predictor(self) -> None:
         self._compiled_performance_predictor = CompiledPerformancePredictor.from_predictor(
@@ -8131,7 +8134,8 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         is instead applied completely to the copied state.
         """
 
-        pl_df, was_lazy = self._to_polars_eager(df)
+        df, was_lazy = collect_lazy_input(df)
+        pl_df = self._as_polars(df)
         post_weight = self.post_match_participation_weight_column
         post_performance = self.post_match_performance_column
         if post_weight not in pl_df.columns or post_performance not in pl_df.columns:
@@ -8158,7 +8162,7 @@ class StagedPlayerPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         anchored._historical_transform(pl_df)
         anchored._refresh_compiled_performance_predictor()
         result = anchored._future_transform(pl_df)
-        return result.lazy() if was_lazy else result
+        return restore_lazy_output(result, was_lazy)
 
     def _refresh_compiled_performance_predictor(self) -> None:
         super()._refresh_compiled_performance_predictor()

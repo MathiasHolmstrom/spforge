@@ -180,8 +180,6 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
         # not shifted features or a history replay recipe. Each class needs its
         # own actual observed support.
         history = self._last_events(history, self.window)
-        if isinstance(history, nw.LazyFrame):
-            history = history.collect()
         expressions = []
         for feature in self.features:
             for outcome in (1, 0):

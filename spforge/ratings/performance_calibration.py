@@ -391,10 +391,9 @@ class PerformanceRatingCalibration:
 
 def calibration_source_identity(frame, names: ColumnNames, columns: list[str]):
     """Canonical consumed projection, not a caller-supplied provenance token."""
-    source = nw.from_native(frame)
-    if isinstance(source, nw.LazyFrame):
-        source = source.collect()
-    source = source.to_polars().select(sorted(set(columns))).unique(maintain_order=True)
+    source = (
+        nw.from_native(frame).to_polars().select(sorted(set(columns))).unique(maintain_order=True)
+    )
     keys = tuple(dict.fromkeys([names.match_id, names.team_id, names.player_id]))
     if source.select(keys).null_count().sum_horizontal().item() != 0:
         raise ValueError("Calibration observation keys cannot be null")

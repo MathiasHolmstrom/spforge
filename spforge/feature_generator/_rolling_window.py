@@ -293,9 +293,6 @@ class RollingWindowTransformer(LagGenerator):
                 concat_df = with_row_index_compatible(concat_df, "__row_index")
             order_by = ["__row_index"]
         concat_df = concat_df.sort(order_by)
-        was_lazy = isinstance(concat_df, nw.LazyFrame)
-        if was_lazy:
-            concat_df = concat_df.collect()
 
         terms = self._window_terms()
         concat_df = concat_df.with_columns(self._term_columns(terms))
@@ -339,7 +336,7 @@ class RollingWindowTransformer(LagGenerator):
         )
         if dated:
             concat_df = self._as_of_event_timestamp(concat_df, self._entity_features_out, order_by)
-        return concat_df.lazy() if was_lazy else concat_df
+        return concat_df
 
     def _float_output(self, expr: nw.Expr, alias: str, df: IntoFrameT) -> nw.Expr:
         return expr.otherwise(numeric_null_literal(df)).cast(nw.Float64).alias(alias)

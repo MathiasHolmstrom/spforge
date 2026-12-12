@@ -306,8 +306,6 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
 
     @staticmethod
     def _to_polars(df: Any) -> tuple[pl.DataFrame, str]:
-        if isinstance(df, pl.LazyFrame):
-            return df.collect(), "polars_lazy"
         if isinstance(df, pl.DataFrame):
             return df, "polars"
         if isinstance(df, pd.DataFrame):
@@ -318,8 +316,6 @@ class EntityCountChoiceRatingGenerator(FeatureGenerator):
     def _restore(frame: pl.DataFrame, kind: str):
         if kind == "pandas":
             return frame.to_pandas()
-        if kind == "polars_lazy":
-            return frame.lazy()
         return frame
 
     def _required_columns(self, *, update_state: bool) -> set[str]:

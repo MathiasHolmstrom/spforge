@@ -179,9 +179,6 @@ class RollingMeanDaysTransformer(LagGenerator):
                 ignore_nulls=False,
             ).any()
         )
-        if isinstance(contradictory, nw.LazyFrame):
-            contradictory = contradictory.collect()
-            nulls = nulls.collect()
         if nulls.item() or len(contradictory):
             raise ValueError(
                 "Rolling-days observations require nonnull, unambiguous source identities"
@@ -207,8 +204,6 @@ class RollingMeanDaysTransformer(LagGenerator):
             invalid = df.select(
                 ((weight < 0) | (~weight.is_finite() & ~weight.is_null() & ~weight.is_nan())).any()
             )
-            if isinstance(invalid, nw.LazyFrame):
-                invalid = invalid.collect()
             if invalid.item():
                 raise ValueError("Participation weights must be finite and nonnegative when known")
         for index, feature in enumerate(self.features):
@@ -246,13 +241,7 @@ class RollingMeanDaysTransformer(LagGenerator):
         )
         daily = daily.with_columns(
             [
-                nw.col(metric)
-                .cum_sum()
-                .over(
-                    self.granularity,
-                    order_by=[self.date_column] if isinstance(daily, nw.LazyFrame) else None,
-                )
-                .alias(f"__cum{metric}")
+                nw.col(metric).cum_sum().over(self.granularity).alias(f"__cum{metric}")
                 for metric in metrics
             ]
         )
@@ -377,9 +366,6 @@ class RollingMeanDaysTransformer(LagGenerator):
         if self._df is None:
             raise ValueError(_MISSING_STATE_MSG)
         state, totals = self._daily_cumulative_state(nw.from_native(self._df))
-        if isinstance(state, nw.LazyFrame):
-            state = state.collect()
-            totals = totals.collect()
         # Canonical columnar state also avoids pandas' query-time item-cache
         # mutation. Backend conversion creates request-local query frames.
         self._future_day_state = state.to_polars()

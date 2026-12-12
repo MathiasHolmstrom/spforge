@@ -8,6 +8,7 @@ import polars as pl
 from narwhals.stable.v2 import DataFrame
 from narwhals.stable.v2.typing import IntoFrameT
 
+from spforge.base_feature_generator import collect_lazy_input
 from spforge.data_structures import ColumnNames, GameColumnNames, TeamRatingsResult
 from spforge.feature_generator._utils import _to_polars_eager, to_polars
 from spforge.ratings._player_rating import (
@@ -154,10 +155,7 @@ class TeamPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         )
 
     def _team_learning_source(self, df: IntoFrameT, column_names: ColumnNames | None = None):
-        source = nw.from_native(df)
-        if isinstance(source, nw.LazyFrame):
-            source = source.collect()
-        frame = source.to_polars()
+        frame = nw.from_native(df).to_polars()
         if self._game_column_names is not None:
             frame = self._convert_game_to_game_team(frame, self._game_column_names)
             column_names = None
@@ -170,11 +168,11 @@ class TeamPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
         ), column_names
 
     def fit_calibration(self, df: IntoFrameT, column_names: ColumnNames | None = None):
-        frame, names = self._team_learning_source(df, column_names)
+        frame, names = self._team_learning_source(collect_lazy_input(df)[0], column_names)
         return super().fit_calibration(frame, names)
 
     def _prepare_prediction_sample_batch_input(self, df: IntoFrameT):
-        frame, _ = self._team_learning_source(df)
+        frame, _ = self._team_learning_source(collect_lazy_input(df)[0])
         return super()._prepare_prediction_sample_batch_input(frame)
 
     @to_polars
@@ -182,7 +180,7 @@ class TeamPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
     def _fit_transform(
         self, df: IntoFrameT, column_names: ColumnNames | None = None
     ) -> DataFrame | IntoFrameT:
-        pl_df, was_lazy = self._to_polars_eager(df)
+        pl_df = self._as_polars(df)
         if self._game_column_names is not None:
             pl_df = self._convert_game_to_game_team(pl_df, self._game_column_names)
             column_names = None
@@ -190,24 +188,24 @@ class TeamPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             column_names = _team_column_names_to_entity_column_names(column_names)
         pl_df = self._with_team_entity_id(pl_df)
         result = super()._fit_transform(pl_df, column_names)
-        return self._restore_team_output(result, was_lazy=was_lazy)
+        return self._restore_team_output(result)
 
     @to_polars
     @nw.narwhalify
     def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
-        pl_df, was_lazy = self._to_polars_eager(df)
+        pl_df = self._as_polars(df)
         if self._game_column_names is not None:
             pl_df = self._convert_game_to_game_team(pl_df, self._game_column_names)
         pl_df = self._with_team_entity_id(pl_df)
         result = super()._transform_future(pl_df)
-        return self._restore_team_output(result, was_lazy=was_lazy)
+        return self._restore_team_output(result)
 
     def _with_team_entity_id(self, df: pl.DataFrame) -> pl.DataFrame:
         return df.with_columns(
             pl.col(self.column_names.team_id).alias(TEAM_PERFORMANCE_ENTITY_ID_COL)
         )
 
-    def _restore_team_output(self, result, *, was_lazy: bool):
+    def _restore_team_output(self, result):
         native = (
             result if isinstance(result, (pl.DataFrame, pl.LazyFrame)) else nw.to_native(result)
         )
@@ -220,8 +218,6 @@ class TeamPerformanceRatingGenerator(PlayerPerformanceRatingGenerator):
             native = native.rename(rename_map)
         if TEAM_PERFORMANCE_ENTITY_ID_COL in native.columns:
             native = native.drop(TEAM_PERFORMANCE_ENTITY_ID_COL)
-        if was_lazy and isinstance(native, pl.DataFrame):
-            return native.lazy()
         return native
 
     def _convert_game_to_game_team(

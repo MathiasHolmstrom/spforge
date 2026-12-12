@@ -178,8 +178,6 @@ class LagTransformer(LagGenerator):
             observed = df.filter(~nw.col(label).is_null()).select([*keys, label]).unique()
             conflicts = observed.group_by(keys).agg(nw.len().alias("__labels"))
             conflicts = conflicts.filter(nw.col("__labels") > 1)
-            if isinstance(conflicts, nw.LazyFrame):
-                conflicts = conflicts.collect()
             if len(conflicts):
                 raise ValueError(
                     "Nonnumeric lag observations disagree within the declared event grain"
@@ -283,7 +281,6 @@ class LagTransformer(LagGenerator):
             order_by = ["__row_index"]
             concat_df = df
         concat_df = concat_df.sort(order_by)
-        lazy_order = order_by if isinstance(concat_df, nw.LazyFrame) else None
 
         lag_columns = [
             f"{self.prefix}_{feature}{lag}"
@@ -294,7 +291,7 @@ class LagTransformer(LagGenerator):
             [
                 nw.col(feature)
                 .shift(-lag if self.future_lag else lag)
-                .over(self.granularity, order_by=lazy_order)
+                .over(self.granularity)
                 .alias(f"{self.prefix}_{feature}{lag}")
                 for feature in self.features
                 for lag in range(1, self.lag_length + 1)

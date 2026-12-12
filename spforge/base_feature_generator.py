@@ -5,6 +5,7 @@ from abc import abstractmethod
 from typing import final
 from uuid import uuid4
 
+import narwhals
 import narwhals.stable.v2 as nw
 import polars as pl
 from narwhals.stable.v1.typing import IntoFrameT
@@ -21,18 +22,35 @@ from spforge.feature_fit import (
 from spforge.feature_state import FeatureState
 
 
+def collect_lazy_input(df):
+    """spforge's one lazy/eager boundary: (eager frame, whether ``df`` was lazy).
+
+    Only public entry points call this (``FeatureGenerator.fit_transform`` and
+    ``future_transform``, and the rating classes' own public learning entry
+    points), once per call, so a lazy request plan executes exactly once.
+    Everything they reach is eager-only. A Polars LazyFrame, native or
+    Narwhals-wrapped, is collected; every other frame passes through.
+    """
+    if isinstance(df, pl.LazyFrame):
+        return df.collect(), True
+    if isinstance(df, narwhals.LazyFrame) and isinstance(df.to_native(), pl.LazyFrame):
+        return df.collect(), True
+    return df, False
+
+
+def restore_lazy_output(result, was_lazy: bool):
+    """Hand a lazy caller its result back as the lazy frame it passed in."""
+    if was_lazy and isinstance(result, (pl.DataFrame, narwhals.DataFrame)):
+        return result.lazy()
+    return result
+
+
 def _contract_frame(df):
-    frame = nw.from_native(df)
-    if isinstance(frame, nw.LazyFrame):
-        frame = frame.collect()
-    return frame.to_polars()
+    return nw.from_native(df).to_polars()
 
 
 def _history_dates(df: IntoFrameT, column: str) -> pl.Series:
-    frame = nw.from_native(df).select(nw.col(column))
-    if isinstance(frame, nw.LazyFrame):
-        frame = frame.collect()
-    dates = frame.to_polars()[column]
+    dates = nw.from_native(df).select(nw.col(column)).to_polars()[column]
     if dates.null_count():
         raise ValueError("Historical/future dates cannot be null")
     if dates.dtype == pl.String:
@@ -61,10 +79,12 @@ def _entity_history_ends(
     if not columns:
         return {}
     dates = _history_dates(df, date_column)
-    frame = nw.from_native(df).select(nw.col(*columns))
-    if isinstance(frame, nw.LazyFrame):
-        frame = frame.collect()
-    frame = frame.to_polars().with_columns(dates.alias("__history_ns"))
+    frame = (
+        nw.from_native(df)
+        .select(nw.col(*columns))
+        .to_polars()
+        .with_columns(dates.alias("__history_ns"))
+    )
     ends = {}
     for column in columns:
         latest = (
@@ -232,6 +252,7 @@ class FeatureGenerator(FeatureState):
         # Invalidate before invoking domain code: a failed fit cannot retain a
         # successful receipt from an earlier call in the same execution.
         self._feature_fit_receipt = None
+        df, was_lazy = collect_lazy_input(df)
         execution = FeatureFitExecution.current()
         observer = execution.observer if execution is not None else None
         try:
@@ -284,7 +305,7 @@ class FeatureGenerator(FeatureState):
             )
             if observer is not None:
                 observer.complete_fit(capture, self, result)
-            return result
+            return restore_lazy_output(result, was_lazy)
         except BaseException:
             # Publication-proof rejection/cancellation is a failed fit too.
             self._feature_fit_receipt = None
@@ -333,6 +354,7 @@ class FeatureGenerator(FeatureState):
             raise RuntimeError(
                 f"{type(self).__name__}: future_transform requires persisted successfully fitted state"
             )
+        df, was_lazy = collect_lazy_input(df)
         if self._feature_history_date_column is not None:
             dates = _history_dates(df, self._feature_history_date_column)
             first_date = dates.min()
@@ -379,7 +401,7 @@ class FeatureGenerator(FeatureState):
                 raise RuntimeError(
                     f"{type(self).__name__}: declared stateless feature learned state"
                 )
-            return result
+            return restore_lazy_output(result, was_lazy)
 
     @abstractmethod
     def _transform_future(self, df: IntoFrameT) -> IntoFrameT:

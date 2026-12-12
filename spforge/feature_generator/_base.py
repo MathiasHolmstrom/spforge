@@ -103,10 +103,6 @@ class LagGenerator(FeatureGenerator):
         df_native = nw.to_native(df)
         other_native = nw.to_native(other)
 
-        if isinstance(df_native, pl.LazyFrame) and isinstance(other_native, pl.DataFrame):
-            return nw.from_native(other_native.lazy())
-        if isinstance(df_native, pl.LazyFrame) and isinstance(other_native, pd.DataFrame):
-            return nw.from_native(pl.from_pandas(other_native).lazy())
         if isinstance(df_native, pd.DataFrame) and isinstance(other_native, pl.DataFrame):
             return nw.from_native(other_native.to_pandas())
         if isinstance(df_native, pl.DataFrame) and isinstance(other_native, pd.DataFrame):
@@ -120,13 +116,6 @@ class LagGenerator(FeatureGenerator):
         maintain_order: bool = False,
         keep: str = "any",
     ) -> IntoFrameT:
-        native = nw.to_native(df)
-        if isinstance(native, pl.LazyFrame):
-            if keep == "last":
-                return nw.from_native(
-                    native.collect().unique(subset=subset, maintain_order=True, keep="last")
-                )
-            return df.unique(subset=subset, keep=keep)
         return df.unique(subset=subset, maintain_order=maintain_order, keep=keep)
 
     def _prepare_join_frame(
@@ -248,11 +237,10 @@ class LagGenerator(FeatureGenerator):
         Forward-looking features symmetrically take the last event's value.
         """
         partition = [*self.granularity, self.column_names.start_date]
-        lazy_order = order_by if isinstance(df, nw.LazyFrame) else None
         return df.with_columns(
             [
                 (nw.col(column).last() if from_last else nw.col(column).first())
-                .over(partition, order_by=lazy_order)
+                .over(partition)
                 .alias(column)
                 for column in columns
             ]
@@ -306,8 +294,6 @@ class LagGenerator(FeatureGenerator):
         ):
             return None
         request = nw.from_native(df)
-        if isinstance(request, nw.LazyFrame):
-            request = request.collect()
         stored = nw.from_native(self._df)
         continued = nw.col(self.update_column).is_in(request[self.update_column].unique().to_list())
         if stored.filter(continued).is_empty():
@@ -386,8 +372,6 @@ class LagGenerator(FeatureGenerator):
         )
 
         original = df.select(ori_cols).sort("__row_index")
-        if isinstance(original, nw.LazyFrame):
-            return original.join(join_frame, on=join_cols, how="left").sort("__row_index")
         # Join only row identities and new features; carrying every preceding
         # pipeline output through each join repeatedly copies the wide table.
         matched = (
@@ -603,14 +587,6 @@ class LagGenerator(FeatureGenerator):
             narrow = self._add_opponent_features(narrow)
 
         narrow = narrow.sort("__row_index")
-        if isinstance(df, nw.LazyFrame):
-            return (
-                df.drop([c for c in self.features_out if c in df.columns])
-                .join(
-                    narrow.select(["__row_index", *self.features_out]), on="__row_index", how="left"
-                )
-                .sort("__row_index")
-            )
         return df.with_columns([narrow[column] for column in self.features_out])
 
     def reset(self) -> "LagGenerator":

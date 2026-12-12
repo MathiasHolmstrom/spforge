@@ -5,7 +5,6 @@ from time import perf_counter
 from typing import Any
 
 import narwhals.stable.v2 as nw
-import polars as pl
 from narwhals.typing import IntoFrameT
 
 from spforge.base_feature_generator import FeatureGenerator, StatelessFeatureGenerator
@@ -186,10 +185,7 @@ class FeatureGeneratorPipeline(FeatureGenerator):
                 )
         return df.group_by(group_cols).agg(aggs).sort(group_cols)
 
-    def _maybe_row_count(self, df: IntoFrameT) -> int | None:
-        native = nw.to_native(df)
-        if isinstance(native, pl.LazyFrame):
-            return None
+    def _maybe_row_count(self, df: IntoFrameT) -> int:
         return len(df)
 
     @nw.narwhalify
@@ -258,8 +254,6 @@ class FeatureGeneratorPipeline(FeatureGenerator):
             if update_only not in df.columns:
                 raise ValueError(f"update_only_column {update_only!r} is missing from the rows")
             native = df.to_native()
-            if isinstance(native, pl.LazyFrame):
-                native = native.select(update_only).collect()
             if native[update_only].null_count():
                 raise ValueError(f"update_only_column {update_only!r} has missing values")
 

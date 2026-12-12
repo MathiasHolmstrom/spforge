@@ -181,23 +181,19 @@ class RatingGenerator(FeatureGenerator):
         return self._suffix(str(RatingKnownFeatures.PLAYER_EXPECTED_PERFORMANCE))
 
     @staticmethod
-    def _to_polars_eager(df: Any) -> tuple[pl.DataFrame, bool]:
-        """Convert any narwhals/native frame to an eager pl.DataFrame.
+    def _as_polars(df: Any) -> pl.DataFrame:
+        """An eager frame of any backend as a pl.DataFrame.
 
-        Returns (eager_df, was_lazy) so callers can restore LazyFrame on output.
+        Internal code is eager-only: public entry points collect lazy input
+        once (``collect_lazy_input``), so a LazyFrame here is a broken contract.
         """
-        if isinstance(df, pl.LazyFrame):
-            return df.collect(), True
-        if isinstance(df, pl.DataFrame):
-            return df, False
-        # narwhals-wrapped frame
-        native = df.to_native() if hasattr(df, "to_native") else nw.to_native(df)
+        native = df if isinstance(df, (pl.DataFrame, pl.LazyFrame)) else nw.to_native(df)
         if isinstance(native, pl.LazyFrame):
-            return native.collect(), True
+            raise TypeError("Rating internals are eager-only; collect at the public entry point")
         if isinstance(native, pl.DataFrame):
-            return native, False
+            return native
         # pandas / other backend — convert to polars
-        return nw.from_native(native).to_polars().to_native(), False
+        return nw.from_native(native).to_polars().to_native()
 
     @to_polars
     @nw.narwhalify
@@ -206,7 +202,7 @@ class RatingGenerator(FeatureGenerator):
         df: IntoFrameT,
         column_names: ColumnNames | None = None,
     ) -> DataFrame | IntoFrameT:
-        pl_df, was_lazy = self._to_polars_eager(df)
+        pl_df = self._as_polars(df)
         df = nw.from_native(pl_df)
 
         if not self.performance_manager:
@@ -264,7 +260,7 @@ class RatingGenerator(FeatureGenerator):
 
         pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
         result = self._historical_transform(pl_df)
-        return result.lazy() if was_lazy else result
+        return result
 
     @to_polars
     @nw.narwhalify
@@ -274,9 +270,9 @@ class RatingGenerator(FeatureGenerator):
         - use existing ratings to compute pre-match ratings/features
         - do NOT update ratings
         """
-        pl_df, was_lazy = self._to_polars_eager(df)
+        pl_df = self._as_polars(df)
         result = self._future_transform(pl_df)
-        return result.lazy() if was_lazy else result
+        return result
 
     @abstractmethod
     def _future_transform(self, df: pl.DataFrame):
