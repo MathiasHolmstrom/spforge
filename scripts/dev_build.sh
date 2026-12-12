@@ -8,7 +8,6 @@
 # origin dev/NAME. No check runs: the commit is plumbing (no commit hooks),
 # and the dev/* push skips hooks, so a checkout on an old base (the
 # monorepo's pin) never runs its old, slow push hook; CI ignores dev/*.
-# Only dev/* is pushed this way: every other push runs its hooks.
 # Prints the dev commit, which a monorepo staged run installs with
 #     deploy/aws/candidate.py run nba --spforge dev/NAME ...
 # (candidate.py --spforge PATH runs this script, from origin/main, on PATH.)

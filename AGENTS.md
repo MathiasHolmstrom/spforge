@@ -124,13 +124,12 @@ and put steals 7% low.
 
 - Preserve unrelated work in the checkout. Create or switch branches only when
   the user asks for a commit, PR, or isolated branch workflow.
-- Run the focused tests of what you change while developing. A `git push`
-  runs only the seconds-fast `invariant-tests-pre-push` hook (future/history
-  parity, saved-state compatibility, known-answer fits); never skip it with
-  `--no-verify`, except the `dev/*` push of a dev build below. The full suite
-  runs on the exact commit a monorepo pin moves to (its Spot run,
-  `pinned-spforge-suite`; a failure refuses the ship). GitHub Actions jobs do
-  not start, so CI is no gate. Never run the full suite locally before a push.
+- Run the focused tests of what you change while developing. Local hooks
+  hold only checks that take seconds (ruff, vulture); no test suite runs on
+  `git push`, since numba compiles its kernels again in every fresh worktree.
+  The full suite runs on the exact commit a monorepo pin moves to (its Spot
+  run, `pinned-spforge-suite`; a failure refuses the ship). GitHub Actions
+  jobs do not start, so CI is no gate. Never run the full suite locally.
 - Try an unverified change as an unchecked dev build first; run the full
   checks only on the version you keep. Any spforge change whose effect on a
   model is not yet shown starts as a dev build: `scripts/dev_build.sh NAME`
@@ -143,8 +142,8 @@ and put steals 7% low.
   monorepo's update-spforge skill has the full route. A dev build never
   becomes a release: monorepo main refuses a pin that is not on spforge main,
   and promotion refuses a run that installed one. Once a dev-build run has
-  shown the change is good, push it to main the checked way (pre-push hook,
-  version bump) and pin that release. When it leads nowhere, remove it with
+  shown the change is good, push it to main the checked way (version
+  bump, saved-state record) and pin that release. When it leads nowhere, remove it with
   `~/bin/agent_cleanup dev-build --repo ~/code/player-performance-ratings NAME`
   (it keeps a bundle as evidence); never delete `dev/*` by hand.
 - Base a dev build on the commit the monorepo pins

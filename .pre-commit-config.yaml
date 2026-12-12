@@ -15,22 +15,7 @@ repos:
         additional_dependencies: [vulture==2.11]
         types: [python]
 
-      # Seconds, not minutes: only the invariants that most often break
-      # (future inference equals history; saved fitted state keeps loading;
-      # a fit recovers every known term and publishes what it fit). The full
-      # suite runs on the exact commit a monorepo pin moves to (that commit's
-      # Spot run, hook pinned-spforge-suite, refuses the ship on a failure),
-      # never as a local wait. GitHub Actions jobs do not start, so CI is no gate.
-      # Runs in the primary checkout's .venv (the parent of git's common
-      # directory), so it works from any worktree; `python -m` and pytest's
-      # `pythonpath` import the checkout being pushed.
-      # A push to refs/heads/dev/* (a dev build, scripts/dev_build.sh) is an
-      # unchecked experiment: this hook exits at once, so it publishes in
-      # seconds. A dev build is never a release; the version you keep goes to
-      # main through this hook and the pin's Spot run.
-      - id: invariant-tests-pre-push
-        name: invariant tests (pre-push; full suite at the monorepo pin)
-        entry: bash -c 'case "$PRE_COMMIT_REMOTE_BRANCH" in refs/heads/dev/*) exit 0;; esac; exec "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.venv/bin/python" -m pytest -q -p no:cacheprovider tests/test_future_history_parity.py tests/test_saved_state_compatibility.py tests/ratings/test_fit_known_answer.py'
-        language: system
-        pass_filenames: false
-        stages: [pre-push]
+# No local test hook: a cold numba cache (every fresh worktree compiles its
+# kernels again) makes any rating test take minutes on a busy host. The full
+# suite runs on the exact commit a monorepo pin moves to (that commit's Spot
+# run, hook pinned-spforge-suite, refuses the ship on a failure).
