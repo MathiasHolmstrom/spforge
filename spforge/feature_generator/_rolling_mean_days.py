@@ -3,7 +3,6 @@ import pandas as pd
 from narwhals.typing import IntoFrameT
 
 from spforge.data_structures import ColumnNames
-from spforge.exact_reduce import exact_group_agg, exact_over
 from spforge.feature_generator._base import LagGenerator
 from spforge.feature_generator._utils import (
     future_lag_transformations_wrapper,
@@ -241,45 +240,60 @@ class RollingMeanDaysTransformer(LagGenerator):
                     .alias(denominator)
                 )
                 metrics.append(denominator)
-        df = df.with_columns(expressions)
-        day_keys = [self.date_column, *self.granularity]
-        if self.exact_group_reductions:
-            daily = exact_group_agg(df, day_keys, dict.fromkeys(metrics, "sum"))
-        else:
-            daily = df.group_by(day_keys).agg(
-                [nw.col(metric).sum().alias(metric) for metric in metrics]
-            )
-        daily = daily.sort([*self.granularity, self.date_column])
+        daily = (
+            df.with_columns(expressions)
+            .group_by([self.date_column, *self.granularity])
+            .agg([nw.col(metric).sum().alias(metric) for metric in metrics])
+            .sort([*self.granularity, self.date_column])
+        )
         daily = daily.with_columns(
             [
                 nw.col(metric).cum_sum().over(self.granularity).alias(f"__cum{metric}")
                 for metric in metrics
             ]
         )
-        if self.exact_group_reductions:
-            totals_over = [
-                series.alias(f"__total{metric}")
-                for metric, series in exact_over(
-                    daily, self.granularity, dict.fromkeys(metrics, "sum")
-                ).items()
-            ]
-        else:
-            totals_over = [
-                nw.col(metric).sum().over(self.granularity).alias(f"__total{metric}")
-                for metric in metrics
-            ]
         daily = daily.with_columns(
             [
                 (nw.col(f"__cum{metric}") - nw.col(metric)).alias(f"__prev{metric}")
                 for metric in metrics
             ]
-            + totals_over
+            + [
+                nw.col(metric).sum().over(self.granularity).alias(f"__total{metric}")
+                for metric in metrics
+            ]
         )
+        if self.exact_group_reductions:
+            daily = self._exact_daily(df.with_columns(expressions), metrics)
         state = daily.select(
             [self.date_column, *self.granularity, *[f"__prev{m}" for m in metrics]]
         )
         totals = daily.select([*self.granularity, *[f"__total{m}" for m in metrics]]).unique()
         return state, totals
+
+    def _exact_daily(self, df: IntoFrameT, metrics: list[str]) -> IntoFrameT:
+        """The day sums, their running sums before each day and each entity's totals, exact
+        (``exact_group_reductions``)."""
+        from spforge.utils import exact_group_agg  # noqa: PLC0415
+
+        daily = exact_group_agg(
+            df, [self.date_column, *self.granularity], dict.fromkeys(metrics, "sum")
+        ).sort([*self.granularity, self.date_column])
+        daily = daily.with_columns(
+            [
+                nw.col(metric).cum_sum().over(self.granularity).alias(f"__cum{metric}")
+                for metric in metrics
+            ]
+        )
+        from spforge.utils import exact_over  # noqa: PLC0415
+
+        totals = exact_over(daily, self.granularity, dict.fromkeys(metrics, "sum"))
+        return daily.with_columns(
+            [
+                (nw.col(f"__cum{metric}") - nw.col(metric)).alias(f"__prev{metric}")
+                for metric in metrics
+            ]
+            + [totals[metric].alias(f"__total{metric}") for metric in metrics]
+        )
 
     def _query_day_window(
         self, df: IntoFrameT, state: IntoFrameT, totals: IntoFrameT
@@ -409,14 +423,25 @@ class RollingMeanDaysTransformer(LagGenerator):
         team = self.column_names.team_id
         identity = list(dict.fromkeys([*(self.unique_constraint or ()), *context, team]))
         participants = df.select([*identity, *self._entity_features_out]).unique()
-        opponent = self._group_means(
-            participants, [*context, team], self._entity_features_out
-        ).rename(
-            {
-                team: "__opponent_team_id",
-                **{feature: f"{feature}_opponent" for feature in self._entity_features_out},
-            }
+        opponent = (
+            participants.group_by([*context, team])
+            .agg(nw.col(self._entity_features_out).mean())
+            .rename(
+                {
+                    team: "__opponent_team_id",
+                    **{feature: f"{feature}_opponent" for feature in self._entity_features_out},
+                }
+            )
         )
+        if self.exact_group_reductions:
+            opponent = self._exact_group_means(
+                participants, [*context, team], self._entity_features_out
+            ).rename(
+                {
+                    team: "__opponent_team_id",
+                    **{feature: f"{feature}_opponent" for feature in self._entity_features_out},
+                }
+            )
         opponent_rows = (
             df.select(["__row_index", *context, team])
             .join(opponent, on=context, how="left")

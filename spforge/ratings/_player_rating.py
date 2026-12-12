@@ -115,8 +115,11 @@ from spforge.ratings.utils import (
     add_player_opponent_mean_projected,
     add_rating_difference_projected,
     add_rating_mean_projected,
+    add_rating_mean_projected_exact,
     add_team_rating,
+    add_team_rating_exact,
     add_team_rating_projected,
+    add_team_rating_projected_exact,
 )
 from spforge.saved_state import FromDefault
 
@@ -717,7 +720,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         defense_context_side: str = "own",
         defense_prediction_uses_observed_team_mixture: bool = False,
         defense_weighted_team_rating: bool = False,
-        exact_group_reductions: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
         confidence_days_ago_multiplier: float = 0.06,
@@ -778,6 +780,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         defense_performance_manager: PerformanceManager | None = None,
         defense_lower_is_better: bool = False,
         extra_granularity: list[str] | None = None,
+        exact_group_reductions: bool = False,
         **kwargs: Any,
     ):
         super().__init__(
@@ -976,7 +979,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # defensive participation instead of by their projected offense usage.
         self.defense_weighted_team_rating = bool(defense_weighted_team_rating)
         # Team and match rating means (features out) are correctly rounded and
-        # independent of row order (spforge.exact_reduce). Off: the engine's own.
+        # independent of row order (spforge.utils). Off: the engine's own.
         self.exact_group_reductions = bool(exact_group_reductions)
         if (
             self.defense_weighted_team_rating
@@ -2438,8 +2441,15 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 player_rating_col=self.PLAYER_OFF_RATING_COL,
                 team_rating_out=self.TEAM_OFF_RATING_PROJ_COL,
                 extra_granularity=extra_granularity,
-                exact=getattr(self, "exact_group_reductions", False),
             )
+            if getattr(self, "exact_group_reductions", False):
+                df = add_team_rating_projected_exact(
+                    df=df,
+                    column_names=cn,
+                    player_rating_col=self.PLAYER_OFF_RATING_COL,
+                    team_rating_out=self.TEAM_OFF_RATING_PROJ_COL,
+                    extra_granularity=extra_granularity,
+                )
 
         if (
             self.TEAM_DEF_RATING_PROJ_COL in cols_to_add
@@ -2455,7 +2465,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 player_rating_col=self.PLAYER_DEF_RATING_COL,
                 team_rating_out=self.TEAM_DEF_RATING_PROJ_COL,
                 extra_granularity=extra_granularity,
-                exact=getattr(self, "exact_group_reductions", False),
                 projected_weight_col=(
                     _SCALED_PDPW
                     if _SCALED_PDPW in df.columns
@@ -2464,6 +2473,21 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 if self.defense_weighted_team_rating
                 else None,
             )
+            if getattr(self, "exact_group_reductions", False):
+                df = add_team_rating_projected_exact(
+                    df=df,
+                    column_names=cn,
+                    player_rating_col=self.PLAYER_DEF_RATING_COL,
+                    team_rating_out=self.TEAM_DEF_RATING_PROJ_COL,
+                    extra_granularity=extra_granularity,
+                    projected_weight_col=(
+                        _SCALED_PDPW
+                        if _SCALED_PDPW in df.columns
+                        else cn.projected_defense_participation_weight
+                    )
+                    if self.defense_weighted_team_rating
+                    else None,
+                )
 
         if self.OPP_OFF_RATING_PROJ_COL in cols_to_add:
             df = add_opp_team_rating(
@@ -2530,8 +2554,15 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 player_rating_col=self.PLAYER_OFF_RATING_COL,
                 team_rating_out=self.TEAM_RATING_COL,
                 extra_granularity=extra_granularity,
-                exact=getattr(self, "exact_group_reductions", False),
             )
+            if getattr(self, "exact_group_reductions", False):
+                df = add_team_rating_exact(
+                    df=df,
+                    column_names=cn,
+                    player_rating_col=self.PLAYER_OFF_RATING_COL,
+                    team_rating_out=self.TEAM_RATING_COL,
+                    extra_granularity=extra_granularity,
+                )
 
         if self.OPP_RATING_COL in cols_to_add or self.DIFF_COL in cols_to_add:
             df = add_opp_team_rating(
@@ -2557,8 +2588,15 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 player_rating_col=self.PLAYER_OFF_RATING_COL,
                 rating_mean_out=self.MEAN_PROJ_COL,
                 extra_granularity=extra_granularity,
-                exact=getattr(self, "exact_group_reductions", False),
             )
+            if getattr(self, "exact_group_reductions", False):
+                df = add_rating_mean_projected_exact(
+                    df=df,
+                    column_names=cn,
+                    player_rating_col=self.PLAYER_OFF_RATING_COL,
+                    rating_mean_out=self.MEAN_PROJ_COL,
+                    extra_granularity=extra_granularity,
+                )
 
         if self.PLAYER_OPP_MEAN_PROJ_COL in cols_to_add:
             df = add_player_opponent_mean_projected(
@@ -2577,8 +2615,15 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                     player_rating_col=self.PLAYER_OFF_RATING_COL,
                     team_rating_out=self.TEAM_RATING_COL,
                     extra_granularity=extra_granularity,
-                    exact=getattr(self, "exact_group_reductions", False),
                 )
+                if getattr(self, "exact_group_reductions", False):
+                    df = add_team_rating_exact(
+                        df=df,
+                        column_names=cn,
+                        player_rating_col=self.PLAYER_OFF_RATING_COL,
+                        team_rating_out=self.TEAM_RATING_COL,
+                        extra_granularity=extra_granularity,
+                    )
             if self.OPP_RATING_COL not in df.columns:
                 df = add_opp_team_rating(
                     df=df,
@@ -2893,7 +2938,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         defense_context_side: str = "own",
         defense_prediction_uses_observed_team_mixture: bool = False,
         defense_weighted_team_rating: bool = False,
-        exact_group_reductions: bool = False,
         rating_change_multiplier_offense: float | None = None,
         rating_change_multiplier_defense: float | None = None,
         confidence_days_ago_multiplier: float = 0.06,
@@ -2999,6 +3043,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         opponent_context_entity_2_max_weight: float | None = None,
         opponent_context_entity_2_reversion_retention: float | None = None,
         rating_reversion_team_shrink: float = 0.0,
+        exact_group_reductions: bool = False,
         **kwargs: Any,
     ):
         # Fixed context terms (a coefficient on a row column that is not in
@@ -3040,7 +3085,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             defense_context_side=defense_context_side,
             defense_prediction_uses_observed_team_mixture=defense_prediction_uses_observed_team_mixture,
             defense_weighted_team_rating=defense_weighted_team_rating,
-            exact_group_reductions=exact_group_reductions,
             rating_change_multiplier_offense=required_update_multiplier(
                 rating_change_multiplier_offense, "rating_change_multiplier_offense"
             ),
@@ -3092,6 +3136,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             extra_granularity=extra_granularity,
             **kwargs,
         )
+        self.exact_group_reductions = exact_group_reductions
 
         predictor_params = {
             name: kwargs[name]

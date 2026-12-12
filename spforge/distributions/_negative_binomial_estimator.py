@@ -11,7 +11,6 @@ from sklearn.base import BaseEstimator
 from sklearn.preprocessing import StandardScaler
 
 from spforge.data_structures import ColumnNames
-from spforge.exact_reduce import exact_group_agg
 from spforge.feature_generator._rolling_window import RollingWindowTransformer
 
 
@@ -53,7 +52,7 @@ class NegativeBinomialEstimator(BaseEstimator):
         exact_group_reductions: bool = False,
     ):
         """``exact_group_reductions``: group means are correctly rounded and independent of row order, and
-        groups are ordered by their keys (``spforge.exact_reduce``), so the same rows fit the same ``r``.
+        groups are ordered by their keys (``spforge.utils``), so the same rows fit the same ``r``.
         Default False (the dataframe engine's own reductions and group order)."""
         self.exact_group_reductions = exact_group_reductions
         self.point_estimate_pred_column = point_estimate_pred_column
@@ -193,12 +192,21 @@ class NegativeBinomialEstimator(BaseEstimator):
                         and column not in group_columns
                     ):
                         group_columns.append(column)
-            positive_predicted_rows = self._group_means(
-                positive_predicted_rows,
-                group_columns,
-                [self.point_estimate_pred_column, self.target],
-                self.column_names.start_date,
+            if getattr(self, "exact_group_reductions", False):
+                exact_rows = self._exact_group_means(
+                    positive_predicted_rows,
+                    group_columns,
+                    [self.point_estimate_pred_column, self.target],
+                    self.column_names.start_date,
+                )
+            positive_predicted_rows = positive_predicted_rows.group_by(group_columns).agg(
+                [
+                    nw.col([self.point_estimate_pred_column, self.target]).mean(),
+                    nw.col(self.column_names.start_date).median(),
+                ]
             )
+            if getattr(self, "exact_group_reductions", False):
+                positive_predicted_rows = exact_rows
         result = minimize(
             neg_binom_log_likelihood,
             x0=np.array([1.0]),
@@ -417,13 +425,14 @@ class NegativeBinomialEstimator(BaseEstimator):
             prob_col = "__target_probabilities"
             return self._add_probabilities(df=df).select([*input_cols, prob_col])
 
-    def _group_means(
+    def _exact_group_means(
         self, df: IntoFrameT, keys: list[str], means: list[str], median: str
     ) -> IntoFrameT:
-        """Per ``keys`` group: each of ``means``' mean and ``median``'s median."""
-        if not getattr(self, "exact_group_reductions", False):
-            return df.group_by(keys).agg([nw.col(means).mean(), nw.col(median).median()])
+        """Per ``keys`` group: each of ``means``' exact mean and ``median``'s median, groups ordered by their keys
+        (``exact_group_reductions``)."""
         medians = df.group_by(keys).agg(nw.col(median).median())
+        from spforge.utils import exact_group_agg  # noqa: PLC0415
+
         return (
             exact_group_agg(df, keys, dict.fromkeys(means, "mean"))
             .join(medians, on=keys, how="left")
@@ -457,7 +466,7 @@ class NegativeBinomialEstimator(BaseEstimator):
                 )
             )
             means = [self.point_estimate_pred_column, *([self.target] if is_train else [])]
-            return self._group_means(df, keys, means, self.column_names.start_date).sort(
+            return self._exact_group_means(df, keys, means, self.column_names.start_date).sort(
                 [self.column_names.start_date, *keys]
             )
         return (
@@ -529,18 +538,17 @@ class NegativeBinomialEstimator(BaseEstimator):
                     )
                 )
 
+            pred_grp = df.group_by(self.predict_granularity).agg(
+                [
+                    nw.col("__predicted_r").mean().alias("__predicted_r"),
+                    nw.col(self.point_estimate_pred_column)
+                    .median()
+                    .alias(self.point_estimate_pred_column),
+                ]
+            )
             if getattr(self, "exact_group_reductions", False):
-                pred_grp = self._group_means(
+                pred_grp = self._exact_group_means(
                     df, self.predict_granularity, ["__predicted_r"], self.point_estimate_pred_column
-                )
-            else:
-                pred_grp = df.group_by(self.predict_granularity).agg(
-                    [
-                        nw.col("__predicted_r").mean().alias("__predicted_r"),
-                        nw.col(self.point_estimate_pred_column)
-                        .median()
-                        .alias(self.point_estimate_pred_column),
-                    ]
                 )
 
         else:

@@ -5,8 +5,6 @@ import numpy as np
 from narwhals.typing import IntoFrameT
 from sklearn.base import BaseEstimator, TransformerMixin
 
-from spforge.exact_reduce import exact_group_agg
-
 
 class GroupByReducer(BaseEstimator, TransformerMixin):
     def __init__(
@@ -16,7 +14,7 @@ class GroupByReducer(BaseEstimator, TransformerMixin):
         exact_group_reductions: bool = False,
     ):
         """``exact_group_reductions``: group sums and means are correctly rounded and independent of row order
-        (``spforge.exact_reduce``), and groups come out ordered by their keys. Default False."""
+        (``spforge.utils.exact_group_agg``), and groups come out ordered by their keys. Default False."""
         self.granularity = granularity
         self.aggregation_weight = aggregation_weight
         self.exact_group_reductions = exact_group_reductions
@@ -41,8 +39,6 @@ class GroupByReducer(BaseEstimator, TransformerMixin):
         other_cols = [c for c in non_keys if c not in num_cols]
 
         aggs: list[nw.Expr] = []
-        staged: list[nw.Expr] = []
-        reductions: dict[str, str] = {}
 
         # Backwards compatibility: old pickled objects may not have aggregation_weight
         weight_col = getattr(self, "aggregation_weight", None)
@@ -51,30 +47,21 @@ class GroupByReducer(BaseEstimator, TransformerMixin):
         for c in num_cols:
             if c == weight_col:
                 aggs.append(nw.col(c).sum().alias(c))
-                reductions[c] = "sum"
             elif has_weight:
                 aggs.append((nw.col(c) * nw.col(weight_col)).sum().alias(f"__{c}_weighted_sum"))
                 aggs.append(nw.col(c).mean().alias(f"__{c}_fallback"))
-                staged.append((nw.col(c) * nw.col(weight_col)).alias(f"__{c}_weighted_sum"))
-                staged.append(nw.col(c).alias(f"__{c}_fallback"))
-                reductions.update({f"__{c}_weighted_sum": "sum", f"__{c}_fallback": "mean"})
             else:
                 aggs.append(nw.col(c).mean().alias(c))
-                reductions[c] = "mean"
 
         for c in other_cols:
             aggs.append(nw.col(c).first().alias(c))
-            reductions[c] = "first"
 
         if has_weight:
             aggs.append(nw.col(weight_col).sum().alias("__weight_sum"))
-            staged.append(nw.col(weight_col).alias("__weight_sum"))
-            reductions["__weight_sum"] = "sum"
 
+        out = df.group_by(keys).agg(aggs)
         if getattr(self, "exact_group_reductions", False):
-            out = exact_group_agg(df.with_columns(staged), keys, reductions)
-        else:
-            out = df.group_by(keys).agg(aggs)
+            out = self._exact_grouped(df, keys, num_cols, other_cols, weight_col, has_weight)
 
         if has_weight:
             weighted_cols = [c for c in num_cols if c != weight_col]
@@ -121,14 +108,12 @@ class GroupByReducer(BaseEstimator, TransformerMixin):
         if sample_weight is not None:
             agg_exprs.append(nw.col("__sw").sum().alias("__sw"))
 
+        out = df.group_by(keys).agg(agg_exprs)
         if getattr(self, "exact_group_reductions", False):
-            out = exact_group_agg(
-                df,
-                keys,
-                {"__y": "first", **({"__sw": "sum"} if sample_weight is not None else {})},
-            )
-        else:
-            out = df.group_by(keys).agg(agg_exprs)
+            sums = {"__sw": "sum"} if sample_weight is not None else {}
+            from spforge.utils import exact_group_agg  # noqa: PLC0415
+
+            out = exact_group_agg(df, keys, {"__y": "first", **sums})
 
         y_out = out["__y"].to_numpy()
 
@@ -137,6 +122,27 @@ class GroupByReducer(BaseEstimator, TransformerMixin):
 
         sw_out = out["__sw"].to_numpy()
         return y_out, sw_out
+
+    def _exact_grouped(self, df, keys, num_cols, other_cols, weight_col, has_weight):
+        staged: list[nw.Expr] = []
+        reductions: dict[str, str] = {}
+        for c in num_cols:
+            if c == weight_col:
+                reductions[c] = "sum"
+            elif has_weight:
+                staged.append((nw.col(c) * nw.col(weight_col)).alias(f"__{c}_weighted_sum"))
+                staged.append(nw.col(c).alias(f"__{c}_fallback"))
+                reductions.update({f"__{c}_weighted_sum": "sum", f"__{c}_fallback": "mean"})
+            else:
+                reductions[c] = "mean"
+        for c in other_cols:
+            reductions[c] = "first"
+        if has_weight:
+            staged.append(nw.col(weight_col).alias("__weight_sum"))
+            reductions["__weight_sum"] = "sum"
+        from spforge.utils import exact_group_agg  # noqa: PLC0415
+
+        return exact_group_agg(df.with_columns(staged), keys, reductions)
 
 
 class ConvertDataFrameToCategoricalTransformer(BaseEstimator, TransformerMixin):

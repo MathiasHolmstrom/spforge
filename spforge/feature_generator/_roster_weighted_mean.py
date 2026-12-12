@@ -16,7 +16,6 @@ from typing import Literal
 import polars as pl
 
 from spforge.base_feature_generator import StatelessFeatureGenerator
-from spforge.exact_reduce import exact_sums_by, with_exact_sums_over
 from spforge.feature_generator._polars_native import polars_native
 from spforge.serving_contract import FeatureGeneratorServingContract
 
@@ -44,23 +43,24 @@ def teammate_weighted_means(
     Without ``include_player`` the row's own player is left out; a player whose group-mates carry no weight reads
     the whole group's value. A group with no weight stays null.
     """
+    if exact_group_reductions:
+        return _exact_teammate_weighted_means(
+            df,
+            columns=columns,
+            weight_column=weight_column,
+            group_columns=group_columns,
+            include_player=include_player,
+        )
     means = []
-    exact_sums = {}
-    for index, (source, output) in enumerate(columns.items()):
+    for source, output in columns.items():
         known = _known(source)
         # fill-zero: a player without a weight adds nothing to his group-mates' mean.
         weight = (
             pl.when(known).then(pl.col(weight_column).fill_null(0.0).clip(0.0, None)).otherwise(0.0)
         )
         mass = pl.when(known).then(weight * pl.col(source)).otherwise(0.0)
-        if exact_group_reductions:
-            exact_sums[f"__group_weight{index}"] = weight
-            exact_sums[f"__group_mass{index}"] = mass
-            group_weight = pl.col(f"__group_weight{index}")
-            group_mass = pl.col(f"__group_mass{index}")
-        else:
-            group_weight = weight.sum().over(group_columns)
-            group_mass = mass.sum().over(group_columns)
+        group_weight = weight.sum().over(group_columns)
+        group_mass = mass.sum().over(group_columns)
         if include_player:
             means.append(
                 pl.when(group_weight > 0)
@@ -78,25 +78,57 @@ def teammate_weighted_means(
             .otherwise(None)
             .alias(output)
         )
-    if exact_group_reductions:
-        return (
-            with_exact_sums_over(df, group_columns, exact_sums)
-            .with_columns(means)
-            .drop(list(exact_sums))
-        )
     return df.with_columns(means)
 
 
-def _side_means(
+def _exact_teammate_weighted_means(
     df: pl.DataFrame,
-    keys: list[str],
+    *,
     columns: Mapping[str, str],
     weight_column: str,
-    exact_group_reductions: bool,
+    group_columns: list[str],
+    include_player: bool,
 ) -> pl.DataFrame:
-    """One row per ``keys`` group: each source's weighted mean over its known values."""
-    if not exact_group_reductions:
-        return df.group_by(keys).agg(_side_aggregates(columns, weight_column))
+    """``teammate_weighted_means`` over exact group sums (``exact_group_reductions``)."""
+    means = []
+    sums = {}
+    for index, (source, output) in enumerate(columns.items()):
+        known = _known(source)
+        # fill-zero: a player without a weight adds nothing to his group-mates' mean.
+        weight = (
+            pl.when(known).then(pl.col(weight_column).fill_null(0.0).clip(0.0, None)).otherwise(0.0)
+        )
+        mass = pl.when(known).then(weight * pl.col(source)).otherwise(0.0)
+        sums[f"__group_weight{index}"] = weight
+        sums[f"__group_mass{index}"] = mass
+        group_weight = pl.col(f"__group_weight{index}")
+        group_mass = pl.col(f"__group_mass{index}")
+        if include_player:
+            means.append(
+                pl.when(group_weight > 0)
+                .then(group_mass / group_weight)
+                .otherwise(None)
+                .alias(output)
+            )
+            continue
+        mates_weight = group_weight - weight
+        means.append(
+            pl.when(mates_weight > 0)
+            .then((group_mass - mass) / mates_weight)
+            .when(group_weight > 0)
+            .then(group_mass / group_weight)
+            .otherwise(None)
+            .alias(output)
+        )
+    from spforge.utils import with_exact_sums_over  # noqa: PLC0415
+
+    return with_exact_sums_over(df, group_columns, sums).with_columns(means).drop(list(sums))
+
+
+def _exact_side_means(
+    df: pl.DataFrame, keys: list[str], columns: Mapping[str, str], weight_column: str
+) -> pl.DataFrame:
+    """One row per ``keys`` group: ``_side_aggregates`` over exact sums (``exact_group_reductions``)."""
     # fill-zero: a player without a weight adds nothing to his side's mean.
     weight = pl.col(weight_column).fill_null(0.0).clip(0.0, None)
     sums = {}
@@ -104,6 +136,8 @@ def _side_means(
         known = _known(source)
         sums[f"__side_weight{index}"] = pl.when(known).then(weight).otherwise(0.0)
         sums[f"__side_mass{index}"] = pl.when(known).then(weight * pl.col(source)).otherwise(0.0)
+    from spforge.utils import exact_sums_by  # noqa: PLC0415
+
     return exact_sums_by(df, keys, sums).select(
         *keys,
         *(
@@ -142,9 +176,15 @@ def opponent_weighted_means(
     """For each ``source -> output``: the opposing team's ``weight_column``-weighted mean of ``source``, joined to
     every row of the team; null where the opponent has no player with weight and a finite value."""
     other = f"_opponent_{team_column}"
-    team = _side_means(
-        df, [match_column, team_column], columns, weight_column, exact_group_reductions
-    ).rename({team_column: other})
+    team = (
+        df.group_by(match_column, team_column)
+        .agg(_side_aggregates(columns, weight_column))
+        .rename({team_column: other})
+    )
+    if exact_group_reductions:
+        team = _exact_side_means(df, [match_column, team_column], columns, weight_column).rename(
+            {team_column: other}
+        )
     opponents = (
         df.select(match_column, team_column)
         .unique()
@@ -171,13 +211,15 @@ def opponent_role_weighted_means(
     row's ``role_column`` value, else (no such player with weight and a finite value) the opposing team's whole
     mean, so the output is null only where ``opponent_weighted_means`` is."""
     other = f"_opponent_{team_column}"
-    role = _side_means(
-        df,
-        [match_column, team_column, role_column],
-        columns,
-        weight_column,
-        exact_group_reductions,
-    ).rename({team_column: other})
+    role = (
+        df.group_by(match_column, team_column, role_column)
+        .agg(_side_aggregates(columns, weight_column))
+        .rename({team_column: other})
+    )
+    if exact_group_reductions:
+        role = _exact_side_means(
+            df, [match_column, team_column, role_column], columns, weight_column
+        ).rename({team_column: other})
     same_role = (
         df.select(match_column, team_column, role_column)
         .unique()
@@ -235,7 +277,7 @@ class RosterWeightedMean(StatelessFeatureGenerator):
         exact_group_reductions: bool = False,
     ) -> None:
         """``exact_group_reductions``: group sums are correctly rounded and independent of row order
-        (``spforge.exact_reduce``), so the same rows give bit-identical output. Default False."""
+        (``spforge.utils``), so the same rows give bit-identical output. Default False."""
         if side not in SIDES:
             raise ValueError(f"side must be one of {SIDES}, not {side!r}")
         if (side == "opponent_role") != (role_column is not None):
@@ -302,11 +344,9 @@ class RosterWeightedMean(StatelessFeatureGenerator):
             return df.with_columns(pl.lit(None, dtype=pl.Float64).alias(name) for name in outputs)
         if missing := sorted((self._keys | set(self.columns)) - set(df.columns)):
             raise ValueError(f"{type(self).__name__} ({self.side}) requires columns: {missing}")
-        keys = {
-            "weight_column": self.weight_column,
-            "columns": self.columns,
-            "exact_group_reductions": self.exact_group_reductions,
-        }
+        keys = {"weight_column": self.weight_column, "columns": self.columns}
+        if getattr(self, "exact_group_reductions", False):
+            keys["exact_group_reductions"] = True
         if self.side in ("teammates", "team"):
             result = teammate_weighted_means(
                 df,

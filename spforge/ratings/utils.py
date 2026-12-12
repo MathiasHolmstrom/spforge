@@ -2,7 +2,6 @@ import numpy as np
 import polars as pl
 
 from spforge.data_structures import ColumnNames
-from spforge.exact_reduce import exact_over, with_exact_sums_over
 
 # Polars 2.0 removed casting a string to a datetime (str.to_datetime parses it); 1.x keeps its cast.
 POLARS_2 = int(pl.__version__.split(".", 1)[0]) >= 2
@@ -31,16 +30,11 @@ def add_team_rating(
     player_rating_col: str,
     team_rating_out: str,
     extra_granularity: list[str] | None = None,
-    exact: bool = False,
 ) -> pl.DataFrame:
-    """``exact``: the team mean is correctly rounded and independent of row order (spforge.exact_reduce)."""
     mid = column_names.match_id
     tid = column_names.team_id
     extra_cols = [c for c in (extra_granularity or []) if c in df.columns]
     group_cols = [mid, tid, *extra_cols]
-
-    if exact:
-        return _exact_mean_over(df, group_cols, player_rating_col, team_rating_out)
 
     if len(df) < _NUMPY_THRESHOLD:
         mid_vals = df[mid].to_list()
@@ -92,9 +86,7 @@ def add_team_rating_projected(
     team_rating_out: str,
     extra_granularity: list[str] | None = None,
     projected_weight_col: str | None = None,
-    exact: bool = False,
 ) -> pl.DataFrame:
-    """``exact``: the weighted team mean's sums are correctly rounded and independent of row order."""
     mid = column_names.match_id
     tid = column_names.team_id
     ppw = column_names.projected_participation_weight
@@ -107,10 +99,6 @@ def add_team_rating_projected(
     weight_col = projected_weight_col or (_SCALED_PPW if _SCALED_PPW in df.columns else ppw)
 
     if weight_col and weight_col in df.columns:
-        if exact:
-            return _exact_weighted_mean_over(
-                df, group_cols, weight_col, player_rating_col, team_rating_out
-            )
         if len(df) < _NUMPY_THRESHOLD:
             mid_vals = df[mid].to_list()
             tid_vals = df[tid].to_list()
@@ -145,28 +133,6 @@ def add_team_rating_projected(
         player_rating_col=player_rating_col,
         team_rating_out=team_rating_out,
         extra_granularity=extra_granularity,
-        exact=exact,
-    )
-
-
-def _exact_mean_over(
-    df: pl.DataFrame, group_cols: list[str], column: str, out: str
-) -> pl.DataFrame:
-    mean = exact_over(df, group_cols, {column: "mean"})[column]
-    return df.with_columns(mean.to_native().alias(out))
-
-
-def _exact_weighted_mean_over(
-    df: pl.DataFrame, group_cols: list[str], weight_col: str, column: str, out: str
-) -> pl.DataFrame:
-    sums = {
-        "__exact_weighted": pl.col(weight_col) * pl.col(column),
-        "__exact_weight": pl.col(weight_col),
-    }
-    return (
-        with_exact_sums_over(df, group_cols, sums)
-        .with_columns((pl.col("__exact_weighted") / pl.col("__exact_weight")).alias(out))
-        .drop(list(sums))
     )
 
 
@@ -276,11 +242,8 @@ def add_rating_mean_projected(
     player_rating_col: str,
     rating_mean_out: str,
     extra_granularity: list[str] | None = None,
-    exact: bool = False,
 ) -> pl.DataFrame:
-    """Mean across the entire match (all players). Weighted if projected_participation_weight exists.
-
-    ``exact``: the mean's sums are correctly rounded and independent of row order."""
+    """Mean across the entire match (all players). Weighted if projected_participation_weight exists."""
     mid = column_names.match_id
     ppw = column_names.projected_participation_weight
     extra_cols = [c for c in (extra_granularity or []) if c in df.columns]
@@ -290,10 +253,6 @@ def add_rating_mean_projected(
     weight_col = _SCALED_PPW if _SCALED_PPW in df.columns else ppw
 
     if weight_col and weight_col in df.columns:
-        if exact:
-            return _exact_weighted_mean_over(
-                df, group_cols, weight_col, player_rating_col, rating_mean_out
-            )
         return df.with_columns(
             (
                 (pl.col(weight_col) * pl.col(player_rating_col)).sum().over(group_cols)
@@ -301,8 +260,6 @@ def add_rating_mean_projected(
             ).alias(rating_mean_out)
         )
 
-    if exact:
-        return _exact_mean_over(df, group_cols, player_rating_col, rating_mean_out)
     return df.with_columns(pl.col(player_rating_col).mean().over(group_cols).alias(rating_mean_out))
 
 
@@ -316,4 +273,84 @@ def add_player_opponent_mean_projected(
     """Mean of player rating and opponent team rating."""
     return df.with_columns(
         ((pl.col(player_rating_col) + pl.col(opp_team_rating_col)) / 2).alias(out_col)
+    )
+
+
+# Exact variants (``exact_group_reductions``): the same outputs as ``add_team_rating``,
+# ``add_team_rating_projected`` and ``add_rating_mean_projected``, with every group sum correctly
+# rounded (spforge.utils), so they are independent of row order and of the Polars engine.
+
+
+def add_team_rating_exact(
+    df: pl.DataFrame,
+    column_names: ColumnNames,
+    player_rating_col: str,
+    team_rating_out: str,
+    extra_granularity: list[str] | None = None,
+) -> pl.DataFrame:
+    extra_cols = [c for c in (extra_granularity or []) if c in df.columns]
+    group_cols = [column_names.match_id, column_names.team_id, *extra_cols]
+    return _exact_mean_over(df, group_cols, player_rating_col, team_rating_out)
+
+
+def add_team_rating_projected_exact(
+    df: pl.DataFrame,
+    column_names: ColumnNames,
+    player_rating_col: str,
+    team_rating_out: str,
+    extra_granularity: list[str] | None = None,
+    projected_weight_col: str | None = None,
+) -> pl.DataFrame:
+    extra_cols = [c for c in (extra_granularity or []) if c in df.columns]
+    group_cols = [column_names.match_id, column_names.team_id, *extra_cols]
+    weight_col = projected_weight_col or (
+        _SCALED_PPW if _SCALED_PPW in df.columns else column_names.projected_participation_weight
+    )
+    if weight_col and weight_col in df.columns:
+        return _exact_weighted_mean_over(
+            df, group_cols, weight_col, player_rating_col, team_rating_out
+        )
+    return _exact_mean_over(df, group_cols, player_rating_col, team_rating_out)
+
+
+def add_rating_mean_projected_exact(
+    df: pl.DataFrame,
+    column_names,  # ColumnNames
+    player_rating_col: str,
+    rating_mean_out: str,
+    extra_granularity: list[str] | None = None,
+) -> pl.DataFrame:
+    extra_cols = [c for c in (extra_granularity or []) if c in df.columns]
+    group_cols = [column_names.match_id, *extra_cols]
+    ppw = column_names.projected_participation_weight
+    weight_col = _SCALED_PPW if _SCALED_PPW in df.columns else ppw
+    if weight_col and weight_col in df.columns:
+        return _exact_weighted_mean_over(
+            df, group_cols, weight_col, player_rating_col, rating_mean_out
+        )
+    return _exact_mean_over(df, group_cols, player_rating_col, rating_mean_out)
+
+
+def _exact_mean_over(
+    df: pl.DataFrame, group_cols: list[str], column: str, out: str
+) -> pl.DataFrame:
+    from spforge.utils import exact_over  # noqa: PLC0415
+
+    mean = exact_over(df, group_cols, {column: "mean"})[column]
+    return df.with_columns(mean.to_native().alias(out))
+
+
+def _exact_weighted_mean_over(
+    df: pl.DataFrame, group_cols: list[str], weight_col: str, column: str, out: str
+) -> pl.DataFrame:
+    from spforge.utils import with_exact_sums_over  # noqa: PLC0415
+
+    sums = {
+        "__exact_weighted": pl.col(weight_col) * pl.col(column),
+        "__exact_weight": pl.col(weight_col),
+    }
+    return (
+        with_exact_sums_over(df, group_cols, sums)
+        .with_columns((pl.col("__exact_weighted") / pl.col("__exact_weight")).alias(out))
+        .drop(list(sums))
     )

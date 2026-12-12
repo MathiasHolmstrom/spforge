@@ -6,7 +6,6 @@ from narwhals.typing import IntoFrameT
 from numba import njit
 
 from spforge.data_structures import ColumnNames
-from spforge.exact_reduce import exact_group_agg
 from spforge.feature_generator._base import LagGenerator
 from spforge.feature_generator._utils import (
     future_lag_transformations_wrapper,
@@ -218,17 +217,28 @@ class RollingWindowTransformer(LagGenerator):
         """Window statistics of each entity's final ``window`` events."""
         history_df = self._last_events(history, self.window)
         terms = self._window_terms()
-        history_df = history_df.with_columns(self._term_columns(terms))
-        term_columns = [
-            column for feature_terms in terms.values() for column, _ in feature_terms.values()
-        ]
-        if self.exact_group_reductions:
-            aggregated = exact_group_agg(
-                history_df, self.granularity, dict.fromkeys(term_columns, "sum")
+        aggregated = (
+            history_df.with_columns(self._term_columns(terms))
+            .group_by(self.granularity)
+            .agg(
+                [
+                    nw.col(column).sum()
+                    for feature_terms in terms.values()
+                    for column, _ in feature_terms.values()
+                ]
             )
-        else:
-            aggregated = history_df.group_by(self.granularity).agg(
-                [nw.col(column).sum() for column in term_columns]
+        )
+        if self.exact_group_reductions:
+            from spforge.utils import exact_group_agg  # noqa: PLC0415
+
+            aggregated = exact_group_agg(
+                history_df.with_columns(self._term_columns(terms)),
+                self.granularity,
+                {
+                    column: "sum"
+                    for feature_terms in terms.values()
+                    for column, _ in feature_terms.values()
+                },
             )
         return (
             aggregated.with_columns(

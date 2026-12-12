@@ -16,7 +16,6 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from spforge.data_structures import ColumnNames
-from spforge.exact_reduce import exact_group_agg, exact_over
 from spforge.feature_generator._lag import LagTransformer
 from spforge.feature_generator._residual import GroupBudgetShareFeatureGenerator
 from spforge.feature_generator._rolling_mean_binary import BinaryOutcomeRollingMeanTransformer
@@ -26,11 +25,12 @@ from spforge.feature_generator._roster_weighted_mean import RosterWeightedMean
 from spforge.feature_generator._season_team_history import SeasonTeamGameMeanGenerator
 from spforge.ratings import LeagueStartRatingOptimizer
 from spforge.ratings.utils import (
-    add_rating_mean_projected,
-    add_team_rating,
-    add_team_rating_projected,
+    add_rating_mean_projected_exact,
+    add_team_rating_exact,
+    add_team_rating_projected_exact,
 )
 from spforge.transformers._other_transformer import GroupByReducer
+from spforge.utils import exact_group_agg, exact_over
 
 COLUMN_NAMES = ColumnNames(
     match_id="game", team_id="team", player_id="player", start_date="start_date"
@@ -165,9 +165,9 @@ def test_team_rating_means_ignore_row_order():
     outputs = []
     for seed in (1, 2, 3):
         frame = _shuffled_within_date(rows, seed)
-        frame = add_team_rating(frame, names, "rating", "team_mean", exact=True)
-        frame = add_team_rating_projected(frame, names, "rating", "team_projected", exact=True)
-        frame = add_rating_mean_projected(frame, names, "rating", "match_mean", exact=True)
+        frame = add_team_rating_exact(frame, names, "rating", "team_mean")
+        frame = add_team_rating_projected_exact(frame, names, "rating", "team_projected")
+        frame = add_rating_mean_projected_exact(frame, names, "rating", "match_mean")
         outputs.append(_canonical(frame))
     for output in outputs[1:]:
         assert_frame_equal(output, outputs[0], check_exact=True)

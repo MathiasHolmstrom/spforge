@@ -3,7 +3,6 @@ import polars as pl
 from narwhals.typing import IntoFrameT
 
 from spforge.data_structures import ColumnNames
-from spforge.exact_reduce import exact_group_agg
 from spforge.feature_fit import FeatureHistoryContract
 from spforge.feature_generator._base import LagGenerator
 from spforge.feature_generator._utils import (
@@ -218,6 +217,8 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
                     .cast(pl.Float64)
                     .alias(name)
                 )
+        from spforge.utils import exact_group_agg  # noqa: PLC0415
+
         state = exact_group_agg(history.with_columns(values), self.granularity, reductions)
         return state.select([*self.granularity, *outputs])
 
@@ -230,14 +231,25 @@ class BinaryOutcomeRollingMeanTransformer(LagGenerator):
         team = self.column_names.team_id
         identity = list(dict.fromkeys([*self.unique_constraint, *context, team]))
         participants = df.select([*identity, *self._entity_features_out]).unique()
-        opponent = self._group_means(
-            participants, [*context, team], self._entity_features_out
-        ).rename(
-            {
-                team: "__opponent_team_id",
-                **{f: f"{f}_opponent" for f in self._entity_features_out},
-            }
+        opponent = (
+            participants.group_by([*context, team])
+            .agg(nw.col(self._entity_features_out).mean())
+            .rename(
+                {
+                    team: "__opponent_team_id",
+                    **{f: f"{f}_opponent" for f in self._entity_features_out},
+                }
+            )
         )
+        if self.exact_group_reductions:
+            opponent = self._exact_group_means(
+                participants, [*context, team], self._entity_features_out
+            ).rename(
+                {
+                    team: "__opponent_team_id",
+                    **{f: f"{f}_opponent" for f in self._entity_features_out},
+                }
+            )
         rows = (
             df.select(["__row_index", *context, team])
             .join(opponent, on=context, how="left")

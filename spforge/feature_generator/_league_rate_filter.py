@@ -60,7 +60,6 @@ from typing import cast
 import polars as pl
 
 from spforge.base_feature_generator import FeatureGenerator
-from spforge.exact_reduce import exact_sums_by
 from spforge.feature_generator._polars_native import polars_native
 from spforge.feature_generator._source_evidence import canonical_history_projection
 from spforge.serving_contract import (
@@ -410,7 +409,7 @@ class LeagueRateLevelFilter(FeatureGenerator):
         exact_group_reductions: bool = False,
     ) -> None:
         """``exact_group_reductions``: each entity-date's label and weight totals are correctly rounded and
-        independent of row order (``spforge.exact_reduce``), so the same rows give bit-identical output and
+        independent of row order (``spforge.utils``), so the same rows give bit-identical output and
         state. Default False (the dataframe engine's own reductions)."""
         if family not in FAMILIES:
             raise ValueError(f"family is one of {sorted(FAMILIES)}")
@@ -511,14 +510,19 @@ class LeagueRateLevelFilter(FeatureGenerator):
             if self.weight_column
             else pl.col(self.label_column).is_not_null().cast(pl.Float64)
         )
-        total_keys = [self.entity_column, "game_date", "season", self.playoff_column]
         totals = (
-            exact_sums_by(source, total_keys, {"total": label * weight, "weight": weight})
-            if self.exact_group_reductions
-            else source.group_by(*total_keys).agg(
-                (label * weight).sum().alias("total"), weight.sum().alias("weight")
-            )
-        ).sort(self.entity_column, "game_date", self.playoff_column)
+            source.group_by(self.entity_column, "game_date", "season", self.playoff_column)
+            .agg((label * weight).sum().alias("total"), weight.sum().alias("weight"))
+            .sort(self.entity_column, "game_date", self.playoff_column)
+        )
+        if self.exact_group_reductions:
+            from spforge.utils import exact_sums_by  # noqa: PLC0415
+
+            totals = exact_sums_by(
+                source,
+                [self.entity_column, "game_date", "season", self.playoff_column],
+                {"total": label * weight, "weight": weight},
+            ).sort(self.entity_column, "game_date", self.playoff_column)
         if (
             totals.group_by(self.entity_column, "game_date")
             .agg(pl.col("season").n_unique())

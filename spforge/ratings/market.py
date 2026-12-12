@@ -5,7 +5,6 @@ from __future__ import annotations
 import polars as pl
 from narwhals.typing import IntoFrameT
 
-from spforge.exact_reduce import with_exact_sums_over
 from spforge.feature_generator._utils import (
     _back_to_original_eager_backend,
     _to_polars_eager,
@@ -44,15 +43,10 @@ def add_aggregate_preserving_update_weight(
     if not invalid.is_empty():
         raise ValueError("Projection weights must be finite and non-negative")
     if exact_group_reductions:
-        # Correctly rounded and independent of row order (spforge.exact_reduce).
-        native = with_exact_sums_over(
-            native,
-            group_columns,
-            {"__exposure": pl.col(projection_weight).cast(pl.Float64).pow(2)},
+        return _back_to_original_eager_backend(
+            _exact_update_weight(native, projection_weight, update_weight, group_columns), df
         )
-        denominator = pl.col("__exposure")
-    else:
-        denominator = pl.col(projection_weight).cast(pl.Float64).pow(2).sum().over(group_columns)
+    denominator = pl.col(projection_weight).cast(pl.Float64).pow(2).sum().over(group_columns)
     if not native.filter(denominator <= 0.0).is_empty():
         raise ValueError("Every market-rating group must have positive projected exposure")
     result = native.with_columns(
@@ -60,5 +54,25 @@ def add_aggregate_preserving_update_weight(
         .then(0.0)
         .otherwise(pl.col(projection_weight).cast(pl.Float64) / denominator)
         .alias(update_weight)
-    ).drop("__exposure", strict=False)
+    )
     return _back_to_original_eager_backend(result, df)
+
+
+def _exact_update_weight(
+    native: pl.DataFrame, projection_weight: str, update_weight: str, group_columns: list[str]
+) -> pl.DataFrame:
+    """``add_aggregate_preserving_update_weight`` over an exact ``sum(q_i**2)`` (correctly rounded and
+    independent of row order)."""
+    from spforge.utils import with_exact_sums_over  # noqa: PLC0415
+
+    native = with_exact_sums_over(
+        native, group_columns, {"__exposure": pl.col(projection_weight).cast(pl.Float64).pow(2)}
+    )
+    if not native.filter(pl.col("__exposure") <= 0.0).is_empty():
+        raise ValueError("Every market-rating group must have positive projected exposure")
+    return native.with_columns(
+        pl.when(pl.col(projection_weight) == 0.0)
+        .then(0.0)
+        .otherwise(pl.col(projection_weight).cast(pl.Float64) / pl.col("__exposure"))
+        .alias(update_weight)
+    ).drop("__exposure")

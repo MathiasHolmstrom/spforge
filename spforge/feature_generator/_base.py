@@ -5,7 +5,6 @@ from narwhals.typing import IntoFrameT
 
 from spforge.base_feature_generator import FeatureGenerator
 from spforge.data_structures import ColumnNames
-from spforge.exact_reduce import exact_group_agg
 from spforge.feature_fit import FeatureHistoryContract
 from spforge.feature_generator._utils import numeric_null_literal
 
@@ -14,14 +13,14 @@ class LagGenerator(FeatureGenerator):
     # Whether a grouped event weighs by its number of input rows (``__group_rows``); set by generators offering it.
     weight_group_rows: bool = False
     # Whether group sums and means are exact and independent of row order (see
-    # ``spforge.exact_reduce``); set by generators offering it.
+    # ``spforge.utils``); set by generators offering it.
     exact_group_reductions: bool = False
 
-    def _group_means(self, df: IntoFrameT, keys: list[str], columns: list[str]) -> IntoFrameT:
-        """One row per ``keys`` group holding each column's mean."""
-        if self.exact_group_reductions:
-            return exact_group_agg(df, keys, dict.fromkeys(columns, "mean"))
-        return df.group_by(keys).agg([nw.col(column).mean() for column in columns])
+    def _exact_group_means(self, df: IntoFrameT, keys: list[str], columns: list[str]) -> IntoFrameT:
+        """One row per ``keys`` group holding each column's exact mean (``exact_group_reductions``)."""
+        from spforge.utils import exact_group_agg  # noqa: PLC0415
+
+        return exact_group_agg(df, keys, dict.fromkeys(columns, "mean"))
 
     @property
     def history_validation_contract(self) -> FeatureHistoryContract | None:
@@ -368,6 +367,8 @@ class LagGenerator(FeatureGenerator):
             )
             aggr_cols.append("__group_rows")
         if self.exact_group_reductions:
+            from spforge.utils import exact_group_agg  # noqa: PLC0415
+
             return exact_group_agg(
                 df, keys, dict.fromkeys(aggr_cols, "mean"), min_column=sort_col
             ).sort(sort_col)
@@ -410,11 +411,15 @@ class LagGenerator(FeatureGenerator):
         return original.with_columns([matched[column] for column in features_out])
 
     def _add_opponent_features(self, df: IntoFrameT) -> IntoFrameT:
-        team_features = self._group_means(
-            df,
-            [self.column_names.team_id, self.column_names.update_match_id],
-            self._entity_features_out,
-        )
+        team_features = df.group_by(
+            [self.column_names.team_id, self.column_names.update_match_id]
+        ).agg(nw.col(self._entity_features_out).mean())
+        if self.exact_group_reductions:
+            team_features = self._exact_group_means(
+                df,
+                [self.column_names.team_id, self.column_names.update_match_id],
+                self._entity_features_out,
+            )
 
         df_opponent_feature = team_features.with_columns(
             [
@@ -506,9 +511,15 @@ class LagGenerator(FeatureGenerator):
             for f in self._entity_features_out
         )
 
-        team_features = self._group_means(
-            df, [self.column_names.team_id, self.column_names.match_id], self._entity_features_out
+        team_features = df.group_by([self.column_names.team_id, self.column_names.match_id]).agg(
+            [nw.col(f).mean().alias(f) for f in self._entity_features_out]
         )
+        if self.exact_group_reductions:
+            team_features = self._exact_group_means(
+                df,
+                [self.column_names.team_id, self.column_names.match_id],
+                self._entity_features_out,
+            )
 
         rename_mapping = {
             self.column_names.team_id: "__opponent_team_id",

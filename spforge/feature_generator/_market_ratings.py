@@ -14,7 +14,6 @@ import polars as pl
 
 from spforge.base_feature_generator import FeatureGenerator
 from spforge.data_structures import ColumnNames
-from spforge.exact_reduce import with_exact_sums_over
 from spforge.feature_generator._polars_native import polars_native
 from spforge.serving_contract import FeatureGeneratorServingContract
 
@@ -310,15 +309,8 @@ def add_aggregate_preserving_update_weight(
     if missing:
         raise ValueError(f"Market update-weight frame is missing columns: {missing}")
     if exact_group_reductions:
-        # Correctly rounded and independent of row order (spforge.exact_reduce).
-        frame = with_exact_sums_over(
-            frame,
-            group_columns,
-            {"__exposure": pl.col(projection_weight).cast(pl.Float64).pow(2)},
-        )
-        denominator = pl.col("__exposure")
-    else:
-        denominator = pl.col(projection_weight).cast(pl.Float64).pow(2).sum().over(group_columns)
+        return _exact_update_weight(frame, projection_weight, update_weight, group_columns)
+    denominator = pl.col(projection_weight).cast(pl.Float64).pow(2).sum().over(group_columns)
     invalid_groups = frame.filter(denominator <= 0)
     if not invalid_groups.is_empty():
         raise ValueError("Every market-rating group must have positive projected exposure")
@@ -327,4 +319,23 @@ def add_aggregate_preserving_update_weight(
         .then(0.0)
         .otherwise(pl.col(projection_weight) / denominator)
         .alias(update_weight)
-    ).drop("__exposure", strict=False)
+    )
+
+
+def _exact_update_weight(
+    frame: pl.DataFrame, projection_weight: str, update_weight: str, group_columns: list[str]
+) -> pl.DataFrame:
+    """``add_aggregate_preserving_update_weight`` over an exact ``sum(q_i²)``."""
+    from spforge.utils import with_exact_sums_over  # noqa: PLC0415
+
+    frame = with_exact_sums_over(
+        frame, group_columns, {"__exposure": pl.col(projection_weight).cast(pl.Float64).pow(2)}
+    )
+    if not frame.filter(pl.col("__exposure") <= 0).is_empty():
+        raise ValueError("Every market-rating group must have positive projected exposure")
+    return frame.with_columns(
+        pl.when(pl.col(projection_weight) <= 0)
+        .then(0.0)
+        .otherwise(pl.col(projection_weight) / pl.col("__exposure"))
+        .alias(update_weight)
+    ).drop("__exposure")

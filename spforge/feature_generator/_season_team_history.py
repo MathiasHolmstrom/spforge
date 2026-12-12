@@ -5,7 +5,6 @@ from __future__ import annotations
 import polars as pl
 
 from spforge.base_feature_generator import FeatureGenerator
-from spforge.exact_reduce import exact_group_agg
 from spforge.feature_generator._polars_native import polars_native
 from spforge.serving_contract import FeatureGeneratorServingContract
 
@@ -42,10 +41,9 @@ class SeasonTeamGameMeanGenerator(FeatureGenerator):
         exact_group_reductions: bool = False,
     ):
         """``exact_group_reductions``: per-game and season sums are correctly rounded and independent of row
-        order (``spforge.exact_reduce``), and an entity's same-date games accumulate in match order, so the same
+        order (``spforge.utils``), and an entity's same-date games accumulate in match order, so the same
         rows give bit-identical output and state. Default False (the dataframe engine's own reductions)."""
         self.value_column = value_column
-        self.exact_group_reductions = exact_group_reductions
         self.output_column = output_column
         self.entity_column = entity_column
         self.team_column = team_column
@@ -53,6 +51,7 @@ class SeasonTeamGameMeanGenerator(FeatureGenerator):
         self.date_column = date_column
         self.year_start_month = year_start_month
         self.games_output_column = games_output_column
+        self.exact_group_reductions = exact_group_reductions
         produced = (
             (output_column,)
             if games_output_column is None
@@ -130,20 +129,12 @@ class SeasonTeamGameMeanGenerator(FeatureGenerator):
         # fill-zero: a missing value (no recorded minutes) adds nothing to the entity's season sum.
         value = pl.col(self.value_column).cast(pl.Float64).fill_null(0.0)
         if self.exact_group_reductions:
-            game_values = exact_group_agg(
-                rows.with_columns(value.alias("__value")),
-                [*entity_keys, self.match_column],
-                {"__value": "sum"},
-                min_column=self.date_column,
-            ).sort(self.date_column, self.match_column)
-        else:
-            game_values = (
-                rows.group_by([*entity_keys, self.match_column])
-                .agg(value.sum().alias("__value"), pl.col(self.date_column).min())
-                .sort(self.date_column)
-            )
+            return self._exact_season_means(rows, games, entity_keys, team_keys, value)
         per_game = (
-            game_values.with_columns(
+            rows.group_by([*entity_keys, self.match_column])
+            .agg(value.sum().alias("__value"), pl.col(self.date_column).min())
+            .sort(self.date_column)
+            .with_columns(
                 (pl.col("__value").cum_sum().over(entity_keys) - pl.col("__value")).alias("__sum"),
                 pl.col(self.date_column).rank("dense").over(entity_keys).alias("__day"),
             )
@@ -171,14 +162,67 @@ class SeasonTeamGameMeanGenerator(FeatureGenerator):
             per_game = per_game.drop("__games")
         else:
             per_game = per_game.rename({"__games": self.games_output_column})
-        season_totals = (
+        for *key, total in rows.group_by(entity_keys).agg(value.sum()).iter_rows():
+            self._entity_sums[tuple(key)] = self._entity_sums.get(tuple(key), 0.0) + float(total)
+        for *key, count in (
+            rows.group_by(team_keys).agg(pl.col(self.match_column).n_unique()).iter_rows()
+        ):
+            self._team_games[tuple(key)] = self._team_games.get(tuple(key), 0) + int(count)
+        return rows.join(
+            per_game, on=[*entity_keys, self.match_column], how="left", maintain_order="left"
+        ).drop(_SEASON)
+
+    def _exact_season_means(
+        self,
+        rows: pl.DataFrame,
+        games: pl.DataFrame,
+        entity_keys: list[str],
+        team_keys: list[str],
+        value: pl.Expr,
+    ) -> pl.DataFrame:
+        """``_fit_transform``'s season means over exact per-game and season sums (``exact_group_reductions``)."""
+        from spforge.utils import exact_group_agg  # noqa: PLC0415
+
+        per_game = (
             exact_group_agg(
-                rows.with_columns(value.alias(self.value_column)),
-                entity_keys,
-                {self.value_column: "sum"},
+                rows.with_columns(value.alias("__value")),
+                [*entity_keys, self.match_column],
+                {"__value": "sum"},
+                min_column=self.date_column,
             )
-            if self.exact_group_reductions
-            else rows.group_by(entity_keys).agg(value.sum())
+            .sort(self.date_column, self.match_column)
+            .with_columns(
+                (pl.col("__value").cum_sum().over(entity_keys) - pl.col("__value")).alias("__sum"),
+                pl.col(self.date_column).rank("dense").over(entity_keys).alias("__day"),
+            )
+            # Same-date games read the state before the date.
+            .with_columns(pl.col("__sum").min().over([*entity_keys, "__day"]))
+            .join(
+                self._retained(self._entity_sums, rows, entity_keys, "__offset", pl.Float64),
+                on=entity_keys,
+                how="left",
+            )
+            .with_columns((pl.col("__sum") + pl.col("__offset").fill_null(0.0)).alias("__sum"))
+            .join(games, on=[*team_keys, self.match_column], how="left")
+            .with_columns(
+                pl.when(pl.col("__before") > 0)
+                .then(pl.col("__sum") / pl.col("__before"))
+                .otherwise(
+                    0.0
+                )  # structural: before the team's first game of the season, no season evidence
+                .alias(self.output_column)
+            )
+            .with_columns(pl.col("__before").fill_null(0).cast(pl.Float64).alias("__games"))
+            .select(*entity_keys, self.match_column, self.output_column, "__games")
+        )
+        if self.games_output_column is None:
+            per_game = per_game.drop("__games")
+        else:
+            per_game = per_game.rename({"__games": self.games_output_column})
+        from spforge.utils import exact_group_agg  # noqa: PLC0415
+
+        season_totals = exact_group_agg(
+            rows.with_columns(value.alias("__value")), entity_keys, {"__value": "sum"}
         )
         for *key, total in season_totals.iter_rows():
             self._entity_sums[tuple(key)] = self._entity_sums.get(tuple(key), 0.0) + float(total)

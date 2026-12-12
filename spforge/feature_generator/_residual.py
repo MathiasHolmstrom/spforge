@@ -5,7 +5,6 @@ from __future__ import annotations
 import polars as pl
 
 from spforge.base_feature_generator import FeatureGenerator
-from spforge.exact_reduce import with_exact_sums_over
 from spforge.feature_generator._polars_native import polars_native
 from spforge.serving_contract import FeatureGeneratorServingContract
 
@@ -107,7 +106,7 @@ class GroupBudgetShareFeatureGenerator(FeatureGenerator):
         exact_group_reductions: bool = False,
     ) -> None:
         """``exact_group_reductions``: the group sum is correctly rounded and independent of row order
-        (``spforge.exact_reduce``). Default False (the dataframe engine's own sum)."""
+        (``spforge.utils``). Default False (the dataframe engine's own sum)."""
         if not budget > 0:
             raise ValueError("A group budget must be positive")
         self.feature = feature
@@ -140,17 +139,27 @@ class GroupBudgetShareFeatureGenerator(FeatureGenerator):
         return self._share(df)
 
     def _share(self, df: pl.DataFrame) -> pl.DataFrame:
-        value = pl.col(self.feature).cast(pl.Float64)
         if self.exact_group_reductions:
-            df = with_exact_sums_over(
-                df, self.group_columns, {"__group_total": value.fill_null(0.0)}
-            )
-            total = pl.col("__group_total")
-        else:
-            total = value.fill_null(0.0).sum().over(self.group_columns)
+            return self._exact_share(df)
+        value = pl.col(self.feature).cast(pl.Float64)
+        total = value.fill_null(0.0).sum().over(self.group_columns)
         return df.with_columns(
             pl.when(value.is_not_null() & (total > 0))
             .then(value * self.budget / total)
             .otherwise(None)
             .alias(self.output_column)
-        ).drop("__group_total", strict=False)
+        )
+
+    def _exact_share(self, df: pl.DataFrame) -> pl.DataFrame:
+        """``_share`` over an exact group total (``exact_group_reductions``)."""
+        value = pl.col(self.feature).cast(pl.Float64)
+        from spforge.utils import with_exact_sums_over  # noqa: PLC0415
+
+        df = with_exact_sums_over(df, self.group_columns, {"__group_total": value.fill_null(0.0)})
+        total = pl.col("__group_total")
+        return df.with_columns(
+            pl.when(value.is_not_null() & (total > 0))
+            .then(value * self.budget / total)
+            .otherwise(None)
+            .alias(self.output_column)
+        ).drop("__group_total")

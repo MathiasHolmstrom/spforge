@@ -9,7 +9,6 @@ from narwhals.typing import IntoFrameT
 
 from spforge.base_feature_generator import FeatureGenerator, StatelessFeatureGenerator
 from spforge.data_structures import ColumnNames
-from spforge.exact_reduce import exact_group_agg
 from spforge.ratings._base import RatingGenerator
 
 _LOGGER = logging.getLogger(__name__)
@@ -50,7 +49,7 @@ class FeatureGeneratorPipeline(FeatureGenerator):
         exact_group_reductions: bool = False,
     ):
         """``exact_group_reductions``: ``auto_aggregate_to_team``'s team means are correctly rounded and
-        independent of row order (``spforge.exact_reduce``). Default False."""
+        independent of row order (``spforge.utils``). Default False."""
         invalid = [
             type(generator).__name__
             for generator in feature_generators
@@ -192,11 +191,16 @@ class FeatureGeneratorPipeline(FeatureGenerator):
                 )
         return df.group_by(group_cols).agg(aggs).sort(group_cols)
 
-    @staticmethod
     def _exact_team_means(
-        df: nw.DataFrame, group_cols: list[str], agg_cols: list[str], weight_expr: nw.Expr | None
+        self,
+        df: nw.DataFrame,
+        group_cols: list[str],
+        agg_cols: list[str],
+        weight_expr: nw.Expr | None,
     ) -> nw.DataFrame:
         if weight_expr is None:
+            from spforge.utils import exact_group_agg  # noqa: PLC0415
+
             return exact_group_agg(df, group_cols, dict.fromkeys(agg_cols, "mean")).sort(group_cols)
         staged, reductions = [], {}
         for index, col in enumerate(agg_cols):
@@ -210,6 +214,8 @@ class FeatureGeneratorPipeline(FeatureGenerator):
             reductions.update(
                 {f"__weight{index}": "sum", f"__weighted{index}": "sum", f"__mean{index}": "mean"}
             )
+        from spforge.utils import exact_group_agg  # noqa: PLC0415
+
         grouped = exact_group_agg(df.with_columns(staged), group_cols, reductions)
         return grouped.select(
             *group_cols,
