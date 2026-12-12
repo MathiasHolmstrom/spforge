@@ -31,7 +31,9 @@ class RowFunctionFeature(StatelessFeatureGenerator):
     example a within-game comparison of the candidates) belongs here, never in
     a table's ``before_fit``/``after_fit``: those never run at serving. The
     function must keep every row and produce exactly its declared columns from
-    its declared inputs; it holds no learned state.
+    its declared inputs; it holds no learned state. ``features_out`` names the
+    produced columns the pipeline exposes as features when that is not all of
+    them (default: every produced column).
     """
 
     def __init__(
@@ -43,10 +45,14 @@ class RowFunctionFeature(StatelessFeatureGenerator):
         kwargs: Mapping[str, Any] | None = None,
         optional_input_columns: Sequence[str] = (),
         non_null_produced_columns: Sequence[str] = (),
+        features_out: Sequence[str] | None = None,
     ) -> None:
         if not produced_columns:
             raise ValueError("RowFunctionFeature must declare its produced columns")
-        super().__init__(features_out=list(produced_columns))
+        exposed = list(produced_columns if features_out is None else features_out)
+        if unknown := sorted(set(exposed) - set(produced_columns)):
+            raise ValueError(f"{function}: features_out {unknown} are not produced columns")
+        super().__init__(features_out=exposed)
         self.function = function
         self.input_columns = tuple(input_columns)
         self.produced_columns = tuple(produced_columns)

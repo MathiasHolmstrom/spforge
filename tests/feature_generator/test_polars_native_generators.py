@@ -89,6 +89,30 @@ def test_row_function_serves_a_declared_optional_input_and_refuses_a_null_declar
         )
 
 
+def test_row_function_exposes_only_its_declared_features():
+    step = RowFunctionFeature(
+        function=f"{__name__}:availability",
+        input_columns=["share"],
+        produced_columns=["share_available"],
+        kwargs={"source": "share", "output": "share_available"},
+        features_out=[],
+    )
+    assert step.features_out == []
+    output = exercise_persisted_future_contract(
+        step,
+        historical=pl.DataFrame({"share": [0.4]}),
+        future=pl.DataFrame({"share": [None]}, schema={"share": pl.Float64}),
+    )
+    assert output["share_available"].to_list() == [False]
+    with pytest.raises(ValueError, match="are not produced columns"):
+        RowFunctionFeature(
+            function=f"{__name__}:availability",
+            input_columns=["share"],
+            produced_columns=["share_available"],
+            features_out=["other"],
+        )
+
+
 def _rows() -> pl.DataFrame:
     rows = []
     for day in range(1, 7):
