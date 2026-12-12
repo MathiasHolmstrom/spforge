@@ -283,7 +283,10 @@ class RollingMeanDaysTransformer(LagGenerator):
                 nw.col("__query_date").cast(state.schema[self.date_column]).alias("__query_date")
             )
             .with_columns(
-                nw.col("__query_date").dt.offset_by(f"-{self.days}d").alias("__cutoff_date")
+                nw.col("__query_date")
+                .dt.offset_by(f"-{self.days}d")
+                .cast(state.schema[self.date_column])
+                .alias("__cutoff_date")
             )
             .join(totals, on=self.granularity, how="left")
         )
