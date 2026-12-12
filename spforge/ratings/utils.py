@@ -3,6 +3,9 @@ import polars as pl
 
 from spforge.data_structures import ColumnNames
 
+# Polars 2.0 removed casting a string to a datetime (str.to_datetime parses it); 1.x keeps its cast.
+POLARS_2 = int(pl.__version__.split(".", 1)[0]) >= 2
+
 # Internal column names for scaled participation weights
 _SCALED_PW = "__scaled_participation_weight__"
 _SCALED_PPW = "__scaled_projected_participation_weight__"
@@ -61,7 +64,10 @@ def add_day_number_utc(
     c = pl.col(start_date_col)
 
     if dtype == pl.Utf8:
-        dt = c.cast(pl.Datetime(time_zone="UTC"), strict=False).dt.replace_time_zone(None)
+        if POLARS_2:
+            dt = c.str.to_datetime(time_zone="UTC", strict=False).dt.replace_time_zone(None)
+        else:
+            dt = c.cast(pl.Datetime(time_zone="UTC"), strict=False).dt.replace_time_zone(None)
     elif isinstance(dtype, pl.Datetime) and dtype.time_zone is None:
         dt = c.dt.replace_time_zone("UTC").dt.replace_time_zone(None)
     elif isinstance(dtype, pl.Datetime) and dtype.time_zone is not None:

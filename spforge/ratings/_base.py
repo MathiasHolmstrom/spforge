@@ -25,6 +25,7 @@ from spforge.ratings.league_identifier import LeagueIdentifer2
 from spforge.ratings.player_performance_predictor import (
     create_performance_predictor,
 )
+from spforge.ratings.utils import POLARS_2
 from spforge.saved_state import Derived, FromDefault
 
 MATCH_CONTRIBUTION_TO_SUM_VALUE = 1
@@ -370,7 +371,11 @@ class RatingGenerator(FeatureGenerator):
                 .fill_null(
                     c.str.strptime(pl.Datetime(time_zone=None), "%Y-%m-%dT%H:%M:%S", strict=False)
                 )
-                .fill_null(c.cast(pl.Datetime(time_zone=None), strict=False))
+                .fill_null(
+                    c.str.to_datetime(time_zone=None, strict=False)
+                    if POLARS_2
+                    else c.cast(pl.Datetime(time_zone=None), strict=False)
+                )
             )
             dt = dt.dt.replace_time_zone(None)
         elif dtype == pl.Date:

@@ -79,7 +79,7 @@ def test_net_over_predicted_pandas_polars_and_lazy(backend: str):
         pl_assert_frame_equal(
             fit_out,
             expected_fit.select(fit_out.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
 
     transform_data = {
@@ -113,7 +113,7 @@ def test_net_over_predicted_pandas_polars_and_lazy(backend: str):
         pl_assert_frame_equal(
             transformed_out,
             expected_tr.select(transformed_out.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
 
 

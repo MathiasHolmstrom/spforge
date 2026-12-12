@@ -125,7 +125,7 @@ def test_rolling_mean_transform_historical_game_team(
         assert_frame_equal(
             df_with_rolling_mean,
             expected_df.select(df_with_rolling_mean.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
 
 
@@ -187,7 +187,7 @@ def test_rolling_mean_transform_historical_player(df, column_names):
         pl.testing.assert_frame_equal(
             df_with_rolling_mean,
             expected_df.select(df_with_rolling_mean.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
 
 
@@ -230,7 +230,7 @@ def test_rolling_mean_historical_participation_weight(df, column_names):
         pl.testing.assert_frame_equal(
             transformed_df,
             expected_df.select(transformed_df.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
     else:
         expected_df = historical_df.copy()
@@ -537,7 +537,7 @@ def test_rolling_mean_transform_historical_and_transform_future(df, column_names
         pl.testing.assert_frame_equal(
             transformed_future_df,
             expected_df.select(transformed_future_df.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
 
 

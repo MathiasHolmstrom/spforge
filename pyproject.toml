@@ -30,7 +30,7 @@ dependencies = [
   "threadpoolctl>=3.1.0",
   "lightgbm>=4.0.0",
   "narwhals>2.0.0",
-  "polars>=1.17.0",
+  "polars>=1.36.1",
   "pyarrow>=19.0.0",
 ]
 

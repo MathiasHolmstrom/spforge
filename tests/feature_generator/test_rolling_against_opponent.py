@@ -175,7 +175,7 @@ def test_rolling_mean_transform_historical(column_names, df, use_column_names):
         assert_frame_equal(
             transformed_data,
             expected_data.select(transformed_data.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
 
 
@@ -238,7 +238,7 @@ def test_rolling_mean_transform_future(column_names, df):
         assert_frame_equal(
             transformed_future_data,
             expected_data.select(transformed_future_data.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
 
 

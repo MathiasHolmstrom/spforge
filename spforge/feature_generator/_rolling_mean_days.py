@@ -302,6 +302,10 @@ class RollingMeanDaysTransformer(LagGenerator):
                 **{f"__prev{m}": f"__lower{m}" for m in metrics},
             }
         ).sort(["__lower_date", *self.granularity])
+        # One time unit on both sides of each as-of join (a pandas merge_asof refuses mixed units).
+        key_dtype = query.schema["__query_date"]
+        upper = upper.with_columns(nw.col("__upper_date").cast(key_dtype))
+        lower = lower.with_columns(nw.col("__lower_date").cast(key_dtype))
         query = (
             query.sort(["__query_date", *self.granularity])
             .join_asof(

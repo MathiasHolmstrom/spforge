@@ -254,7 +254,7 @@ def test_binary_granularity_rolling_mean_transformer(
         assert_frame_equal(
             transformed_data,
             expected_df.select(transformed_data.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
 
 
@@ -439,7 +439,7 @@ def test_binary_granularity_rolling_mean_generate_future(df, column_names, min_p
         pl.testing.assert_frame_equal(
             historical_df,
             pl.DataFrame(expected_historical_df).select(historical_df.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
 
     future_df = df(
@@ -489,7 +489,7 @@ def test_binary_granularity_rolling_mean_generate_future(df, column_names, min_p
         pl.testing.assert_frame_equal(
             future_df,
             pl.DataFrame(expected_future_df).select(future_df.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
 
 
@@ -590,7 +590,7 @@ def test_binary_granularity_rolling_mean_generate_historical_opponent(df, column
         pl.testing.assert_frame_equal(
             df,
             pl.DataFrame(expected_historical_df).select(df.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
 
 

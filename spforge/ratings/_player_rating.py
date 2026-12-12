@@ -6956,7 +6956,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         order = np.arange(int(side_lengths.sum()), dtype=np.int64) + np.repeat(
             exploded_starts - side_starts, side_lengths
         )
-        exploded = pl.concat([team.explode(), opponent.explode()]).struct.unnest()
+        exploded = pl.concat(
+            [team.explode(empty_as_null=True), opponent.explode(empty_as_null=True)]
+        ).struct.unnest()
         return exploded[order], side_lengths
 
     def _future_offense_update_prior(self, players: pl.DataFrame) -> np.ndarray:

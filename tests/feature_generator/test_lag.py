@@ -248,7 +248,7 @@ def test_team_lag_transform_historical_group_to_team_granularity(
             ]
         )
         pl.testing.assert_frame_equal(
-            df_with_lags, expected_df.select(df_with_lags.columns), check_dtype=False
+            df_with_lags, expected_df.select(df_with_lags.columns), check_dtypes=False
         )
 
     elif isinstance(data, pd.DataFrame):
@@ -372,7 +372,7 @@ def test_lag_fit_transform_group_to_team_granularity_update_match_id(
                 )
             )
         pl.testing.assert_frame_equal(
-            df_with_lags, expected_df.select(df_with_lags.columns), check_dtype=False
+            df_with_lags, expected_df.select(df_with_lags.columns), check_dtypes=False
         )
 
     elif isinstance(data, pd.DataFrame):
@@ -458,7 +458,7 @@ def test_lag_transform_historical_2_features_update_match_id(df, column_names, u
             ]
         )
         expected_df = pl.DataFrame(expected_df).select(df_with_lags.columns)
-        pl.testing.assert_frame_equal(df_with_lags, expected_df, check_dtype=False)
+        pl.testing.assert_frame_equal(df_with_lags, expected_df, check_dtypes=False)
 
 
 @pytest.mark.parametrize("df", [pl.DataFrame, pd.DataFrame])
@@ -512,7 +512,7 @@ def test_lag_transform_historical_lag_length_2(df, column_names):
         )
 
         pl.testing.assert_frame_equal(
-            df_with_lags, expected_df.select(df_with_lags.columns), check_dtype=False
+            df_with_lags, expected_df.select(df_with_lags.columns), check_dtypes=False
         )
 
 
@@ -576,7 +576,7 @@ def test_lag_transform_historical_and_transform_future(df, column_names):
         pl.testing.assert_frame_equal(
             future_transformed_df,
             expected_df.select(future_transformed_df.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
 
 
@@ -642,7 +642,7 @@ def test_lag_transformation_transform_2_lags(df, column_names):
         pl.testing.assert_frame_equal(
             future_transformed_df,
             expected_df.select(future_transformed_df.columns),
-            check_dtype=False,
+            check_dtypes=False,
         )
 
 
@@ -697,7 +697,7 @@ def test_lag_transformer_fit_transform_transform_multiple_teams(df, column_names
             ]
         )
         assert_frame_equal(
-            df_with_lags, expected_df.select(df_with_lags.columns), check_dtype=False
+            df_with_lags, expected_df.select(df_with_lags.columns), check_dtypes=False
         )
 
     future_df = pd.DataFrame(
@@ -746,7 +746,7 @@ def test_lag_transformer_fit_transform_transform_multiple_teams(df, column_names
             ]
         )
         pl.testing.assert_frame_equal(
-            future_df, expected_future_df.select(future_df.columns), check_dtype=False
+            future_df, expected_future_df.select(future_df.columns), check_dtypes=False
         )
 
 

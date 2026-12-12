@@ -1069,7 +1069,7 @@ requires-dist = [
     { name = "optuna", specifier = ">=3.4.0" },
     { name = "pandas", specifier = ">=2.0.0,<3.0.0" },
     { name = "pendulum", specifier = ">=1.0.0" },
-    { name = "polars", specifier = ">=1.17.0" },
+    { name = "polars", specifier = ">=1.36.1" },
     { name = "pyarrow", specifier = ">=19.0.0" },
     { name = "scikit-learn", specifier = ">=1.4.0" },
     { name = "threadpoolctl", specifier = ">=3.1.0" },
