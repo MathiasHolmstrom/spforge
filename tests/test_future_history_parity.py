@@ -26,9 +26,11 @@ import pytest
 
 from spforge.data_structures import ColumnNames
 from spforge.feature_generator import (
+    FirstKnownContextGenerator,
     LagTransformer,
     RollingMeanDaysTransformer,
     RollingWindowTransformer,
+    SeasonTeamGameMeanGenerator,
 )
 from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
@@ -296,6 +298,32 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[pl.DataFrame], pl.DataFra
             features=["perf"], days=5, granularity="player", add_count=True
         ),
         lambda f: f,
+        False,
+    ),
+    "first_known_context": (
+        lambda: FirstKnownContextGenerator(
+            source_column="group",
+            output_column="first_group",
+            entity_columns=["player"],
+            event_keys=["game", "player"],
+            date_column="date",
+            unavailable_value="unknown",
+        ),
+        lambda f: f,
+        False,
+    ),
+    "season_team_game_mean": (
+        lambda: SeasonTeamGameMeanGenerator(
+            value_column="perf",
+            output_column="perf_season_team",
+            entity_column="player",
+            team_column="team",
+            match_column="game",
+            date_column="date",
+            year_start_month=10,
+            games_output_column="team_games",
+        ),
+        lambda f: f.with_columns(pl.col("date").str.to_date()),
         False,
     ),
 }

@@ -1,3 +1,5 @@
+from ._composition_step import FeatureCompositionStep as FeatureCompositionStep
+from ._first_known_context import FirstKnownContextGenerator as FirstKnownContextGenerator
 from ._lag import LagTransformer as LagTransformer
 from ._rolling_against_opponent import (
     RollingAgainstOpponentTransformer as RollingAgainstOpponentTransformer,
@@ -7,3 +9,6 @@ from ._rolling_mean_binary import (
 )
 from ._rolling_mean_days import RollingMeanDaysTransformer as RollingMeanDaysTransformer
 from ._rolling_window import RollingWindowTransformer as RollingWindowTransformer
+from ._roster_weighted_mean import RosterWeightedMean as RosterWeightedMean
+from ._row_function import RowFunctionFeature as RowFunctionFeature
+from ._season_team_history import SeasonTeamGameMeanGenerator as SeasonTeamGameMeanGenerator

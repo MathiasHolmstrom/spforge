@@ -57,9 +57,13 @@ import spforge
 from spforge import AutoPipeline, FeatureGeneratorPipeline
 from spforge.data_structures import ColumnNames
 from spforge.feature_generator import (
+    FirstKnownContextGenerator,
     LagTransformer,
     RollingMeanDaysTransformer,
     RollingWindowTransformer,
+    RosterWeightedMean,
+    RowFunctionFeature,
+    SeasonTeamGameMeanGenerator,
 )
 from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
@@ -467,6 +471,81 @@ def _fitted_rating_opponent_context():
     return fitted, future, fitted.fit_transform(history)
 
 
+def projection_share(frame: pl.DataFrame) -> pl.DataFrame:
+    """The row function the polars-native generators case registers: a player's share of its game's projection."""
+    total = pl.col("projection").sum().over("game")
+    return frame.with_columns((pl.col("projection") / total).alias("projection_share"))
+
+
+def _polars_native_generators():
+    """The generic generators a consumer declares by name: a first-known context, a season team-game mean,
+    roster-weighted means of a pregame column and a registered row function, as one stored pipeline."""
+
+    def prepare(frame: pl.DataFrame) -> pl.DataFrame:
+        day = pl.col("game").str.slice(-2).cast(pl.Int64)
+        player = pl.col("player").replace_strict(
+            {"a": 2.0, "b": 0.0, "c": 1.0, "d": -1.0}, return_dtype=pl.Float64
+        )
+        return frame.with_columns(
+            pl.col("date").str.to_date(),
+            pl.when(pl.col("player").is_in(["a", "c"]))
+            .then(pl.lit("starter"))
+            .otherwise(pl.lit("bench"))
+            .alias("role"),
+            pl.when(day > 3).then(pl.col("team") + "-set").otherwise(None).alias("context"),
+            (20.0 + (day * 3) % 7 + player * 4).alias("minutes"),
+            (0.5 + ((day * 3) % 5) / 10 + player / 10).alias("projection"),
+        )
+
+    pipeline = FeatureGeneratorPipeline(
+        feature_generators=[
+            FirstKnownContextGenerator(
+                source_column="context",
+                output_column="first_context",
+                entity_columns=["player"],
+                event_keys=["game", "player"],
+                date_column="date",
+                unavailable_value="none",
+            ),
+            SeasonTeamGameMeanGenerator(
+                value_column="perf",
+                output_column="perf_season_team",
+                entity_column="player",
+                team_column="team",
+                match_column="game",
+                date_column="date",
+                year_start_month=10,
+                games_output_column="team_games",
+            ),
+            RosterWeightedMean(
+                columns={"projection": "teammates_projection"},
+                side="teammates",
+                weight_column="minutes",
+                match_column="game",
+                team_column="team",
+                player_column="player",
+            ),
+            RosterWeightedMean(
+                columns={"projection": "opponent_role_projection"},
+                side="opponent_role",
+                weight_column="minutes",
+                match_column="game",
+                team_column="team",
+                role_column="role",
+                log_outputs={"opponent_role_projection": "opponent_role_projection_log"},
+            ),
+            RowFunctionFeature(
+                function="spforge.release_record:projection_share",
+                input_columns=["game", "projection"],
+                produced_columns=["projection_share"],
+            ),
+        ],
+        column_names=_columns(),
+    )
+    fit, future = _history_and_future()
+    return pipeline, prepare(future), pipeline.fit_transform(prepare(fit))
+
+
 def _tuned_rating():
     """A rating tuned through PerformanceRatingTuner, then fitted over history."""
     from spforge.hyperparameter_tuning import ParamSpec, PerformanceRatingTuner  # noqa: PLC0415
@@ -538,6 +617,7 @@ CASES: dict[str, Case] = {
     },
     "fitted_rating_opponent_context": _fitted_rating_opponent_context,
     "tuned_rating": _tuned_rating,
+    "polars_native_generators": _polars_native_generators,
 }
 
 

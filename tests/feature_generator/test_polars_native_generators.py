@@ -1,0 +1,148 @@
+"""Generators that compute on Polars: their contracts, and pandas input computing what Polars input does."""
+
+from __future__ import annotations
+
+import polars as pl
+import pytest
+from polars.testing import assert_frame_equal
+
+from spforge.feature_generator import (
+    FirstKnownContextGenerator,
+    RosterWeightedMean,
+    RowFunctionFeature,
+    SeasonTeamGameMeanGenerator,
+)
+from spforge.serving_contract import exercise_persisted_future_contract
+
+
+def availability(frame: pl.DataFrame, *, source: str, output: str) -> pl.DataFrame:
+    return frame.with_columns(
+        pl.col(source).is_not_null().and_(pl.col(source).is_not_nan()).alias(output)
+    )
+
+
+def _row_function() -> RowFunctionFeature:
+    return RowFunctionFeature(
+        function=f"{__name__}:availability",
+        input_columns=["share"],
+        produced_columns=["share_available"],
+        kwargs={"source": "share", "output": "share_available"},
+    )
+
+
+def test_row_function_future_rows_run_the_historical_function_and_ignore_caller_outputs():
+    historical = pl.DataFrame({"player": ["a", "b", "c"], "share": [0.4, None, float("nan")]})
+    assert _row_function().fit_transform(historical)["share_available"].to_list() == [
+        True,
+        False,
+        False,
+    ]
+
+    # A caller cannot supply the step's output: it is recomputed from the inputs.
+    future = pl.DataFrame(
+        {"player": ["a", "b"], "share": [None, 0.2], "share_available": [True, False]}
+    )
+    output = exercise_persisted_future_contract(
+        _row_function(), historical=historical, future=future
+    )
+    assert output["share_available"].to_list() == [False, True]
+
+
+def test_row_function_refuses_an_undeclared_column():
+    step = RowFunctionFeature(
+        function=f"{__name__}:availability",
+        input_columns=["share"],
+        produced_columns=["other"],
+        kwargs={"source": "share", "output": "share_available"},
+    )
+    with pytest.raises(ValueError, match="did not produce declared columns"):
+        step.fit_transform(pl.DataFrame({"share": [0.1]}))
+
+
+def _rows() -> pl.DataFrame:
+    rows = []
+    for day in range(1, 7):
+        for player, team, role, group in (
+            ("a1", "A", "starter", "core"),
+            ("a2", "A", "bench", None if day < 3 else "core"),
+            ("b1", "B", "starter", "rare"),
+            ("b2", "B", "bench", "core"),
+        ):
+            rows.append(
+                {
+                    "game": f"g{day}",
+                    "date": f"2021-01-{day:02d}",
+                    "player": player,
+                    "team": team,
+                    "role": role,
+                    "group": group,
+                    "minutes": 10.0 + day + len(player),
+                    "perf": 0.1 * day + (0.3 if team == "A" else 0.0),
+                }
+            )
+    return pl.DataFrame(rows).with_columns(pl.col("date").str.to_date())
+
+
+GENERATORS = {
+    "row_function": lambda: RowFunctionFeature(
+        function=f"{__name__}:availability",
+        input_columns=["perf"],
+        produced_columns=["perf_available"],
+        kwargs={"source": "perf", "output": "perf_available"},
+    ),
+    "roster_teammates": lambda: RosterWeightedMean(
+        columns={"perf": "teammates_perf"},
+        side="teammates",
+        weight_column="minutes",
+        match_column="game",
+        team_column="team",
+        player_column="player",
+    ),
+    "roster_opponent_role": lambda: RosterWeightedMean(
+        columns={"perf": "opponent_role_perf"},
+        side="opponent_role",
+        weight_column="minutes",
+        match_column="game",
+        team_column="team",
+        role_column="role",
+    ),
+    "first_known_context": lambda: FirstKnownContextGenerator(
+        source_column="group",
+        output_column="first_group",
+        entity_columns=["player"],
+        event_keys=["game", "player"],
+        date_column="date",
+        unavailable_value="unknown",
+    ),
+    "season_team_game_mean": lambda: SeasonTeamGameMeanGenerator(
+        value_column="perf",
+        output_column="perf_season_team",
+        entity_column="player",
+        team_column="team",
+        match_column="game",
+        date_column="date",
+        year_start_month=10,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(GENERATORS))
+def test_pandas_input_computes_what_polars_input_does(name):
+    rows = _rows()
+    history, future = (
+        rows.filter(pl.col("game") != "g6"),
+        rows.filter(pl.col("game") == "g6").drop("perf"),
+    )
+    if name in ("row_function", "roster_teammates", "roster_opponent_role"):
+        future = rows.filter(pl.col("game") == "g6")
+
+    on_polars = GENERATORS[name]()
+    polars_fit = on_polars.fit_transform(history)
+    polars_future = on_polars.future_transform(future)
+
+    on_pandas = GENERATORS[name]()
+    pandas_fit = on_pandas.fit_transform(history.to_pandas())
+    pandas_future = on_pandas.future_transform(future.to_pandas())
+
+    assert_frame_equal(pl.from_pandas(pandas_fit), polars_fit, check_dtypes=False)
+    assert_frame_equal(pl.from_pandas(pandas_future), polars_future, check_dtypes=False)
