@@ -43,7 +43,7 @@ import sys
 import tempfile
 import tomllib
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
 
@@ -57,8 +57,13 @@ import spforge
 from spforge import AutoPipeline, FeatureGeneratorPipeline
 from spforge.data_structures import ColumnNames
 from spforge.feature_generator import (
+    CandidateHistoryGenerator,
+    ConditionalObservationHistoryGenerator,
     FirstKnownContextGenerator,
     LagTransformer,
+    LeagueRateLevelFilter,
+    PreviousObservedMarketFeatureGenerator,
+    ResidualFeatureGenerator,
     RollingMeanDaysTransformer,
     RollingWindowTransformer,
     RosterWeightedMean,
@@ -546,6 +551,225 @@ def _polars_native_generators():
     return pipeline, prepare(future), pipeline.fit_transform(prepare(fit))
 
 
+def _candidate_history():
+    """Candidate history over choice events: windowed rates, matched and eligible subsets, a mean
+    of a value, a difference of two features and a residual rate against an expected share."""
+    days = [date(2025, 9, 7), date(2025, 9, 14), date(2025, 9, 21)]
+    events = pl.DataFrame(
+        {
+            "game_id": [f"g{game}" for game in (1, 2, 3) for _ in range(4)],
+            "play_id": [1, 1, 2, 2] * 3,
+            "game_date": [day for day in days for _ in range(4)],
+            "season": [2025] * 12,
+            "posteam": ["A"] * 12,
+            "candidate_player_id": ["p", "q"] * 6,
+            "position": ["WR", "RB"] * 6,
+            "family": [0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1],
+            "share": [0.25, 0.75] * 6,
+            "target": [1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0],
+            "yards": [5.0, None, 7.0, None, None, 4.0, 3.0, None, None, 6.0, 2.0, None],
+        }
+    )
+
+    def build():
+        return CandidateHistoryGenerator(
+            expected_share_column="share",
+            features=[
+                {"name": "rate", "statistic": "rate", "last_games": 4},
+                {"name": "snaps", "statistic": "opportunities", "last_games": 4},
+                {
+                    "name": "family_1_rate",
+                    "statistic": "rate",
+                    "where": {"family": 1},
+                    "eligible": {"position": ["WR"]},
+                    "last_games": 4,
+                },
+                {"name": "games", "statistic": "games", "per_team": False, "same_season": True},
+                {
+                    "name": "yards_mean",
+                    "statistic": "mean",
+                    "value": "yards",
+                    "per_team": False,
+                    "last_games": 4,
+                },
+                {"name": "family_rate", "statistic": "rate", "match": ["family"], "last_games": 4},
+                {
+                    "name": "family_recent",
+                    "statistic": "rate",
+                    "match": ["family"],
+                    "per_team": False,
+                    "last_games": 1,
+                },
+                {
+                    "name": "family_delta",
+                    "statistic": "difference",
+                    "of": ["family_recent", "family_rate"],
+                },
+                {
+                    "name": "residual",
+                    "statistic": "residual_rate",
+                    "per_team": False,
+                    "same_season": True,
+                },
+            ],
+        )
+
+    requests = [
+        "game_id",
+        "game_date",
+        "season",
+        "posteam",
+        "candidate_player_id",
+        "position",
+        "family",
+    ]
+    future = pl.DataFrame(
+        {
+            "game_id": ["g4"] * 3,
+            "game_date": [date(2025, 9, 28)] * 3,
+            "season": [2025] * 3,
+            "posteam": ["A"] * 3,
+            "candidate_player_id": ["p", "p", "rookie"],
+            "position": ["WR", "WR", "WR"],
+            "family": [0, 1, 1],
+        }
+    )
+    return build, events.select(requests).unique(maintain_order=True), future, {"events": events}
+
+
+def _conditional_observation_history():
+    """Day-window, observation-window, lag and count history of an eligible target per actor."""
+    source = pl.DataFrame(
+        {
+            "event": ["a", "a", "b", "c", "d", "e", "f", "f"],
+            "actor": [1, 2, 1, 1, 1, 1, 1, 3],
+            "date": [datetime(2025, 1, day, tzinfo=UTC) for day in (1, 1, 2, 2, 3, 4, 6, 6)],
+            "value": [10.0, 90.0, 30.0, 50.0, None, 0.0, 20.0, 40.0],
+            "eligible": [True, True, True, True, False, True, True, True],
+        }
+    )
+
+    def build():
+        return ConditionalObservationHistoryGenerator(
+            target_column="value",
+            date_column="date",
+            event_keys=("event", "actor"),
+            granularity=("actor",),
+            eligibility_column="eligible",
+            day_means={"days2": 2},
+            observation_means={"last2": 2},
+            lags={"lag1": 1},
+            count_column="count",
+        )
+
+    return build, source.head(6), source.tail(2).drop("value", "eligible"), {}
+
+
+def _previous_observed_market():
+    """Each entity's earlier observed market target and rate over windows of observations."""
+    history = pl.DataFrame(
+        {
+            "game": ["g1", "g1", "g2", "g3", "g3"],
+            "player": ["A", "B", "A", "A", "B"],
+            "date": [date(2026, 1, day) for day in (1, 1, 2, 3, 3)],
+            "market": [10.0, 4.0, None, 18.0, 6.0],
+            "exposure": [20.0, 10.0, 20.0, 30.0, 12.0],
+        }
+    )
+    future = pl.DataFrame(
+        {"game": ["g4"] * 3, "player": ["A", "B", "New"], "date": [date(2026, 1, 4)] * 3}
+    )
+
+    def build():
+        return PreviousObservedMarketFeatureGenerator(
+            match_id="game",
+            entity_id="player",
+            start_date="date",
+            market_target="market",
+            exposure="exposure",
+            output_prefix="prior",
+            windows=(1, 2),
+        )
+
+    return build, history, future, {}
+
+
+def _league_rate_filter():
+    """A league's pre-date rate as a fitted local-level filter over binary events across two seasons."""
+    games = [
+        (f"g{index}", date(2024, 10, 1) + timedelta(days=7 * index), 2024 + index // 6)
+        for index in range(12)
+    ]
+    labels = [0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 1, 0]
+    events = pl.DataFrame(
+        [
+            {
+                "game_id": game,
+                "game_date": day,
+                "season": season,
+                "league": "L",
+                "is_playoffs": index == 5,
+                "action_number": action,
+                "is_oreb": labels[(index + action) % len(labels)],
+            }
+            for index, (game, day, season) in enumerate(games)
+            for action in range(5)
+        ]
+    )
+    requests = events.select("game_id", "game_date", "season", "league").unique(maintain_order=True)
+    future = pl.DataFrame(
+        {"game_id": ["g12"], "game_date": [date(2025, 3, 31)], "season": [2025], "league": ["L"]}
+    )
+
+    def build():
+        return LeagueRateLevelFilter(output="league_rate", label_column="is_oreb", initial_rate=0.3)
+
+    return build, requests, future, {"events": events}
+
+
+def _residual():
+    """A realized-minus-predicted residual with its observation weight, and the served prediction."""
+    history = pl.DataFrame(
+        {
+            "game": ["g1", "g2", "g3"],
+            "date": [date(2025, 1, day) for day in (1, 2, 3)],
+            "kills": [12.0, None, 20.0],
+            "forecast": [10.0, 11.0, 23.5],
+        }
+    )
+    future = pl.DataFrame({"game": ["g4"], "date": [date(2025, 1, 4)], "forecast": [15.0]})
+
+    def build():
+        return ResidualFeatureGenerator(
+            target_column="kills",
+            prediction_column="forecast",
+            residual_output_column="residual",
+            prediction_output_column="prediction",
+            observation_output_column="observed",
+            key_columns=("game",),
+            history_date_column="date",
+        )
+
+    return build, history, future, {}
+
+
+# Generators a consumer declares by name and fits on its own rows: (build, history, future, fit kwargs).
+GENERATOR_INPUTS: dict[str, Callable[[], tuple]] = {
+    "candidate_history": _candidate_history,
+    "conditional_observation_history": _conditional_observation_history,
+    "previous_observed_market": _previous_observed_market,
+    "league_rate_filter": _league_rate_filter,
+    "residual": _residual,
+}
+
+
+def _fitted_generator(name: str):
+    """A GENERATOR_INPUTS generator fitted on its history, with the rows it serves."""
+    build, history, future, fit_kwargs = GENERATOR_INPUTS[name]()
+    generator = build()
+    return generator, future, generator.fit_transform(history, **fit_kwargs)
+
+
 def _tuned_rating():
     """A rating tuned through PerformanceRatingTuner, then fitted over history."""
     from spforge.hyperparameter_tuning import ParamSpec, PerformanceRatingTuner  # noqa: PLC0415
@@ -618,6 +842,7 @@ CASES: dict[str, Case] = {
     "fitted_rating_opponent_context": _fitted_rating_opponent_context,
     "tuned_rating": _tuned_rating,
     "polars_native_generators": _polars_native_generators,
+    **{name: (lambda name=name: _fitted_generator(name)) for name in GENERATOR_INPUTS},
 }
 
 

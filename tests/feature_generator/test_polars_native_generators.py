@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pickle
+
 import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
@@ -12,6 +14,7 @@ from spforge.feature_generator import (
     RowFunctionFeature,
     SeasonTeamGameMeanGenerator,
 )
+from spforge.release_record import GENERATOR_INPUTS
 from spforge.serving_contract import exercise_persisted_future_contract
 
 
@@ -146,3 +149,47 @@ def test_pandas_input_computes_what_polars_input_does(name):
 
     assert_frame_equal(pl.from_pandas(pandas_fit), polars_fit, check_dtypes=False)
     assert_frame_equal(pl.from_pandas(pandas_future), polars_future, check_dtypes=False)
+
+
+def _pandas(value):
+    return value.to_pandas() if isinstance(value, pl.DataFrame) else value
+
+
+@pytest.mark.parametrize("name", sorted(GENERATOR_INPUTS))
+def test_pandas_input_to_a_history_generator_computes_what_polars_input_does(name):
+    build, history, future, fit_kwargs = GENERATOR_INPUTS[name]()
+
+    on_polars = build()
+    polars_fit = on_polars.fit_transform(history, **fit_kwargs)
+    polars_future = on_polars.future_transform(future)
+
+    on_pandas = build()
+    pandas_fit = on_pandas.fit_transform(
+        history.to_pandas(), **{key: _pandas(value) for key, value in fit_kwargs.items()}
+    )
+    pandas_future = on_pandas.future_transform(future.to_pandas())
+
+    assert_frame_equal(pl.from_pandas(pandas_fit), polars_fit, check_dtypes=False)
+    assert_frame_equal(pl.from_pandas(pandas_future), polars_future, check_dtypes=False)
+
+
+@pytest.mark.parametrize("name", ["candidate_history", "league_rate_filter"])
+def test_a_saved_event_history_serves_what_its_fit_gives_a_request_with_no_events_yet(name):
+    """A request whose game has no events yet gets the same pre-game state from a fit that holds
+    it as from the saved fit served after a pickle round trip."""
+    build, history, future, fit_kwargs = GENERATOR_INPUTS[name]()
+    keys = list(build().serving_contract.key_columns)
+    produced = build().features_out
+
+    fitted_with_request = build().fit_transform(
+        pl.concat([history, future], how="diagonal"), **fit_kwargs
+    )
+    expected = fitted_with_request.join(future.select(keys).unique(), on=keys).select(
+        keys + produced
+    )
+
+    saved = build()
+    saved.fit_transform(history, **fit_kwargs)
+    served = pickle.loads(pickle.dumps(saved)).future_transform(future).select(keys + produced)
+
+    assert_frame_equal(served.unique().sort(keys), expected.unique().sort(keys), check_dtypes=False)

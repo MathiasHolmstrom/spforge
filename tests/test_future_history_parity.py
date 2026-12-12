@@ -26,8 +26,10 @@ import pytest
 
 from spforge.data_structures import ColumnNames
 from spforge.feature_generator import (
+    ConditionalObservationHistoryGenerator,
     FirstKnownContextGenerator,
     LagTransformer,
+    PreviousObservedMarketFeatureGenerator,
     RollingMeanDaysTransformer,
     RollingWindowTransformer,
     SeasonTeamGameMeanGenerator,
@@ -324,6 +326,40 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[pl.DataFrame], pl.DataFra
             games_output_column="team_games",
         ),
         lambda f: f.with_columns(pl.col("date").str.to_date()),
+        False,
+    ),
+    "conditional_observation_history": (
+        lambda: ConditionalObservationHistoryGenerator(
+            target_column="perf",
+            date_column="date",
+            event_keys=("game", "player"),
+            granularity=("player",),
+            eligibility_column="eligible",
+            day_means={"perf_days3": 3},
+            observation_means={"perf_last2": 2},
+            lags={"perf_lag1": 1},
+            count_column="perf_count",
+        ),
+        lambda f: f.with_columns(
+            pl.col("date").str.to_datetime().dt.replace_time_zone("UTC"),
+            pl.col("perf").is_not_null().alias("eligible"),
+        ),
+        False,
+    ),
+    "previous_observed_market": (
+        lambda: PreviousObservedMarketFeatureGenerator(
+            match_id="game",
+            entity_id="player",
+            start_date="date",
+            market_target="perf",
+            exposure="exposure",
+            output_prefix="prior",
+            windows=(1, 3),
+        ),
+        lambda f: f.with_columns(
+            pl.col("date").str.to_date(),
+            (10.0 + pl.col("game").str.slice(1).cast(pl.Float64) % 4).alias("exposure"),
+        ),
         False,
     ),
 }
