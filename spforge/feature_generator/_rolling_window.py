@@ -69,8 +69,12 @@ class RollingWindowTransformer(LagGenerator):
         unique_constraint: list[str] | None = None,
         match_id_column: str | None = None,
         update_column: str | None = None,
+        weight_group_rows: bool = False,
     ):
         """
+        :param weight_group_rows: With ``group_to_granularity``, weight each grouped event by its number of input
+            rows, so the window's mean is the mean over the rows of its events (the rows' sum over their count)
+            instead of each event's mean counting once. Default False (each event counts once).
         :param features:   Features to create rolling mean for
         :param window: Window size for rolling mean.
             If 10 will calculate rolling mean over the prior 10 observations
@@ -112,6 +116,16 @@ class RollingWindowTransformer(LagGenerator):
         self.window = window
         self.min_periods = min_periods
         self._future_state_df = None
+        self.weight_group_rows = weight_group_rows
+        if weight_group_rows:
+            if scale_by_participation_weight or aggregation == "var":
+                raise NotImplementedError(
+                    "weight_group_rows combines with neither a participation weight nor a variance."
+                )
+            if not self._aggregates_to_group_granularity():
+                raise ValueError(
+                    "weight_group_rows needs group_to_granularity events finer than unique_constraint."
+                )
 
     @nw.narwhalify
     @historical_lag_transformations_wrapper
@@ -241,6 +255,9 @@ class RollingWindowTransformer(LagGenerator):
                 known = known & ~weight.is_null() & (weight > 0)
             else:
                 weight = nw.lit(1.0)
+            if self.weight_group_rows:
+                weight = nw.col("__group_rows").cast(nw.Float64)
+                known = known & ~weight.is_null() & (weight > 0)
             known = known.fill_null(False)
             terms[feature] = {
                 "count": (f"__window_count{index}", nw.when(known).then(1).otherwise(0)),

@@ -10,6 +10,9 @@ from spforge.feature_generator._utils import numeric_null_literal
 
 
 class LagGenerator(FeatureGenerator):
+    # Whether a grouped event weighs by its number of input rows (``__group_rows``); set by generators offering it.
+    weight_group_rows: bool = False
+
     @property
     def history_validation_contract(self) -> FeatureHistoryContract | None:
         if not self.column_names or not self.unique_constraint or not self.history_date_column:
@@ -199,6 +202,8 @@ class LagGenerator(FeatureGenerator):
 
         if additional_cols:
             cols.extend(additional_cols)
+        if self.weight_group_rows:
+            cols.append("__group_rows")
 
         cols = list(dict.fromkeys(cols))
 
@@ -343,6 +348,11 @@ class LagGenerator(FeatureGenerator):
                 [*self.group_to_granularity, *((self.update_column,) if self.update_column else ())]
             )
         )
+        if self.weight_group_rows:
+            df = df.with_columns(
+                nw.col(keys[0]).len().over(*keys).cast(nw.Float64).alias("__group_rows")
+            )
+            aggr_cols.append("__group_rows")
         return (
             df.group_by(keys)
             .agg([nw.col(column).mean() for column in aggr_cols] + [nw.col(sort_col).min()])
