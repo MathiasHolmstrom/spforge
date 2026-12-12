@@ -2970,6 +2970,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         team_rate: bool = False,
         *,
         opponent_context_terms: bool = False,
+        player_context_terms: bool = False,
         defense_team_entity_prior_strength: float | None = None,
         defense_team_entity_max_weight: float | None = None,
         defense_team_entity_reversion_retention: float = 1.0,
@@ -3106,6 +3107,17 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 feature
                 for feature in self._performance_features
                 if not feature.startswith("opponent_team_rating*")
+            ]
+        # player_context_terms (off by default): a coefficient named
+        # ``player_rating*<column>`` multiplies the player's own rating by a
+        # declared context column, so how much of a player's level the
+        # expectation reads is fitted per context. It is computed, never a row column.
+        self.player_context_terms = bool(player_context_terms)
+        if getattr(self, "player_context_terms", False):
+            self._performance_features = [
+                feature
+                for feature in self._performance_features
+                if not feature.startswith("player_rating*")
             ]
         self._performance_features.extend(
             column
@@ -7705,6 +7717,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     features[name] = (
                         float(opponent_rating_value)
                         * features[name[len("opponent_team_rating*") :]]
+                    )
+        if getattr(self, "player_context_terms", False):
+            for name in self._performance_predictor.coefficients:
+                if name.startswith("player_rating*"):
+                    features[name] = (
+                        float(player_rating_value) * features[name[len("player_rating*") :]]
                     )
         return features
 

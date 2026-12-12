@@ -590,6 +590,7 @@ class PredictedPerformanceOptimizer:
                 center_column_terms
                 or names[index] in _RATING_STATE_TERMS
                 or names[index].startswith("opponent_team_rating*")
+                or names[index].startswith("player_rating*")
             )
             and names[index] not in predictor.feature_centers
         ]

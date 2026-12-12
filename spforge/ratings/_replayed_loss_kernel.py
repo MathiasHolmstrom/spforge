@@ -17,6 +17,7 @@ from spforge.ratings._compiled_performance_predictor import (
     _EXTRA_FEATURE_OFFSET,
     _FEATURE_IDS,
     _OPPONENT_CONTEXT_OFFSET,
+    _PLAYER_CONTEXT_OFFSET,
     _TEAMMATE_DAY,
     _TEAMMATE_DAY_SUM,
     _TEAMMATE_DAY_WEIGHT,
@@ -200,7 +201,8 @@ def _score_exact_local(
                     val = extra_values[occurrence, col]
                 score += coefficients[index] * val
             else:
-                col = fid - _OPPONENT_CONTEXT_OFFSET
+                is_player_term = fid >= _PLAYER_CONTEXT_OFFSET
+                col = fid - (_PLAYER_CONTEXT_OFFSET if is_player_term else _OPPONENT_CONTEXT_OFFSET)
                 if col == teammate_col:
                     val = side_teammate[item]
                 elif col == opp_ctx_col:
@@ -209,7 +211,9 @@ def _score_exact_local(
                     val = side_opp_ctx2[item]
                 else:
                     val = extra_values[occurrence, col]
-                score += coefficients[index] * (opponent_rating * val)
+                score += coefficients[index] * (
+                    (player_rating if is_player_term else opponent_rating) * val
+                )
         elif fid == 0:
             score += coefficients[index] * player_rating
         elif fid == 4 or fid == 6:
@@ -2801,7 +2805,8 @@ class ReplayedLossContext:
             )
         ]
         self._other_opp_readers_mask = np.isin(self.feature_ids, other_readers) | (
-            self.feature_ids >= _OPPONENT_CONTEXT_OFFSET
+            (self.feature_ids >= _OPPONENT_CONTEXT_OFFSET)
+            & (self.feature_ids < _PLAYER_CONTEXT_OFFSET)
         )
 
         self.max_pending, self.max_group_matches, self.max_side_length = _max_group_bounds(

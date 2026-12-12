@@ -16,6 +16,7 @@ from numba import njit
 from spforge.ratings._compiled_performance_predictor import (
     _EXTRA_FEATURE_OFFSET,
     _OPPONENT_CONTEXT_OFFSET,
+    _PLAYER_CONTEXT_OFFSET,
     _REVERSION_ANCHOR_HISTORY,
     _REVERSION_ANCHOR_POPULATION,
     _REVERSION_ANCHOR_ZERO,
@@ -380,7 +381,7 @@ def _vec_score_exact(
                     val = extra_values[occurrence, col]
                     for k in range(K):
                         out_score[k] += coeff_mat[idx, k] * val
-            else:
+            elif fid < _PLAYER_CONTEXT_OFFSET:
                 col = fid - _OPPONENT_CONTEXT_OFFSET
                 if col == teammate_col:
                     for k in range(K):
@@ -389,6 +390,15 @@ def _vec_score_exact(
                     val = extra_values[occurrence, col]
                     for k in range(K):
                         out_score[k] += coeff_mat[idx, k] * (opp[k] * val)
+            else:
+                col = fid - _PLAYER_CONTEXT_OFFSET
+                if col == teammate_col:
+                    for k in range(K):
+                        out_score[k] += coeff_mat[idx, k] * (pr[k] * side_teammate[item, k])
+                else:
+                    val = extra_values[occurrence, col]
+                    for k in range(K):
+                        out_score[k] += coeff_mat[idx, k] * (pr[k] * val)
         elif fid == 0:
             for k in range(K):
                 out_score[k] += coeff_mat[idx, k] * pr[k]

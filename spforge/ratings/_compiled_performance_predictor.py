@@ -32,6 +32,11 @@ _EXTRA_FEATURE_OFFSET = 10_000
 # coefficient. Its id is this offset plus the context column's extra index.
 _OPPONENT_CONTEXT_OFFSET = 20_000
 OPPONENT_CONTEXT_PREFIX = "opponent_team_rating*"
+# ``player_rating*<context>`` (off unless a predictor declares it): how much of the player's own rating the
+# expectation reads in a declared context, i.e. the player's rating times that row's context value, with its
+# own fitted coefficient. Its id is this offset plus the context column's extra index.
+_PLAYER_CONTEXT_OFFSET = 30_000
+PLAYER_CONTEXT_PREFIX = "player_rating*"
 
 
 def opponent_context_column(feature: str) -> str | None:
@@ -53,6 +58,13 @@ def _feature_id(feature: str, extra_feature_ids: dict[str, int]) -> int | None:
                 f"{feature} needs its context column {context!r} declared as a predictor term"
             )
         return _OPPONENT_CONTEXT_OFFSET + extra_feature_ids[context] - _EXTRA_FEATURE_OFFSET
+    if feature.startswith(PLAYER_CONTEXT_PREFIX):
+        context = feature[len(PLAYER_CONTEXT_PREFIX) :]
+        if context not in extra_feature_ids:
+            raise ValueError(
+                f"{feature} needs its context column {context!r} declared as a predictor term"
+            )
+        return _PLAYER_CONTEXT_OFFSET + extra_feature_ids[context] - _EXTRA_FEATURE_OFFSET
     return extra_feature_ids.get(feature)
 
 
@@ -736,7 +748,9 @@ def _defense_team_entity_rating_scale(compiled_predictor: CompiledPerformancePre
             "team_rating_difference",
         )
     ]
-    reads_opponent = np.isin(feature_ids, other_readers) | (feature_ids >= _OPPONENT_CONTEXT_OFFSET)
+    reads_opponent = np.isin(feature_ids, other_readers) | (
+        (feature_ids >= _OPPONENT_CONTEXT_OFFSET) & (feature_ids < _PLAYER_CONTEXT_OFFSET)
+    )
     if bool(np.any(reads_opponent & (coefficients != 0.0))):
         raise ValueError(
             "defense_team_entity_rating_scale needs the defending rating read only by opponent_team_rating"
@@ -1041,8 +1055,11 @@ def run_staged_historical_rating_kernel(
         unsupported = {
             int(feature_id)
             for feature_id in compiled_predictor.feature_ids
-            if feature_id < _EXTRA_FEATURE_OFFSET
-            and int(feature_id) not in allowed_rating_feature_ids
+            if (
+                feature_id < _EXTRA_FEATURE_OFFSET
+                and int(feature_id) not in allowed_rating_feature_ids
+            )
+            or feature_id >= _PLAYER_CONTEXT_OFFSET
         }
         if unsupported:
             raise ValueError(
@@ -1057,7 +1074,8 @@ def run_staged_historical_rating_kernel(
         unsupported = {
             int(feature_id)
             for feature_id in compiled_predictor.feature_ids
-            if feature_id < _EXTRA_FEATURE_OFFSET and int(feature_id) != 0
+            if (feature_id < _EXTRA_FEATURE_OFFSET and int(feature_id) != 0)
+            or feature_id >= _PLAYER_CONTEXT_OFFSET
         }
         if unsupported:
             raise ValueError(
@@ -9638,6 +9656,8 @@ def _feature_value(
     reference_rating: float,
     extra_values: np.ndarray,
 ) -> float:
+    if feature_id >= _PLAYER_CONTEXT_OFFSET:
+        return player_rating * extra_values[feature_id - _PLAYER_CONTEXT_OFFSET]
     if feature_id >= _OPPONENT_CONTEXT_OFFSET:
         return opponent_rating * extra_values[feature_id - _OPPONENT_CONTEXT_OFFSET]
     if feature_id >= _EXTRA_FEATURE_OFFSET:
