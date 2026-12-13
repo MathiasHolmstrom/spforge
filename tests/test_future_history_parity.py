@@ -30,6 +30,7 @@ from spforge.feature_generator import (
     FirstKnownContextGenerator,
     LagTransformer,
     PreviousObservedMarketFeatureGenerator,
+    PriorPeriodCarryoverGenerator,
     RollingMeanDaysTransformer,
     RollingWindowTransformer,
     SeasonTeamGameMeanGenerator,
@@ -119,6 +120,47 @@ def _team_rows(frame: pl.DataFrame) -> pl.DataFrame:
         frame.group_by("game", "date", "team", maintain_order=True)
         .agg(pl.col("perf").mean())
         .with_columns(pl.lit("team").alias("player"))
+    )
+
+
+def _in_months(*openers: int) -> Callable[[pl.DataFrame], pl.DataFrame]:
+    """The history with a new calendar month (a period) opening at each of the ``openers`` games,
+    a count per row and a per-player transition input."""
+
+    def prepare(frame: pl.DataFrame) -> pl.DataFrame:
+        day = pl.col("game").str.slice(1).cast(pl.Int32)
+        month = 1 + pl.sum_horizontal([(day >= opener).cast(pl.Int32) for opener in openers])
+        return frame.with_columns(
+            pl.format(
+                "2021-{}-{}", month.cast(pl.String).str.zfill(2), pl.col("date").str.slice(8)
+            ).alias("date"),
+            (10.0 + day % 4).alias("opportunities"),
+            pl.when(pl.col("player").str.ends_with("1")).then(1.0).otherwise(0.0).alias("carry"),
+        )
+
+    return prepare
+
+
+def _fitted_period_transition() -> Callable[[], object]:
+    return _player_rating(
+        {"participation_weight": "opportunities"},
+        performance_predictor="difference",
+        intercept=0.0,
+        sigmoid=False,
+        fit_intercept=False,
+        requires_centered_target_mean=False,
+        target_model="log",
+        rating_change_multiplier_offense=0.1,
+        confidence_weight=0.0,
+        scale_participation_weights=True,
+        auto_scale_participation_weights=False,
+        rating_reversion_period_start_month=1,
+        rating_reversion_period_months=1,
+        rating_reversion_count_column="opportunities",
+        rating_reversion_lookback_periods=1,
+        rating_reversion_min_periods=1,
+        rating_reversion_min_count=0.0,
+        rating_transition_fit_columns=["carry"],
     )
 
 
@@ -284,6 +326,19 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[pl.DataFrame], pl.DataFra
         ),
         True,
     ),
+    # The held-out game opens a period: it is served with the fit of the whole history, the
+    # coefficients the longer history gives that period.
+    "player_fitted_period_transition_new_period": (
+        _fitted_period_transition(),
+        _in_months(7, 13, 20),
+        True,
+    ),
+    # The held-out game is inside a period fitted from the periods before it.
+    "player_fitted_period_transition_known_period": (
+        _fitted_period_transition(),
+        _in_months(7, 13, 18),
+        True,
+    ),
     "team_rating": (_team_rating, _team_rows, True),
     "lag": (
         lambda: LagTransformer(features=["perf"], lag_length=2, granularity=["player"]),
@@ -344,6 +399,21 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[pl.DataFrame], pl.DataFra
             pl.col("date").str.to_datetime().dt.replace_time_zone("UTC"),
             pl.col("perf").is_not_null().alias("eligible"),
         ),
+        False,
+    ),
+    "prior_period_carryover": (
+        lambda: PriorPeriodCarryoverGenerator(
+            count_column="opportunities",
+            log_count_output_column="prior_log_count",
+            team_change_output_column="prior_team_change",
+            entity_column="player",
+            team_column="team",
+            match_column="game",
+            date_column="date",
+            period_start_month=1,
+            period_months=1,
+        ),
+        _in_months(7, 13, 20),
         False,
     ),
     "previous_observed_market": (
