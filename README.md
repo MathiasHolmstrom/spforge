@@ -20,8 +20,19 @@ Typical use cases include:
 
 ## Installation
 
+Install the current version from GitHub. The release on PyPI is older and does not run the examples below.
+
 ```bash
-pip install spforge
+pip install git+https://github.com/MathiasHolmstrom/spforge
+```
+
+The examples and their sample data live in the repository, so run them from a clone:
+
+```bash
+git clone https://github.com/MathiasHolmstrom/spforge
+cd spforge
+pip install .
+python -m examples.nba.game_winner_example
 ```
 
 ## Core assumptions
