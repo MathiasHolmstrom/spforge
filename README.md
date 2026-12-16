@@ -42,8 +42,7 @@ Before diving into examples, here are fundamental concepts that guide how spforg
 
 - **State management lifecycle**:
   - `fit_calibration(df)`: Ratings only. Learn the rating's fixed state (start ratings, weight scaling, predictor terms) on an earlier slice, before any player history
-  - `fit_transform(df)`: Learn patterns from historical data (ratings update, windows build up)
-  - `transform(df)`: Apply to more historical data (continues updating state)
+  - `fit_transform(df)`: Learn patterns from historical data (ratings update, windows build up). Calling it again with later data continues from the fitted state
   - `future_transform(df)`: Generate features for prediction WITHOUT updating internal state (read-only). Its rows must be dated strictly after the fitted history
 
 - **Known vs unknown rating features**: a rating generator's outputs are split into `RatingKnownFeatures` (safe model inputs: computed only from information available before the match) and `RatingUnknownFeatures` (diagnostics). In history, the team and opponent ratings a performance predictor reads are aggregated by the teammates' and opponents' *realized* playing time, so `player_predicted_performance` is unknown whenever the predictor uses any of `PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES` (team/opponent ratings, rating differences and means, offense-vs-defense matchups). A predictor that reads only `player_rating`, `log_player_rating` or `rating_over_reference`, plus the row's own context columns (home, playoffs, a league environment, ...) and the intercept, predicts from pre-match information only; request `player_expected_performance` to get that same expected performance as a known feature. The generator refuses it at construction when the predictor reads realized participation.
@@ -258,8 +257,7 @@ future_df = features_pipeline.future_transform(future_df)
 
 **Key points:**
 - `fit_calibration`: Learn the rating's fixed state, on data earlier than the history
-- `fit_transform`: Learn ratings/patterns from historical data (updates internal state)
-- `transform`: Apply to more historical data (continues updating state)
+- `fit_transform`: Learn ratings/patterns from historical data (updates internal state); call it again with later data to continue
 - `future_transform`: Generate features for prediction (read-only, no state updates)
 - Features are automatically shifted by 1 match to prevent data leakage
 
@@ -454,3 +452,4 @@ For complete, runnable examples with detailed explanations:
 - **[examples/nba/cross_validation_example.py](examples/nba/cross_validation_example.py)** - Time-series CV, distributions, and scoring
 - **[examples/nba/predictor_transformers_example.py](examples/nba/predictor_transformers_example.py)** - Multi-stage hierarchical modeling
 - **[examples/nba/game_winner_example.py](examples/nba/game_winner_example.py)** - Basic workflow for game winner prediction
+- **[examples/nba/rating_tuning_example.py](examples/nba/rating_tuning_example.py)** - Parameter search for a rating, a precision update and a shared team prior
