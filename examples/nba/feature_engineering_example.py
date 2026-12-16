@@ -66,16 +66,16 @@ print()
 
 # 1. PLAYER RATING GENERATOR
 # Maintains Elo-style ratings for each player that update after each game
-# - Separate offense and defense ratings
+# - One rating per player here (use_off_def_split=False): points has no defense column
 # - Ratings increase after strong performances, decrease after weak ones
 # - The "rating difference" feature compares a player's rating vs their opponent's
 player_rating_generator = PlayerPerformanceRatingGenerator(
     performance_column="points",  # Use points scored to update ratings
+    use_off_def_split=False,  # one rating per player: points scored
     performance_coefficients={"player_rating": 1.0, "opponent_team_rating": 0.0},
     target_model="log1p",
     requires_centered_target_mean=False,
     rating_change_multiplier_offense=0.05,
-    rating_change_multiplier_defense=0.05,
     column_names=column_names,
     features_out=[
         RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED  # Output pre-match rating difference
@@ -132,15 +132,11 @@ print()
 # ====================================================================
 
 # Split data into historical (for training) and future (for prediction)
-most_recent_5_games = (
-    df.select(pl.col(column_names.match_id))
-    .unique(maintain_order=True)
-    .tail(5)
-    .get_column(column_names.match_id)
-    .to_list()
-)
-historical_df = df.filter(~pl.col(column_names.match_id).is_in(most_recent_5_games))
-future_df = df.filter(pl.col(column_names.match_id).is_in(most_recent_5_games))
+# "Future" rows must be dated strictly after the history, so split on a date, not a game count.
+game_dates = df[column_names.start_date].unique().sort()
+future_start = game_dates[-2]
+historical_df = df.filter(pl.col(column_names.start_date) < future_start)
+future_df = df.filter(pl.col(column_names.start_date) >= future_start)
 
 historical_games = historical_df.select(pl.col(column_names.match_id).n_unique()).to_series().item()
 future_games = future_df.select(pl.col(column_names.match_id).n_unique()).to_series().item()
@@ -153,6 +149,14 @@ print()
 # - Lags/rolling windows build up from initial games
 # - Internal state (ratings, windows) is MUTATED
 print("Applying fit_transform to historical data...")
+# The rating first learns its fixed state (start ratings, weight scaling) on the earliest games.
+# Player history and models are then built on the games after them.
+calibration_cutoff = historical_df[column_names.start_date].unique().sort()
+calibration_cutoff = calibration_cutoff[len(calibration_cutoff) // 4]
+player_rating_generator.fit_calibration(
+    historical_df.filter(pl.col(column_names.start_date) < calibration_cutoff)
+)
+historical_df = historical_df.filter(pl.col(column_names.start_date) >= calibration_cutoff)
 historical_df = features_pipeline.fit_transform(historical_df).to_pandas()
 print(f"  Generated {len(features_pipeline.features_out)} features:")
 for feature in features_pipeline.features_out:

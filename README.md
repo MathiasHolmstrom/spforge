@@ -41,9 +41,10 @@ Before diving into examples, here are fundamental concepts that guide how spforg
 - **Elo-style ratings**: Player and team ratings evolve over time based on match performance. Think of it like a chess rating - win against strong opponents and your rating increases more. Ratings are calculated BEFORE each match to avoid leakage.
 
 - **State management lifecycle**:
+  - `fit_calibration(df)`: Ratings only. Learn the rating's fixed state (start ratings, weight scaling, predictor terms) on an earlier slice, before any player history
   - `fit_transform(df)`: Learn patterns from historical data (ratings update, windows build up)
   - `transform(df)`: Apply to more historical data (continues updating state)
-  - `future_transform(df)`: Generate features for prediction WITHOUT updating internal state (read-only)
+  - `future_transform(df)`: Generate features for prediction WITHOUT updating internal state (read-only). Its rows must be dated strictly after the fitted history
 
 - **Known vs unknown rating features**: a rating generator's outputs are split into `RatingKnownFeatures` (safe model inputs: computed only from information available before the match) and `RatingUnknownFeatures` (diagnostics). In history, the team and opponent ratings a performance predictor reads are aggregated by the teammates' and opponents' *realized* playing time, so `player_predicted_performance` is unknown whenever the predictor uses any of `PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES` (team/opponent ratings, rating differences and means, offense-vs-defense matchups). A predictor that reads only `player_rating`, `log_player_rating` or `rating_over_reference`, plus the row's own context columns (home, playoffs, a league environment, ...) and the intercept, predicts from pre-match information only; request `player_expected_performance` to get that same expected performance as a known feature. The generator refuses it at construction when the predictor reads realized participation.
 
@@ -94,11 +95,14 @@ df = (
     .drop(columns=["team_count"])
 )
 
-# Step 4: Split into historical (training) and future (prediction) data
+# Step 4: Split by date into calibration, historical (training) and future (prediction) data
 # In production, "future" would be upcoming games without outcomes
-most_recent_10_games = df[column_names.match_id].unique()[-10:]
-historical_df = df[~df[column_names.match_id].isin(most_recent_10_games)]
-future_df = df[df[column_names.match_id].isin(most_recent_10_games)].drop(columns=["won"])
+game_dates = df[column_names.start_date].drop_duplicates().tolist()
+history_start = game_dates[len(game_dates) // 4]
+future_start = game_dates[-3]
+calibration_df = df[df[column_names.start_date] < history_start]
+historical_df = df[df[column_names.start_date].between(history_start, future_start, inclusive="left")]
+future_df = df[df[column_names.start_date] >= future_start].drop(columns=["won"])
 
 # Step 5: Generate player ratings based on win/loss history
 # Each player gets a rating that updates after each game
@@ -112,6 +116,8 @@ rating_generator = PlayerPerformanceRatingGenerator(
     column_names=column_names,
     non_predictor_features_out=[RatingKnownFeatures.PLAYER_RATING],
 )
+# fit_calibration learns the rating's fixed state on the earliest games
+rating_generator.fit_calibration(calibration_df)
 # fit_transform learns ratings from historical games
 historical_df = rating_generator.fit_transform(historical_df)
 
@@ -150,16 +156,27 @@ Output:
 ```
             start_date     team_id  team_id_opponent  game_winner_probability
 game_id                                                                      
-0022200767  2023-01-31  1610612749        1610612766                 0.731718
-0022200768  2023-01-31  1610612740        1610612743                 0.242622
-0022200770  2023-02-01  1610612753        1610612755                 0.278237
-0022200771  2023-02-01  1610612757        1610612763                 0.340883
-0022200772  2023-02-01  1610612738        1610612751                 0.629010
-0022200773  2023-02-01  1610612745        1610612760                 0.401803
-0022200774  2023-02-01  1610612744        1610612750                 0.430164
-0022200775  2023-02-01  1610612758        1610612759                 0.587513
-0022200776  2023-02-01  1610612761        1610612762                 0.376864
-0022200777  2023-02-01  1610612737        1610612756                 0.371888
+0022200756  2023-01-30  1610612753        1610612755                 0.233173
+0022200757  2023-01-30  1610612747        1610612751                 0.326556
+0022200758  2023-01-30  1610612750        1610612758                 0.595898
+0022200759  2023-01-30  1610612744        1610612760                 0.422403
+0022200760  2023-01-30  1610612759        1610612764                 0.442336
+0022200761  2023-01-30  1610612742        1610612765                 0.727354
+0022200762  2023-01-30  1610612756        1610612761                 0.616787
+0022200763  2023-01-30  1610612737        1610612757                 0.446732
+0022200764  2023-01-31  1610612739        1610612748                 0.593872
+0022200765  2023-01-31  1610612747        1610612752                 0.398055
+0022200766  2023-01-31  1610612741        1610612746                 0.579669
+0022200767  2023-01-31  1610612749        1610612766                 0.741670
+0022200768  2023-01-31  1610612740        1610612743                 0.270409
+0022200770  2023-02-01  1610612753        1610612755                 0.230256
+0022200771  2023-02-01  1610612757        1610612763                 0.283307
+0022200772  2023-02-01  1610612738        1610612751                 0.614828
+0022200773  2023-02-01  1610612745        1610612760                 0.431365
+0022200774  2023-02-01  1610612744        1610612750                 0.391600
+0022200775  2023-02-01  1610612758        1610612759                 0.611516
+0022200776  2023-02-01  1610612761        1610612762                 0.392861
+0022200777  2023-02-01  1610612737        1610612756                 0.407199
 ```
 ## AutoPipeline
 
@@ -200,6 +217,8 @@ from spforge.ratings import PlayerPerformanceRatingGenerator, RatingKnownFeature
 # Create individual feature generators
 player_rating_generator = PlayerPerformanceRatingGenerator(
     performance_column="points",
+    use_off_def_split=False,  # one rating per player: points has no defense column
+    rating_change_multiplier_offense=0.05,  # update speed: always set or tune it
     performance_coefficients={"player_rating": 1.0, "opponent_team_rating": 0.0},
     target_model="log1p",
     requires_centered_target_mean=False,
@@ -229,7 +248,8 @@ features_pipeline = FeatureGeneratorPipeline(
     ],
 )
 
-# Learn from historical data
+# Calibrate the rating on earlier games, then learn from the games after them
+player_rating_generator.fit_calibration(calibration_df)
 historical_df = features_pipeline.fit_transform(historical_df)
 
 # For production predictions (doesn't update internal state)
@@ -237,6 +257,7 @@ future_df = features_pipeline.future_transform(future_df)
 ```
 
 **Key points:**
+- `fit_calibration`: Learn the rating's fixed state, on data earlier than the history
 - `fit_transform`: Learn ratings/patterns from historical data (updates internal state)
 - `transform`: Apply to more historical data (continues updating state)
 - `future_transform`: Generate features for prediction (read-only, no state updates)
@@ -362,8 +383,8 @@ pipeline_negbin = AutoPipeline(
 
 # Compare using cross-validation (see examples for full setup)
 # Results on NBA player points prediction:
-# LGBMClassifier Ordinal Loss:              1.0372
-# LGBMRegressor + NegativeBinomial Ordinal Loss: 0.3786
+# LGBMClassifier Ordinal Loss:              1.0374
+# LGBMRegressor + NegativeBinomial Ordinal Loss: 0.4034
 # LGBMRegressor + NegativeBinomial Point Est MAE: 4.5305
 ```
 

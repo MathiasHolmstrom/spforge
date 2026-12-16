@@ -54,15 +54,11 @@ df = (
 )
 
 # Train/test split (using temporal ordering)
-most_recent_10_games = (
-    df.select(pl.col(column_names.match_id))
-    .unique(maintain_order=True)
-    .tail(10)
-    .get_column(column_names.match_id)
-    .to_list()
-)
-train_df = df.filter(~pl.col(column_names.match_id).is_in(most_recent_10_games))
-test_df = df.filter(pl.col(column_names.match_id).is_in(most_recent_10_games))
+# "Future" rows must be dated strictly after the history, so split on a date, not a game count.
+game_dates = df[column_names.start_date].unique().sort()
+future_start = game_dates[-3]
+train_df = df.filter(pl.col(column_names.start_date) < future_start)
+test_df = df.filter(pl.col(column_names.start_date) >= future_start)
 
 train_games = train_df.select(pl.col(column_names.match_id).n_unique()).to_series().item()
 test_games = test_df.select(pl.col(column_names.match_id).n_unique()).to_series().item()
@@ -77,13 +73,13 @@ print()
 # Player rating based on historical performance
 player_rating_generator = PlayerPerformanceRatingGenerator(
     performance_column="points",
+    use_off_def_split=False,  # one rating per player: points scored
     performance_coefficients={"player_rating": 1.0, "opponent_team_rating": 0.0},
     target_model="log1p",
     requires_centered_target_mean=False,
     column_names=column_names,
     features_out=[RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED],
     rating_change_multiplier_offense=0.05,
-    rating_change_multiplier_defense=0.05,
 )
 
 # Lag features: previous game stats
@@ -100,6 +96,14 @@ features_pipeline = FeatureGeneratorPipeline(
 )
 
 # Generate features
+# The rating first learns its fixed state (start ratings, weight scaling) on the earliest games.
+# Player history and models are then built on the games after them.
+calibration_cutoff = train_df[column_names.start_date].unique().sort()
+calibration_cutoff = calibration_cutoff[len(calibration_cutoff) // 4]
+player_rating_generator.fit_calibration(
+    train_df.filter(pl.col(column_names.start_date) < calibration_cutoff)
+)
+train_df = train_df.filter(pl.col(column_names.start_date) >= calibration_cutoff)
 train_df = features_pipeline.fit_transform(train_df).to_pandas()
 test_df = features_pipeline.future_transform(test_df).to_pandas()
 
