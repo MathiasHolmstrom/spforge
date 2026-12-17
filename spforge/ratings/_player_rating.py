@@ -1291,6 +1291,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # start generator keeps its saved decision when loaded.
         state.pop("_start_min_count_for_percentiles", None)
         state.pop("_start_defense_min_count_for_percentiles", None)
+        # Saved before the fitted period transition (0.13.112): it fitted none,
+        # which a fresh fit without transition columns stores as these.
+        state.setdefault("rating_transition_fitted_coefficients", {})
+        state.setdefault("rating_transition_fitted_latest", ())
         # Performance transforms were never supported (the constructor refused
         # them); a saved state holds them only at their unused defaults.
         for name in (
