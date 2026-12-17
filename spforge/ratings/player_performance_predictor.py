@@ -355,14 +355,6 @@ class PerformancePredictor(RestoresInitParameters):
         )
 
     @property
-    def uncentered_defense_intercept(self) -> float:
-        """The intercept of the defense side's predictions on the raw context values."""
-        return self.uncentered_intercept + sum(
-            coefficient * self.defense_center_gaps.get(feature, 0.0)
-            for feature, coefficient in self.coefficients.items()
-        )
-
-    @property
     def coef(self) -> float:
         if len(self.coefficients) != 1:
             raise ValueError("coef is only defined when exactly one coefficient is configured")
@@ -680,11 +672,6 @@ class PerformancePredictor(RestoresInitParameters):
             value += coefficient * (float(features[feature]) - centers.get(feature, 0.0))
         return float(value)
 
-    def _prediction_derivative(self, features: Mapping[str, float]) -> float:
-        score = self._score(features)
-        prediction = self.target_model.inverse(score)
-        return self.target_model.derivative(score, prediction)
-
     def predict(self, features: Mapping[str, float]) -> float:
         self.validate_prediction_state()
         value = self.target_model.inverse(self._score(features))
@@ -693,36 +680,6 @@ class PerformancePredictor(RestoresInitParameters):
         if self.max_prediction is not None:
             value = min(float(self.max_prediction), value)
         return float(value)
-
-    def predict_performance_value(
-        self,
-        player_rating_value: float,
-        opponent_team_rating_value: float,
-        team_rating_value: float,
-        **_: Any,
-    ) -> float:
-        """Scalar-input variant used by player performance rating view loops.
-
-        Builds the standard preset features (``rating_difference``,
-        ``team_rating_diff``, ``rating_over_reference``,
-        ``rating_mean_over_reference``, ``rating_diff_team_from_entity``)
-        from scalar rating values and delegates to :meth:`predict`. The
-        presets returned by :func:`create_performance_predictor`
-        (``"difference"``, ``"mean"``, ``"ignore_opponent"``,
-        ``"linear_difference"``) all consume one of these features.
-        """
-        player_rating = float(player_rating_value)
-        opp_rating = float(opponent_team_rating_value)
-        team_rating = float(team_rating_value)
-        rating_mean = 0.5 * player_rating + 0.5 * opp_rating
-        features: dict[str, float] = {
-            "rating_difference": player_rating - opp_rating,
-            "rating_diff_team_from_entity": team_rating - player_rating,
-            "team_rating_diff": team_rating - opp_rating,
-            "rating_over_reference": player_rating - self.reference_rating,
-            "rating_mean_over_reference": rating_mean - self.reference_rating,
-        }
-        return self.predict(features)
 
 
 def create_performance_predictor(

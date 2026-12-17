@@ -18,11 +18,9 @@ from spforge.ratings import (
     PredictedPerformanceOptimizer,
     RatingKnownFeatures,
     RatingUnknownFeatures,
-    TeamPerformanceRatingGenerator,
 )
 from spforge.ratings._compiled_performance_predictor import (
     CompiledPerformancePredictor,
-    _diffuse_rating_update_messages,
     _new_rating_update_graph,
     _update_rating_relation_matrix,
 )
@@ -100,96 +98,6 @@ def test_performance_predictor__uses_sigmoid_by_default():
     prediction = predictor.predict({"rating_difference": 0.0})
 
     assert prediction == pytest.approx(0.5)
-
-
-def test_team_performance_rating_generator__matches_player_generator_with_team_entity():
-    df = pl.DataFrame(
-        {
-            "match_id": ["m1", "m1", "m2", "m2", "m3", "m3"],
-            "date": [
-                "2024-01-01",
-                "2024-01-01",
-                "2024-01-08",
-                "2024-01-08",
-                "2024-01-15",
-                "2024-01-15",
-            ],
-            "team_id": ["A", "B", "A", "C", "B", "C"],
-            "perf": [0.70, 0.35, 0.52, 0.48, 0.44, 0.57],
-            "def_perf": [0.65, 0.30, 0.48, 0.52, 0.43, 0.56],
-        }
-    )
-    player_df = df.with_columns(pl.col("team_id").alias("player_id"))
-    team_cn = ColumnNames(match_id="match_id", team_id="team_id", start_date="date")
-    player_cn = ColumnNames(
-        match_id="match_id",
-        team_id="team_id",
-        player_id="player_id",
-        start_date="date",
-    )
-    common_kwargs = {
-        "performance_column": "perf",
-        "defense_performance_column": "def_perf",
-        "performance_predictor": "difference",
-        "performance_coefficients": {"team_rating": 1.0},
-        "intercept": 0.0,
-        "target_model": "linear",
-        "reference_rating": np.nan,
-        "requires_centered_target_mean": False,
-        "fit_intercept": False,
-        "use_off_def_split": True,
-        "rating_change_multiplier_offense": 0.05,
-        "rating_change_multiplier_defense": 0.05,
-        "confidence_weight": 0.0,
-    }
-    team_generator = TeamPerformanceRatingGenerator(
-        **common_kwargs,
-        column_names=team_cn,
-        features_out=[
-            RatingKnownFeatures.TEAM_OFF_RATING,
-            RatingKnownFeatures.TEAM_DEF_RATING,
-            RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED,
-        ],
-        non_predictor_features_out=[
-            RatingUnknownFeatures.TEAM_PREDICTED_OFF_PERFORMANCE,
-            RatingUnknownFeatures.TEAM_PREDICTED_DEF_PERFORMANCE,
-        ],
-    )
-    player_generator = PlayerPerformanceRatingGenerator(
-        **common_kwargs,
-        column_names=player_cn,
-        features_out=[
-            RatingKnownFeatures.PLAYER_OFF_RATING,
-            RatingKnownFeatures.PLAYER_DEF_RATING,
-            RatingKnownFeatures.TEAM_RATING_DIFFERENCE_PROJECTED,
-        ],
-        non_predictor_features_out=[
-            RatingUnknownFeatures.PLAYER_PREDICTED_OFF_PERFORMANCE,
-            RatingUnknownFeatures.PLAYER_PREDICTED_DEF_PERFORMANCE,
-        ],
-    )
-
-    calibrate_on_earlier_evidence(team_generator, df)
-    team_out = team_generator.fit_transform(df)
-    calibrate_on_earlier_evidence(player_generator, player_df)
-    player_out = player_generator.fit_transform(player_df)
-
-    expected = player_out.select(
-        "match_id",
-        "team_id",
-        pl.col("player_off_rating_perf").alias("team_off_rating_perf"),
-        pl.col("player_def_rating_perf").alias("team_def_rating_perf"),
-        "team_rating_difference_projected_perf",
-        pl.col("player_predicted_off_performance_perf").alias(
-            "team_predicted_off_performance_perf"
-        ),
-        pl.col("player_predicted_def_performance_perf").alias(
-            "team_predicted_def_performance_perf"
-        ),
-    )
-    actual = team_out.select(expected.columns)
-    assert_frame_equal(actual, expected)
-    assert set(team_generator.team_ratings) == {"A", "B", "C"}
 
 
 def test_performance_predictor__can_return_unbounded_linear_prediction():
@@ -1270,9 +1178,7 @@ def test_performance_rating_generator__prediction_samples_are_offense_only():
     )
 
 
-def test_performance_rating_generator__uses_compiled_prediction_without_sample_collection(
-    monkeypatch,
-):
+def test_performance_rating_generator__uses_compiled_prediction_without_sample_collection():
     cn = ColumnNames(
         player_id="pid",
         team_id="tid",
@@ -1301,11 +1207,7 @@ def test_performance_rating_generator__uses_compiled_prediction_without_sample_c
         rating_change_multiplier_defense=0.05,
     )
 
-    def fail_build_features(*_args, **_kwargs):
-        raise AssertionError("mapping feature path should not run without sample collection")
-
     calibrate_on_earlier_evidence(gen, df)
-    monkeypatch.setattr(gen, "_build_performance_features", fail_build_features)
 
     out = gen.fit_transform(df)
 
@@ -1390,7 +1292,7 @@ def test_performance_rating_generator__rejects_invalid_saved_compiled_predictor(
     assert pickle.dumps(restored) == damaged_bytes
 
 
-def test_performance_rating_generator__uses_encoded_path_with_sample_collection(monkeypatch):
+def test_performance_rating_generator__uses_encoded_path_with_sample_collection():
     cn = ColumnNames(
         player_id="pid",
         team_id="tid",
@@ -1420,11 +1322,7 @@ def test_performance_rating_generator__uses_encoded_path_with_sample_collection(
         rating_change_multiplier_offense=0.05,
     )
 
-    def fail_build_features(*_args, **_kwargs):
-        raise AssertionError("mapping feature path should not run during sample collection")
-
     calibrate_on_earlier_evidence(gen, df)
-    monkeypatch.setattr(gen, "_build_performance_features", fail_build_features)
 
     gen.enable_prediction_sample_collection(True)
     out = gen.fit_transform(df)
@@ -1512,13 +1410,9 @@ def test_predicted_performance_optimizer__uses_encoded_sample_path(monkeypatch):
         rating_change_multiplier_offense=0.05,
     )
 
-    def fail_build_features(*_args, **_kwargs):
-        raise AssertionError("optimizer should use encoded sample extraction")
-
     def fail_sample_dict_collection(*_args, **_kwargs):
         raise AssertionError("optimizer should use sample batches instead of sample dicts")
 
-    monkeypatch.setattr(gen, "_build_performance_features", fail_build_features)
     monkeypatch.setattr(
         gen,
         "enable_prediction_sample_collection",
@@ -2578,57 +2472,6 @@ def test_rating_update_relation_matrix__tracks_schedule_provenance():
     assert relation_matrix[0, 1] > 0.0
     assert relation_matrix[0, 2] > 0.0
     assert relation_matrix[0, 4] == pytest.approx(0.0)
-
-    direct_changes = np.zeros(5, dtype=np.float64)
-    direct_changes[2] = -0.4
-    propagated = _diffuse_rating_update_messages(
-        relation_matrix,
-        direct_changes,
-        np.asarray([2, 3], dtype=np.int64),
-        0.5,
-        0.0,
-        1,
-    )
-
-    assert propagated[0] < 0.0
-    assert propagated[1] < 0.0
-    assert propagated[2] == pytest.approx(0.0)
-    assert propagated[4] == pytest.approx(0.0)
-
-
-def test_rating_update_diffusion__zero_decay_ignores_extra_iterations():
-    relation_matrix = _new_rating_update_graph(5, 1.0)
-    _update_rating_relation_matrix(
-        relation_matrix,
-        np.asarray([0, 1], dtype=np.int64),
-        0.5,
-    )
-    _update_rating_relation_matrix(
-        relation_matrix,
-        np.asarray([1, 2], dtype=np.int64),
-        0.5,
-    )
-
-    direct_changes = np.zeros(5, dtype=np.float64)
-    direct_changes[2] = -0.4
-    one_iteration = _diffuse_rating_update_messages(
-        relation_matrix,
-        direct_changes,
-        np.asarray([2, 3], dtype=np.int64),
-        0.5,
-        0.0,
-        1,
-    )
-    extra_iterations = _diffuse_rating_update_messages(
-        relation_matrix,
-        direct_changes,
-        np.asarray([2, 3], dtype=np.int64),
-        0.5,
-        0.0,
-        3,
-    )
-
-    assert np.allclose(extra_iterations, one_iteration)
 
 
 def test_performance_rating_generator__uses_independent_offense_defense_start_quantiles():

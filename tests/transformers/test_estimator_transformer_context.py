@@ -1,7 +1,7 @@
 import pandas as pd
 from sklearn.linear_model import LinearRegression
 
-from spforge.estimator import GranularityEstimator, SkLearnEnhancerEstimator
+from spforge.estimator import GroupByEstimator, SkLearnEnhancerEstimator
 from spforge.transformers import EstimatorTransformer
 
 
@@ -19,9 +19,9 @@ def test_estimator_transformer_context__with_sklearn_enhancer():
 
 def test_estimator_transformer_context__nested_estimators():
     """EstimatorTransformer walks through nested estimators to find context."""
-    # Nested: GranularityEstimator wrapping SkLearnEnhancerEstimator wrapping LinearRegression
+    # Nested: GroupByEstimator wrapping SkLearnEnhancerEstimator wrapping LinearRegression
     inner = SkLearnEnhancerEstimator(estimator=LinearRegression(), date_column="game_date")
-    grouped = GranularityEstimator(estimator=inner, granularity_column_name="team_id")
+    grouped = GroupByEstimator(estimator=inner, granularity=["team_id"])
     transformer = EstimatorTransformer(
         estimator=grouped, prediction_column_name="pred", features=["feature1"]
     )

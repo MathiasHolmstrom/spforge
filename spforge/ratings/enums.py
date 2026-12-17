@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from enum import Enum, StrEnum
+from enum import StrEnum
 
 
 @dataclass
@@ -53,8 +53,3 @@ class RatingUnknownFeatures(StrEnum):
     TEAM_PREDICTED_PERFORMANCE = "team_predicted_performance"
     TEAM_PREDICTED_OFF_PERFORMANCE = "team_predicted_off_performance"
     TEAM_PREDICTED_DEF_PERFORMANCE = "team_predicted_def_performance"
-
-
-class PredictedRatingMethod(Enum):
-    DEFAULT = "default"
-    MEAN_RATING = "mean_rating"

@@ -14,7 +14,6 @@ from spforge.scorer import (
     OrdinalLossScorer,
     SklearnScorer,
 )
-from spforge.scorer._score import PWMSE
 
 
 # Helper function to create dataframe based on type
@@ -89,29 +88,6 @@ def test_sklearn_scorer_aggregation_level(df_type):
     score = scorer.score(df)
     # After aggregation: game1-team1: pred=0.7, target=1; game1-team2: pred=0.35, target=0.5
     # MAE: mean([abs(0.7-1), abs(0.35-0.5)]) = mean([0.3, 0.15]) = 0.225
-    assert isinstance(score, float)
-    assert score >= 0
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_pwmse_aggregation_level(df_type):
-    """PWMSE with aggregation_level groups data before scoring"""
-    df = create_dataframe(
-        df_type,
-        {
-            "game_id": [1, 1, 1, 1],
-            "player_id": [1, 2, 3, 4],
-            "team_id": [1, 1, 2, 2],
-            "pred": [[0.1, 0.9], [0.5, 0.5], [0.8, 0.2], [0.6, 0.4]],
-            "target": [0, 1, 0, 1],
-        },
-    )
-
-    scorer = PWMSE(
-        pred_column="pred", target="target", labels=[0, 1], aggregation_level=["game_id", "team_id"]
-    )
-
-    score = scorer.score(df)
     assert isinstance(score, float)
     assert score >= 0
 
@@ -251,28 +227,6 @@ def test_sklearn_scorer_granularity(df_type):
     assert (2,) in result
     assert abs(result[(1,)] - 0.25) < 1e-10
     assert abs(result[(2,)] - 0.45) < 1e-10
-
-
-@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_pwmse_granularity(df_type):
-    """PWMSE with granularity returns separate scores per group"""
-    df = create_dataframe(
-        df_type,
-        {
-            "team_id": [1, 1, 2, 2],
-            "pred": [[0.1, 0.9], [0.5, 0.5], [0.8, 0.2], [0.6, 0.4]],
-            "target": [0, 1, 0, 1],
-        },
-    )
-
-    scorer = PWMSE(pred_column="pred", target="target", labels=[0, 1], granularity=["team_id"])
-
-    result = scorer.score(df)
-    assert isinstance(result, dict)
-    assert len(result) == 2
-    assert (1,) in result
-    assert (2,) in result
-    assert all(isinstance(v, float) for v in result.values())
 
 
 @pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])

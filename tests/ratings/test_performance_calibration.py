@@ -16,7 +16,6 @@ from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
     RatingKnownFeatures,
     RatingUnknownFeatures,
-    TeamPerformanceRatingGenerator,
 )
 from spforge.ratings.performance_calibration import calibration_source_identity
 
@@ -390,72 +389,6 @@ def test_public_tuner_calibration_uses_training_evidence_and_validation_keeps_ca
     assert pickle.dumps(candidate) == before
     with pytest.raises(ValueError, match="strictly after complete factual"):
         tuner.prepare_validation_data(train, train.tail(2))
-
-
-@pytest.mark.parametrize("backend", [pd.DataFrame, pl.DataFrame])
-def test_team_owner_calibrates_actual_team_source_and_preserves_saved_next_event_predictions(
-    backend,
-):
-    def owner():
-        return TeamPerformanceRatingGenerator(
-            performance_column="target",
-            column_names=ColumnNames(
-                match_id="game",
-                team_id="team",
-                start_date="date",
-                participation_weight="minutes",
-            ),
-            performance_predictor=PerformancePredictor(
-                coefficients={"player_rating": 1.0},
-                sigmoid=False,
-                requires_centered_target_mean=False,
-                fit_intercept=False,
-            ),
-            features_out=[RatingKnownFeatures.TEAM_OFF_RATING],
-            use_off_def_split=False,
-            rating_change_multiplier_offense=0.05,
-            confidence_weight=0.0,
-        )
-
-    calibration = _calibration().drop("player")
-    history = _history().drop("player")
-    learned = owner().fit_calibration(_native(calibration, backend))
-    actual = owner()
-    actual.install_calibration_state(
-        PerformanceRatingCalibration.from_dict(json.loads(json.dumps(learned.to_dict())))
-    )
-    historical = _polars(actual.fit_transform(_native(history, backend)))
-    assert historical[actual._suffix("team_off_rating")].to_list() == pytest.approx(
-        [0.02, 0.02, 0.019, 0.02]
-    )
-    saved = pickle.loads(pickle.dumps(actual))
-    query = (
-        history.head(2)
-        .drop("target", "minutes")
-        .with_columns(
-            pl.lit("g3").alias("game"),
-            pl.lit(pd.Timestamp("2024-01-03")).cast(pl.Datetime("ns")).alias("date"),
-        )
-    )
-    before = pickle.dumps(saved)
-    future = _polars(saved.future_transform(_native(query, backend)))
-    assert future[saved._suffix("team_off_rating")].to_list() == pytest.approx([0.02105, 0.022])
-    assert future.columns == query.columns + [saved._suffix("team_off_rating")]
-    assert pickle.dumps(saved) == before
-    tuner = PerformanceRatingTuner(actual, fit_features=[], fit_intercept=False)
-    candidate = owner()
-    candidate.install_calibration_state(learned)
-    predictions = tuner.validation_predictions(
-        candidate,
-        tuner.prepare_validation_data(
-            history,
-            query.with_columns(
-                pl.lit(9.0).alias("target"),
-                pl.lit(90.0).alias("minutes"),
-            ).select(history.columns),
-        ),
-    )
-    assert predictions[candidate.PLAYER_PRED_PERF_COL].to_list() == pytest.approx([0.02105, 0.022])
 
 
 def test_selected_development_boundary_publishes_features_and_keeps_factual_warmup():

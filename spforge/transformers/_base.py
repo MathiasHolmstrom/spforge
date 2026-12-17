@@ -19,9 +19,7 @@ class PredictorTransformer(BaseEstimator, TransformerMixin):
         but that shouldn't be passed to the final estimator.
 
         Examples:
-        - RatioEstimatorTransformer: granularity columns for grouping
         - EstimatorTransformer with SkLearnEnhancerEstimator: date_column
-        - NetOverPredictedTransformer: target_name column
 
         Returns:
             Empty list by default. Subclasses override to declare context needs.

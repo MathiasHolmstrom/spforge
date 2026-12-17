@@ -10,10 +10,6 @@ from spforge.performance_transformers import (
     QuantilePerformanceScaler,
     SymmetricDistributionTransformer,
 )
-from spforge.performance_transformers._performances_transformers import (
-    GroupByTransformer,
-    SklearnEstimatorImputer,
-)
 
 dfs = [
     pl.DataFrame(
@@ -31,24 +27,6 @@ dfs = [
         }
     ),
 ]
-
-
-@pytest.mark.parametrize("df", dfs)
-def test_sklearn_estimator_imputer(df):
-    imputer = SklearnEstimatorImputer(
-        estimator=LinearRegression(),
-        target_name="target",
-        features=["a", "b"],
-    )
-    transformed = imputer.fit_transform(df)
-
-    if isinstance(df, pd.DataFrame):
-        assert transformed["target"].isnull().sum() == 0
-    elif isinstance(df, pl.DataFrame):
-        assert transformed["target"].is_null().sum() == 0
-        assert transformed["target"].is_nan().sum() == 0
-
-    assert len(transformed) == len(df)
 
 
 @pytest.mark.parametrize("df", dfs)
@@ -71,8 +49,6 @@ def test_diminishing_value_transformer(df):
 @pytest.mark.parametrize("df_type", ["pl", "pd"])
 @pytest.mark.parametrize("granularity", [["position"], None])
 def test_symmetric_distribution_transformer(df_type, granularity):
-    import numpy as np
-
     positions = np.random.choice(["Forward", "Midfielder", "Defender"], size=3500)
     a = np.random.normal(loc=0, scale=10, size=3500)
     b = np.random.exponential(scale=2, size=3500)
@@ -96,56 +72,6 @@ def test_symmetric_distribution_transformer(df_type, granularity):
         transformed = transformed.sort(["position", "a"])
         assert transformed["a"].to_list() == df["a"].to_list()
         assert transformed["b"].skew() < df["b"].skew()
-
-
-@pytest.mark.parametrize("df_type", ["pd", "pl"])
-def test_group_by_transformer(df_type):
-    import numpy as np
-
-    transformer = GroupByTransformer(
-        features=["a", "b"], aggregation="mean", granularity=["position"], prefix="v"
-    )
-    positions = np.random.choice(["Forward", "Midfielder", "Defender"], size=3500)
-    a = np.random.normal(loc=0, scale=10, size=3500)
-    b = np.random.exponential(scale=2, size=3500)
-    if df_type == "pd":
-        df = pd.DataFrame({"position": positions, "a": a, "b": b}).sort_values(by=["position", "a"])
-    elif df_type == "pl":
-        df = pl.DataFrame({"position": positions, "a": a, "b": b}).sort(["position", "a"])
-    else:
-        raise ValueError("df_type must be 'pd' or 'pl'")
-
-    transformed = transformer.fit_transform(df)
-    if isinstance(df, pd.DataFrame):
-        df["va"] = df.groupby(transformer.granularity)[["a"]].transform("mean")
-        df["vb"] = df.groupby(transformer.granularity)[["b"]].transform("mean")
-        pd.testing.assert_frame_equal(transformed.reset_index(drop=True), df.reset_index(drop=True))
-    elif isinstance(df, pl.DataFrame):
-        expected_transformed = df.with_columns(
-            [
-                pl.col("a").mean().over(["position"]).alias("va"),
-                pl.col("b").mean().over(["position"]).alias("vb"),
-            ]
-        )
-        assert_frame_equal(transformed, expected_transformed)
-
-
-def test_groupby_transformer_fit_transform():
-    df = pd.DataFrame(
-        {
-            "game_id": [1, 1, 1, 2, 2, 2],
-            "performance": [0.2, 0.3, 0.4, 0.5, 0.6, 0.2],
-            "player_id": [1, 2, 3, 1, 2, 3],
-        }
-    )
-
-    transformer = GroupByTransformer(features=["performance"], granularity=["player_id"])
-
-    expected_df = df.copy()
-    expected_df[transformer.prefix + "performance"] = [0.35, 0.45, 0.3, 0.35, 0.45, 0.3]
-
-    transformed_df = transformer.fit_transform(df)
-    pd.testing.assert_frame_equal(expected_df, transformed_df)
 
 
 def test_diminshing_value_transformer():

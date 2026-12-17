@@ -55,30 +55,6 @@ def add_team_rating(
     return df.with_columns(pl.col(player_rating_col).mean().over(group_cols).alias(team_rating_out))
 
 
-def add_day_number_utc(
-    df: pl.DataFrame,
-    start_date_col: str,
-    out_col: str = "__day_number",
-) -> pl.DataFrame:
-    dtype = df.schema[start_date_col]
-    c = pl.col(start_date_col)
-
-    if dtype == pl.Utf8:
-        if POLARS_2:
-            dt = c.str.to_datetime(time_zone="UTC", strict=False).dt.replace_time_zone(None)
-        else:
-            dt = c.cast(pl.Datetime(time_zone="UTC"), strict=False).dt.replace_time_zone(None)
-    elif isinstance(dtype, pl.Datetime) and dtype.time_zone is None:
-        dt = c.dt.replace_time_zone("UTC").dt.replace_time_zone(None)
-    elif isinstance(dtype, pl.Datetime) and dtype.time_zone is not None:
-        dt = c.dt.convert_time_zone("UTC").dt.replace_time_zone(None)
-    else:
-        raise TypeError(f"Unsupported dtype for {start_date_col}: {dtype}")
-
-    start_as_int = dt.cast(pl.Date).cast(pl.Int32)
-    return df.with_columns((start_as_int - start_as_int.min() + 1).alias(out_col))
-
-
 def add_team_rating_projected(
     df: pl.DataFrame,
     column_names: ColumnNames,  # ColumnNames
@@ -214,15 +190,6 @@ def add_opp_team_rating(
     return df.drop(opp_team_rating_out, strict=False).join(
         opp_map, on=group_cols, how="left", coalesce=True
     )
-
-
-def add_opponent_rating_projected(
-    df: pl.DataFrame,
-    opp_team_rating_col: str,
-    opponent_rating_out: str,
-) -> pl.DataFrame:
-    """Alias for add_opp_team_rating - returns the opponent team rating column with a new name."""
-    return df.with_columns(pl.col(opp_team_rating_col).alias(opponent_rating_out))
 
 
 def add_rating_difference_projected(

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import json
 import logging
 import math
 from collections.abc import Mapping, Sequence
@@ -33,11 +32,6 @@ from spforge.feature_fit import (
     FeatureHistoryContract,
 )
 from spforge.feature_generator._utils import to_polars
-from spforge.performance_transformers._performance_manager import (
-    ColumnWeight,
-    PerformanceManager,
-    PerformanceWeightsManager,
-)
 from spforge.ratings._base import (
     RatingGenerator,
     RatingKnownFeatures,
@@ -541,13 +535,6 @@ class EncodedPredictionSampleInput:
 
 
 @dataclass(slots=True)
-class EncodedWeightedMSEEvaluation:
-    loss: float
-    gradients: np.ndarray
-    intercept_gradient: float
-
-
-@dataclass(slots=True)
 class EncodedRatingState:
     off_ratings: np.ndarray
     def_ratings: np.ndarray
@@ -571,40 +558,6 @@ class EncodedPeriodReversionState:
     history_off_rating: np.ndarray
     history_def_rating: np.ndarray
     history_count: np.ndarray
-
-
-def _safe_log_rating(value: float) -> float:
-    return math.log(max(float(value), 1e-12))
-
-
-@dataclass(slots=True)
-class _MatchPerformanceView:
-    performance_value: float | None
-    participation_weight: float | None
-    projected_participation_weight: float
-    defense_participation_weight: float | None = None
-    projected_defense_participation_weight: float | None = None
-    defense_performance_value: float | None = None
-    team_players_playing_time: dict[str, float] | None = None
-    opponent_players_playing_time: dict[str, float] | None = None
-
-
-@dataclass(slots=True)
-class _PreMatchPlayerView:
-    id: str
-    rating_value: float
-    games_played: int
-    league: str | None
-    position: str | None
-    match_performance: _MatchPerformanceView
-    other: dict[str, Any] | None = None
-
-
-@dataclass(slots=True)
-class _PreMatchTeamView:
-    id: str
-    players: list[_PreMatchPlayerView]
-    rating_value: float
 
 
 @dataclass(frozen=True)
@@ -782,9 +735,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     def __init__(
         self,
         performance_column: str,
-        performance_weights: list[ColumnWeight | dict[str, float]] | None = None,
-        performance_manager: PerformanceManager | None = None,
-        auto_scale_performance: bool = False,
         performance_predictor: Literal[
             "difference", "mean", "ignore_opponent", "linear_difference"
         ] = "difference",
@@ -850,10 +800,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         offense_update_flag_fit_newcomer_only: bool = False,
         defense_event_credit_column: str | None = None,
         defense_event_credit_multiplier: float = 0.0,
-        auto_scale_defense_performance: bool = False,
-        defense_performance_weights: list[ColumnWeight] | None = None,
-        defense_performance_manager: PerformanceManager | None = None,
-        defense_lower_is_better: bool = False,
         extra_granularity: list[str] | None = None,
         exact_group_reductions: bool = False,
         **kwargs: Any,
@@ -875,10 +821,7 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             confidence_weight=confidence_weight,
             min_rating_change_multiplier_ratio=min_rating_change_multiplier_ratio,
             features_out=features_out,  # unsuffixed (enums)
-            performance_manager=performance_manager,
-            auto_scale_performance=auto_scale_performance,
             performance_predictor=performance_predictor,
-            performance_weights=performance_weights,
             non_predictor_features_out=non_predictor_features_out,  # unsuffixed (enums)
             **kwargs,
         )
@@ -1015,8 +958,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             and defense_performance_column is not None
             and self.column_names is not None
             and self.column_names.projected_participation_weight is not None
-            and not defense_lower_is_better
-            and not auto_scale_defense_performance
         ):
             raise ValueError(
                 "Team-mixture defense prediction requires an explicit allowed-outcome "
@@ -1031,8 +972,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             defense_context_side != "opponent"
             or not self.use_off_def_split
             or defense_performance_column is None
-            or defense_lower_is_better
-            or auto_scale_defense_performance
             or self.defense_prediction_uses_opponent_role
             or self.defense_prediction_uses_team_mixture
         ):
@@ -1251,14 +1190,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             or self.defense_event_credit_multiplier < 0.0
         ):
             raise ValueError("defense_event_credit_multiplier must be finite and non-negative")
-        self.auto_scale_defense_performance = bool(auto_scale_defense_performance)
-        self.defense_performance_weights = defense_performance_weights
-        self.defense_lower_is_better = bool(defense_lower_is_better)
-        self._defense_performance_manager = self._create_defense_performance_manager(
-            defense_performance_manager
-        )
-        if self._defense_performance_manager:
-            self.defense_performance_column = self._defense_performance_manager.performance_column
         if not self.use_off_def_split:
             declared_defense = {
                 "defense_performance_column": self.defense_performance_column is not None,
@@ -1274,9 +1205,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 ),
                 "defense_event_credit_column": self.defense_event_credit_column is not None,
                 "defense_event_credit_multiplier": self.defense_event_credit_multiplier != 0.0,
-                "auto_scale_defense_performance": self.auto_scale_defense_performance,
-                "defense_performance_weights": bool(self.defense_performance_weights),
-                "defense_lower_is_better": self.defense_lower_is_better,
                 "shared_defense_credit": self.shared_defense_credit,
                 "defense_prediction_uses_opponent_role": self.defense_prediction_uses_opponent_role,
                 "defense_prediction_uses_team_mixture": self.defense_prediction_uses_team_mixture,
@@ -1375,6 +1303,21 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # start generator keeps its saved decision when loaded.
         state.pop("_start_min_count_for_percentiles", None)
         state.pop("_start_defense_min_count_for_percentiles", None)
+        # Performance transforms were never supported (the constructor refused
+        # them); a saved state holds them only at their unused defaults.
+        for name in (
+            "performance_weights",
+            "performance_manager",
+            "auto_scale_performance",
+            "auto_scale_defense_performance",
+            "defense_performance_weights",
+            "_defense_performance_manager",
+            "defense_lower_is_better",
+        ):
+            if state.pop(name, None):
+                raise RuntimeError(
+                    f"{type(self).__name__}: obsolete fitted rating state with {name}; rebuild"
+                )
         # Constructor options the state predates load at their defaults
         # (RestoresInitParameters, spforge/saved_state.py).
         # A fixed start no longer exists: a state that used one must be rebuilt.
@@ -1403,46 +1346,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             raise RuntimeError(
                 f"{type(self).__name__}: obsolete fitted rating state; rebuild; missing={sorted(missing)}"
             )
-
-    def _create_defense_performance_manager(
-        self, defense_performance_manager: PerformanceManager | None
-    ) -> PerformanceManager | None:
-        if defense_performance_manager:
-            if (
-                self.defense_performance_column
-                and self.defense_performance_column
-                != defense_performance_manager.performance_column
-            ):
-                defense_performance_manager.performance_column = self.defense_performance_column
-            elif not self.defense_performance_column:
-                self.defense_performance_column = defense_performance_manager.performance_column
-            return defense_performance_manager
-
-        if not self.defense_performance_column:
-            return None
-
-        if self.defense_performance_weights:
-            weights = self.defense_performance_weights
-            if isinstance(weights[0], dict):
-                converted = []
-                for w in weights:
-                    wd = dict(w)
-                    if "col" in wd and "name" not in wd:
-                        wd["name"] = wd.pop("col")
-                    converted.append(ColumnWeight(**wd))
-                weights = converted
-            return PerformanceWeightsManager(
-                weights=weights,
-                performance_column=self.defense_performance_column,
-            )
-
-        if self.auto_scale_defense_performance:
-            return PerformanceManager(
-                features=[self.defense_performance_column],
-                performance_column=self.defense_performance_column,
-            )
-
-        return None
 
     def _with_expectation_level_offset(
         self, df: pl.DataFrame, *, learn: bool, fresh: bool
@@ -2611,23 +2514,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         result = self._add_rating_features(df_with_ratings)
         return self._remove_internal_scaled_columns(result)
 
-    def _predict_performance_for_view(
-        self,
-        player: _PreMatchPlayerView,
-        player_rating_value: float,
-        opponent_team: _PreMatchTeamView,
-        team: _PreMatchTeamView,
-        record_sample: bool = False,
-    ) -> float:
-        return self._performance_predictor.predict_performance_value(
-            player_rating_value=player_rating_value,
-            opponent_team_rating_value=opponent_team.rating_value,
-            team_rating_value=team.rating_value,
-            match_performance=player.match_performance,
-            opponent_team_rating=opponent_team,
-            team_rating=team,
-        )
-
     @property
     def aggregates_projected_participation(self) -> bool:
         """Team and opponent terms aggregate the declared projected participation weight.
@@ -2977,8 +2863,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     def _create_match_df(self, df: pl.DataFrame) -> pl.DataFrame:
         if len(df[self.column_names.team_id].unique()) < 2:
             raise ValueError("df needs at least two different team ids")
-        if self.league_identifier:
-            df = self.league_identifier.add_leagues(df)
 
         cn = self.column_names
 
@@ -3110,38 +2994,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
         match_df = self._add_day_number(match_df, cn.start_date, "__day_number")
         return match_df
-
-    def _get_players_playing_time(
-        self, source: Mapping[str, Any], column_name: str | None
-    ) -> dict[str, float] | None:
-        if not column_name:
-            return None
-        return self._normalize_players_playing_time(source.get(column_name))
-
-    @staticmethod
-    def _normalize_players_playing_time(raw_value: Any) -> dict[str, float] | None:
-        if raw_value is None:
-            return None
-
-        if isinstance(raw_value, str):
-            raw_text = raw_value
-            raw_value = raw_value.strip()
-            if not raw_value:
-                return None
-            try:
-                raw_value = json.loads(raw_value)
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"unable to parse playing time JSON {raw_text!r}: {exc}") from exc
-
-        if isinstance(raw_value, Mapping):
-            normalized: dict[str, float] = {}
-            for key, value in raw_value.items():
-                if value is None:
-                    continue
-                normalized[str(key)] = float(value)
-            return normalized or None
-
-        return None
 
     @property
     def player_ratings(self) -> dict[str, PlayerRatingsResult]:
@@ -3354,9 +3206,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
         super().__init__(
             performance_column=performance_column,
-            performance_weights=None,
-            performance_manager=None,
-            auto_scale_performance=False,
             performance_predictor="difference",
             use_off_def_split=use_off_def_split,
             shared_defense_credit=shared_defense_credit,
@@ -3409,10 +3258,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             rating_mean_adjustment_check_frequency=rating_mean_adjustment_check_frequency,
             rating_mean_adjustment_active_days=rating_mean_adjustment_active_days,
             defense_performance_column=defense_performance_column,
-            auto_scale_defense_performance=False,
-            defense_performance_weights=None,
-            defense_performance_manager=None,
-            defense_lower_is_better=False,
             extra_granularity=extra_granularity,
             **kwargs,
         )
@@ -8126,24 +7971,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     f"Declared projected exposure {column!r} must be known, finite and non-negative"
                 )
 
-    def _extract_performance_context(self, source: Mapping[str, Any] | None) -> dict[str, float]:
-        source = source or {}
-        context: dict[str, float] = {}
-        for feature in self._performance_features:
-            if feature not in source:
-                raise ValueError(f"Missing performance feature {feature!r}")
-            value = source[feature]
-            if value is None:
-                raise ValueError(f"performance feature {feature!r} contains null values")
-            if isinstance(value, bool):
-                context[feature] = 1.0 if value else 0.0
-                continue
-            numeric_value = float(value)
-            if not math.isfinite(numeric_value):
-                raise ValueError(f"performance feature {feature!r} must be finite")
-            context[feature] = numeric_value
-        return context
-
     def _extract_performance_context_values(self, source: Mapping[str, Any] | None) -> np.ndarray:
         source = source or {}
         values = np.empty(len(self._performance_features), dtype=np.float64)
@@ -8199,124 +8026,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 weight=sample_weight,
             )
         )
-
-    def _predict_performance_for_view(
-        self,
-        player: _PreMatchPlayerView,
-        player_rating_value: float,
-        opponent_team: _PreMatchTeamView,
-        team: _PreMatchTeamView,
-        record_sample: bool = False,
-    ) -> float:
-        should_record_sample = (
-            record_sample
-            and self._prediction_sample_target == "offense"
-            and self._collect_prediction_samples
-        )
-        if not should_record_sample:
-            if self._compiled_performance_predictor is None:
-                raise ValueError(
-                    "Persisted rating state is missing its fitted compiled performance predictor"
-                )
-            team_rating_value = self._weighted_team_rating(
-                team,
-                player.match_performance.team_players_playing_time,
-            )
-            opponent_rating_value = self._weighted_team_rating(
-                opponent_team,
-                player.match_performance.opponent_players_playing_time,
-            )
-            extra_values = self._extract_performance_context_values(player.other)
-            return self._compiled_performance_predictor.predict(
-                player_rating_value=float(player_rating_value),
-                team_rating_value=float(team_rating_value),
-                opponent_rating_value=float(opponent_rating_value),
-                extra_values=extra_values,
-            )
-
-        features = self._build_performance_features(
-            player=player,
-            player_rating_value=player_rating_value,
-            opponent_team=opponent_team,
-            team=team,
-        )
-        prediction = float(self._performance_predictor.predict(features))
-        if should_record_sample:
-            self._record_prediction_sample(
-                features=features,
-                prediction=prediction,
-                target=player.match_performance.performance_value,
-                weight=player.match_performance.participation_weight,
-            )
-        return prediction
-
-    def _build_performance_features(
-        self,
-        player: _PreMatchPlayerView,
-        player_rating_value: float,
-        opponent_team: _PreMatchTeamView,
-        team: _PreMatchTeamView,
-    ) -> dict[str, float]:
-        team_rating_value = self._weighted_team_rating(
-            team,
-            player.match_performance.team_players_playing_time,
-        )
-        opponent_rating_value = self._weighted_team_rating(
-            opponent_team,
-            player.match_performance.opponent_players_playing_time,
-        )
-        rating_mean = 0.5 * player_rating_value + 0.5 * opponent_rating_value
-        reference_rating = self._performance_predictor.reference_rating
-        team_rating_diff = team_rating_value - opponent_rating_value
-
-        features = {
-            "player_rating": float(player_rating_value),
-            "log_player_rating": _safe_log_rating(player_rating_value),
-            "team_rating": float(team_rating_value),
-            "log_team_rating": _safe_log_rating(team_rating_value),
-            "opponent_team_rating": float(opponent_rating_value),
-            "log_opponent_team_rating": _safe_log_rating(opponent_rating_value),
-            "opponent_rating": float(opponent_rating_value),
-            "log_opponent_rating": _safe_log_rating(opponent_rating_value),
-            "rating_difference": float(player_rating_value - opponent_rating_value),
-            "rating_diff_team_from_entity": float(team_rating_value - player_rating_value),
-            "team_rating_diff": float(team_rating_diff),
-            "team_rating_difference": float(team_rating_diff),
-            "rating_mean": float(rating_mean),
-            "log_rating_mean": _safe_log_rating(rating_mean),
-            "rating_over_reference": float(player_rating_value - reference_rating),
-            "rating_mean_over_reference": float(rating_mean - reference_rating),
-        }
-        features.update(self._extract_performance_context(player.other))
-        if getattr(self, "opponent_context_terms", False):
-            for name in self._performance_predictor.coefficients:
-                if name.startswith("opponent_team_rating*"):
-                    features[name] = (
-                        float(opponent_rating_value)
-                        * features[name[len("opponent_team_rating*") :]]
-                    )
-        return features
-
-    @staticmethod
-    def _weighted_team_rating(
-        team: _PreMatchTeamView,
-        playing_time: Mapping[str, float] | None,
-    ) -> float:
-        if not playing_time or not isinstance(playing_time, dict):
-            return float(team.rating_value)
-
-        weighted_rating = 0.0
-        total_weight = 0.0
-        for player in team.players:
-            key = str(player.id)
-            if key not in playing_time:
-                continue
-            weight = float(playing_time[key])
-            weighted_rating += float(player.rating_value) * weight
-            total_weight += weight
-        if total_weight <= 0:
-            return float(team.rating_value)
-        return weighted_rating / total_weight
 
     def _prepare_rating_start_values(self, df: nw.DataFrame) -> None:
         if self.start_league_ratings or self.start_defense_league_ratings:

@@ -459,16 +459,6 @@ class CompiledPerformancePredictor:
         )
 
 
-@dataclass(slots=True)
-class MatchPredictionResult:
-    predicted_offense: np.ndarray
-    predicted_defense: np.ndarray
-    offense_changes: np.ndarray
-    defense_changes: np.ndarray
-    offense_confidence_weights: np.ndarray
-    defense_confidence_weights: np.ndarray
-
-
 @dataclass
 class StartPoolArrays:
     """Start-relevant state as of the start of the latest fitted day.
@@ -1368,15 +1358,6 @@ def scatter_historical_outputs(
     )
 
 
-def is_sorted_by_day_match_team(
-    *,
-    day_numbers: np.ndarray,
-    match_codes: np.ndarray,
-    team_codes: np.ndarray,
-) -> bool:
-    return bool(_is_sorted_by_day_match_team(day_numbers, match_codes, team_codes))
-
-
 def densify_nonnegative_indices(indices: np.ndarray) -> tuple[np.ndarray, int]:
     return _densify_nonnegative_indices(indices)
 
@@ -2245,105 +2226,6 @@ def run_historical_rating_kernel(
         pre_off_confidence=pre_off_confidence,
         league_off_levels=league_off_levels,
         league_def_levels=league_def_levels,
-    )
-
-
-def predict_match_player_changes(
-    *,
-    compiled_predictor: CompiledPerformancePredictor,
-    off_ratings: np.ndarray,
-    def_ratings: np.ndarray,
-    off_confidence: np.ndarray,
-    def_confidence: np.ndarray,
-    performance: np.ndarray,
-    performance_valid: np.ndarray,
-    participation_weight: np.ndarray,
-    offense_update_prior_strength: np.ndarray,
-    offense_update_prediction_exponent: np.ndarray | None = None,
-    defense_weight: np.ndarray,
-    defense_performance: np.ndarray,
-    defense_performance_valid: np.ndarray,
-    extra_values: np.ndarray,
-    confidence_shock: np.ndarray | None = None,
-    off_team_rating: np.ndarray,
-    off_opponent_rating: np.ndarray,
-    def_team_rating: np.ndarray,
-    def_opponent_rating: np.ndarray,
-    team_defense_performance: float,
-    team_mean_defense_performance: float,
-    use_off_def_split: bool,
-    defense_prediction_uses_opponent_role: bool = False,
-    defense_prediction_uses_team_mixture: bool = False,
-    rating_change_multiplier_offense: float,
-    rating_change_multiplier_defense: float,
-    min_rating_change_multiplier_ratio: float,
-    arithmetic_log_step: bool,
-    confidence_value_denom: float,
-    confidence_weight: float,
-) -> MatchPredictionResult:
-    if defense_prediction_uses_team_mixture:
-        raise ValueError(
-            "Team-mixture defense prediction requires the paired opponent roster; "
-            "use the historical rating kernel"
-        )
-    pred_off, pred_def, off_changes, def_changes = _predict_match_player_changes(
-        compiled_predictor.feature_ids,
-        compiled_predictor.coefficients,
-        compiled_predictor.intercept,
-        compiled_predictor.defense_intercept,
-        compiled_predictor.reference_rating,
-        compiled_predictor.target_model_id,
-        compiled_predictor.min_prediction,
-        compiled_predictor.max_prediction,
-        compiled_predictor.zero_inflated_probability,
-        off_ratings,
-        def_ratings,
-        off_confidence,
-        def_confidence,
-        performance,
-        performance_valid,
-        participation_weight,
-        offense_update_prior_strength,
-        _prediction_exponents(offense_update_prediction_exponent, participation_weight),
-        defense_weight,
-        defense_performance,
-        defense_performance_valid,
-        extra_values,
-        _confidence_shock_array(confidence_shock, extra_values),
-        off_team_rating,
-        off_opponent_rating,
-        def_team_rating,
-        def_opponent_rating,
-        float(team_defense_performance),
-        float(team_mean_defense_performance),
-        bool(use_off_def_split),
-        bool(defense_prediction_uses_opponent_role),
-        bool(defense_prediction_uses_team_mixture),
-        float(rating_change_multiplier_offense),
-        float(rating_change_multiplier_defense),
-        float(min_rating_change_multiplier_ratio),
-        _arithmetic_log_step(arithmetic_log_step, compiled_predictor),
-        float(confidence_value_denom),
-        float(confidence_weight),
-    )
-    return MatchPredictionResult(
-        predicted_offense=pred_off,
-        predicted_defense=pred_def,
-        offense_changes=off_changes,
-        defense_changes=def_changes,
-        offense_confidence_weights=np.where(
-            performance_valid & np.isfinite(participation_weight) & (participation_weight > 0.0),
-            participation_weight,
-            0.0,
-        ),
-        defense_confidence_weights=np.where(
-            np.isfinite(defense_weight)
-            & (defense_weight > 0.0)
-            & np.isfinite(team_defense_performance)
-            & (use_off_def_split | performance_valid),
-            defense_weight,
-            0.0,
-        ),
     )
 
 
@@ -3961,27 +3843,6 @@ def _densify_nonnegative_indices(indices: np.ndarray) -> tuple[np.ndarray, int]:
 
 
 @njit(cache=True)
-def _is_sorted_by_day_match_team(
-    day_numbers: np.ndarray,
-    match_codes: np.ndarray,
-    team_codes: np.ndarray,
-) -> bool:
-    for index in range(1, day_numbers.shape[0]):
-        prev_day = day_numbers[index - 1]
-        day = day_numbers[index]
-        if day < prev_day:
-            return False
-        if day == prev_day:
-            prev_match = match_codes[index - 1]
-            match = match_codes[index]
-            if match < prev_match:
-                return False
-            if match == prev_match and team_codes[index] < team_codes[index - 1]:
-                return False
-    return True
-
-
-@njit(cache=True)
 def _build_match_side_spans(
     match_codes: np.ndarray,
     team_codes: np.ndarray,
@@ -4388,33 +4249,6 @@ def _initialize_side_start_ratings(
 
 
 @njit(cache=True)
-def _active_population_mean(
-    current_day: int,
-    league_index: int,
-    player_league_indices: np.ndarray,
-    ratings: np.ndarray,
-    last_days: np.ndarray,
-    max_days_ago_league_entities: int,
-    default: float,
-) -> float:
-    """Mean rating of the population's entities active within the start window."""
-    count = 0
-    total = 0.0
-    for index in range(last_days.shape[0]):
-        last_day = last_days[index]
-        if (
-            last_day >= 0
-            and (league_index < 0 or player_league_indices[index] == league_index)
-            and current_day - last_day <= max_days_ago_league_entities
-        ):
-            count += 1
-            total += ratings[index]
-    if count == 0:
-        return default
-    return total / count
-
-
-@njit(cache=True)
 def _active_population_power_mean(
     current_day: int,
     league_index: int,
@@ -4455,7 +4289,7 @@ def _cached_active_population_mean(
     population_sums: np.ndarray,
     population_counts: np.ndarray,
 ) -> float:
-    """``_active_population_mean`` from a per-day running sum.
+    """Mean rating of the population's entities active within the start window, from a per-day running sum.
 
     The scan runs once per day and population (slot ``league_index + 1``; slot
     0 is every entity). Later rating changes inside the day reach the sum
@@ -8198,97 +8032,6 @@ def _apply_league_rating_update_propagation(
 
 
 @njit(cache=True)
-def _diffuse_rating_update_messages(
-    rating_update_graph: np.ndarray,
-    direct_changes: np.ndarray,
-    excluded_indices: np.ndarray,
-    strength: float,
-    decay: float,
-    iterations: int,
-    rating_update_relation_mode_id: int = _RATING_UPDATE_RELATION_MODE_PROVENANCE,
-) -> np.ndarray:
-    n_players = direct_changes.shape[0]
-    source_indices = np.empty(n_players, dtype=np.int64)
-    for player_index in range(n_players):
-        source_indices[player_index] = player_index
-    return _diffuse_rating_update_messages_from_sources(
-        rating_update_graph,
-        direct_changes,
-        source_indices,
-        excluded_indices,
-        strength,
-        decay,
-        iterations,
-        rating_update_relation_mode_id,
-    )
-
-
-@njit(cache=True)
-def _diffuse_rating_update_messages_from_sources(
-    rating_update_graph: np.ndarray,
-    direct_changes: np.ndarray,
-    source_indices: np.ndarray,
-    excluded_indices: np.ndarray,
-    strength: float,
-    decay: float,
-    iterations: int,
-    rating_update_relation_mode_id: int,
-) -> np.ndarray:
-    n_players = direct_changes.shape[0]
-    propagated = np.zeros(n_players, dtype=np.float64)
-    if rating_update_graph.shape[0] == 0 or strength <= 0.0 or iterations <= 0:
-        return propagated
-
-    current = direct_changes.copy()
-    next_message = np.zeros(n_players, dtype=np.float64)
-    iteration_weight = strength
-    for iteration_index in range(iterations):
-        for target_index in range(n_players):
-            next_message[target_index] = 0.0
-            if _is_excluded_index(target_index, excluded_indices):
-                continue
-            if iteration_index == 0:
-                for source_position in range(source_indices.shape[0]):
-                    source_index = source_indices[source_position]
-                    if _is_prior_source_index(source_indices, source_position, source_index):
-                        continue
-                    source_change = current[source_index]
-                    if source_change == 0.0:
-                        continue
-                    relation_weight = _rating_update_relation_weight(
-                        rating_update_graph,
-                        target_index,
-                        source_index,
-                        rating_update_relation_mode_id,
-                    )
-                    if relation_weight <= 0.0:
-                        continue
-                    next_message[target_index] += relation_weight * source_change
-            else:
-                for source_index in range(n_players):
-                    source_change = current[source_index]
-                    if source_change == 0.0:
-                        continue
-                    relation_weight = _rating_update_relation_weight(
-                        rating_update_graph,
-                        target_index,
-                        source_index,
-                        rating_update_relation_mode_id,
-                    )
-                    if relation_weight <= 0.0:
-                        continue
-                    next_message[target_index] += relation_weight * source_change
-
-        for player_index in range(n_players):
-            propagated[player_index] += iteration_weight * next_message[player_index]
-            current[player_index] = next_message[player_index]
-        iteration_weight *= decay
-        if iteration_weight == 0.0:
-            break
-    return propagated
-
-
-@njit(cache=True)
 def _source_change_sum(
     player_indices: np.ndarray,
     changes: np.ndarray,
@@ -9438,183 +9181,6 @@ def _applied_multiplier_numba(
     conf_mult = base_multiplier * ((30.0 - confidence_sum) / confidence_value_denom + 1.0)
     applied = conf_mult * confidence_weight + (1.0 - confidence_weight) * base_multiplier
     return max(min_mult, applied)
-
-
-@njit(cache=True)
-def _predict_match_player_changes(
-    feature_ids: np.ndarray,
-    coefficients: np.ndarray,
-    intercept: float,
-    defense_intercept: float,
-    reference_rating: float,
-    target_model_id: int,
-    min_prediction: float,
-    max_prediction: float,
-    zero_inflated_probability: float,
-    off_ratings: np.ndarray,
-    def_ratings: np.ndarray,
-    off_confidence: np.ndarray,
-    def_confidence: np.ndarray,
-    performance: np.ndarray,
-    performance_valid: np.ndarray,
-    participation_weight: np.ndarray,
-    offense_update_prior_strength: np.ndarray,
-    offense_update_prediction_exponent: np.ndarray,
-    defense_weight: np.ndarray,
-    defense_performance: np.ndarray,
-    defense_performance_valid: np.ndarray,
-    extra_values: np.ndarray,
-    confidence_shock: np.ndarray,
-    off_team_rating: np.ndarray,
-    off_opponent_rating: np.ndarray,
-    def_team_rating: np.ndarray,
-    def_opponent_rating: np.ndarray,
-    team_defense_performance: float,
-    team_mean_defense_performance: float,
-    use_off_def_split: bool,
-    defense_prediction_uses_opponent_role: bool,
-    defense_prediction_uses_team_mixture: bool,
-    rating_change_multiplier_offense: float,
-    rating_change_multiplier_defense: float,
-    min_rating_change_multiplier_ratio: float,
-    arithmetic_log_step: bool,
-    confidence_value_denom: float,
-    confidence_weight: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    n_players = off_ratings.shape[0]
-    predicted_offense = np.empty(n_players, dtype=np.float64)
-    predicted_defense = np.empty(n_players, dtype=np.float64)
-    offense_changes = np.empty(n_players, dtype=np.float64)
-    defense_changes = np.empty(n_players, dtype=np.float64)
-
-    for index in range(n_players):
-        _apply_confidence_shock_numba(
-            off_confidence,
-            def_confidence,
-            index,
-            confidence_shock[index],
-            use_off_def_split,
-        )
-        pred_off = _predict_compiled_performance(
-            feature_ids,
-            coefficients,
-            off_ratings[index],
-            off_team_rating[index],
-            off_opponent_rating[index],
-            extra_values[index],
-            intercept,
-            reference_rating,
-            target_model_id,
-            min_prediction,
-            max_prediction,
-            zero_inflated_probability,
-        )
-        off_score = (
-            _score_compiled_performance(
-                feature_ids,
-                coefficients,
-                off_ratings[index],
-                off_team_rating[index],
-                off_opponent_rating[index],
-                extra_values[index],
-                intercept,
-                reference_rating,
-            )
-            if arithmetic_log_step
-            and target_model_id == 1
-            and math.isnan(min_prediction)
-            and math.isnan(max_prediction)
-            else math.nan
-        )
-        pred_def = _predict_compiled_performance(
-            feature_ids,
-            coefficients,
-            def_opponent_rating[index]
-            if defense_prediction_uses_opponent_role
-            else def_ratings[index],
-            def_opponent_rating[index]
-            if defense_prediction_uses_opponent_role
-            else def_team_rating[index],
-            def_ratings[index]
-            if defense_prediction_uses_opponent_role
-            else def_opponent_rating[index],
-            extra_values[index],
-            defense_intercept,
-            reference_rating,
-            target_model_id,
-            min_prediction,
-            max_prediction,
-            zero_inflated_probability,
-        )
-
-        off_change = 0.0
-        if performance_valid[index]:
-            mult_off = _offense_update_multiplier_numba(
-                off_confidence[index],
-                offense_update_prior_strength[index],
-                rating_change_multiplier_offense,
-                min_rating_change_multiplier_ratio,
-                confidence_value_denom,
-                confidence_weight,
-            )
-            off_change = _rating_step(
-                _update_target(
-                    performance[index], pred_off, offense_update_prediction_exponent[index]
-                ),
-                pred_off,
-                target_model_id,
-                zero_inflated_probability,
-                _offense_step_numba(
-                    mult_off,
-                    participation_weight[index],
-                    off_confidence[index],
-                    offense_update_prior_strength[index],
-                    arithmetic_log_step,
-                ),
-                arithmetic_log_step,
-                off_score,
-            )
-
-        def_change = 0.0
-        if not math.isnan(team_defense_performance) and (
-            use_off_def_split or performance_valid[index]
-        ):
-            if use_off_def_split:
-                def_perf = team_defense_performance
-                if defense_performance_valid[index] and not math.isnan(
-                    team_mean_defense_performance
-                ):
-                    def_perf = team_defense_performance + (
-                        defense_performance[index] - team_mean_defense_performance
-                    )
-            else:
-                pred_def = pred_off
-                def_perf = performance[index]
-
-            if math.isfinite(defense_weight[index]):
-                mult_def = _applied_multiplier_numba(
-                    def_confidence[index],
-                    rating_change_multiplier_defense,
-                    min_rating_change_multiplier_ratio,
-                    confidence_value_denom,
-                    confidence_weight,
-                )
-                def_change = _rating_step(
-                    def_perf,
-                    pred_def,
-                    target_model_id,
-                    zero_inflated_probability,
-                    _bounded_step_numba(mult_def, defense_weight[index]),
-                    arithmetic_log_step,
-                    math.nan if use_off_def_split else off_score,
-                )
-
-        predicted_offense[index] = pred_off
-        predicted_defense[index] = pred_def
-        offense_changes[index] = off_change
-        defense_changes[index] = def_change
-
-    return predicted_offense, predicted_defense, offense_changes, defense_changes
 
 
 @njit(cache=True)

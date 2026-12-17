@@ -280,31 +280,6 @@ class ArrayPlayerRatingState:
             new_values[:old_size] = values[:old_size]
         return new_values
 
-    def to_rating_dicts(self) -> tuple[dict[str, PlayerRating], dict[str, PlayerRating]]:
-        off_ratings: dict[str, PlayerRating] = {}
-        def_ratings: dict[str, PlayerRating] = {}
-        for index, player_id in enumerate(self.ids):
-            off_last = int(self.off_last_day[index])
-            def_last = int(self.def_last_day[index])
-            team_id = self.most_recent_team_ids[index]
-            off_ratings[player_id] = PlayerRating(
-                id=player_id,
-                rating_value=float(self.off_rating[index]),
-                confidence_sum=float(self.off_confidence[index]),
-                games_played=float(self.off_games[index]),
-                last_match_day_number=None if off_last < 0 else off_last,
-                most_recent_team_id=team_id,
-            )
-            def_ratings[player_id] = PlayerRating(
-                id=player_id,
-                rating_value=float(self.def_rating[index]),
-                confidence_sum=float(self.def_confidence[index]),
-                games_played=float(self.def_games[index]),
-                last_match_day_number=None if def_last < 0 else def_last,
-                most_recent_team_id=team_id,
-            )
-        return off_ratings, def_ratings
-
 
 @dataclass(slots=True)
 class ArrayRatingMapping(Mapping[str, PlayerRating]):

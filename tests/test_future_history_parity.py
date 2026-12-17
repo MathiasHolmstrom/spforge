@@ -38,7 +38,6 @@ from spforge.feature_generator import (
 from spforge.ratings import (
     PlayerPerformanceRatingGenerator,
     RatingKnownFeatures,
-    TeamPerformanceRatingGenerator,
 )
 from tests.ratings.calibration_support import calibrate_on_earlier_evidence
 
@@ -102,25 +101,6 @@ def _player_rating(column_names: dict | None = None, **kwargs) -> Callable[[], o
         )
 
     return build
-
-
-def _team_rating() -> TeamPerformanceRatingGenerator:
-    return TeamPerformanceRatingGenerator(
-        performance_column="perf",
-        column_names=ColumnNames(team_id="team", match_id="game", start_date="date"),
-        use_off_def_split=False,
-        rating_change_multiplier_offense=0.5,
-        performance_coefficients={"team_rating": 1.0},
-        features_out=[RatingKnownFeatures.TEAM_OFF_RATING],
-    )
-
-
-def _team_rows(frame: pl.DataFrame) -> pl.DataFrame:
-    return (
-        frame.group_by("game", "date", "team", maintain_order=True)
-        .agg(pl.col("perf").mean())
-        .with_columns(pl.lit("team").alias("player"))
-    )
 
 
 def _in_months(*openers: int) -> Callable[[pl.DataFrame], pl.DataFrame]:
@@ -339,7 +319,6 @@ CASES: dict[str, tuple[Callable[[], object], Callable[[pl.DataFrame], pl.DataFra
         _in_months(7, 13, 18),
         True,
     ),
-    "team_rating": (_team_rating, _team_rows, True),
     "lag": (
         lambda: LagTransformer(features=["perf"], lag_length=2, granularity=["player"]),
         lambda f: f,
