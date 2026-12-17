@@ -396,6 +396,7 @@ class AutoPipeline(BaseEstimator):
 
         num = []
         cat = []
+        date_like = []
         df_pd = df.to_pandas()
         for c in self.feature_names:
             s = df_pd[c]
@@ -403,6 +404,7 @@ class AutoPipeline(BaseEstimator):
                 num.append(c)
                 continue
             if pd.api.types.is_datetime64_any_dtype(s):
+                date_like.append(c)
                 continue
             if pd.api.types.is_object_dtype(s):
                 with warnings.catch_warnings():
@@ -413,8 +415,15 @@ class AutoPipeline(BaseEstimator):
                     )
                     parsed = pd.to_datetime(s, errors="coerce")
                 if parsed.notna().mean() > 0.9:
+                    date_like.append(c)
                     continue
             cat.append(c)
+        if date_like:
+            raise ValueError(
+                f"Features {date_like} hold dates (or strings that parse as dates), which "
+                "AutoPipeline cannot type. Remove them from the features, convert them, or "
+                "declare numeric_features / categorical_features."
+            )
         _logger.info("Infered cat features %s", cat)
         _logger.info("Infered num features %s", num)
         return num, cat
@@ -557,7 +566,9 @@ class AutoPipeline(BaseEstimator):
         ]
         drop_ctx_set = set(drop_ctx)
 
-        context_feature_names = list(set(self.context_feature_names + context_pred_feats))
+        context_feature_names = _dedupe_preserve_order(
+            self.context_feature_names + context_pred_feats
+        )
 
         for idx, transformer in enumerate(self.predictor_transformers or []):
             input_cols = _dedupe_preserve_order(
@@ -618,24 +629,20 @@ class AutoPipeline(BaseEstimator):
         return df
 
     def _compute_fit_feature_names(self) -> list[str]:
-        return list(
-            set(
-                self.feature_names
-                + self.context_feature_names
-                + self.context_predictor_transformer_feature_names
-                + self._filter_feature_names
-                + self.granularity
-            )
+        return _dedupe_preserve_order(
+            self.feature_names
+            + self.context_feature_names
+            + self.context_predictor_transformer_feature_names
+            + self._filter_feature_names
+            + self.granularity
         )
 
     def _compute_predict_feature_names(self) -> list[str]:
-        return list(
-            set(
-                self.feature_names
-                + self.context_feature_names
-                + self.context_predictor_transformer_feature_names
-                + self.granularity
-            )
+        return _dedupe_preserve_order(
+            self.feature_names
+            + self.context_feature_names
+            + self.context_predictor_transformer_feature_names
+            + self.granularity
         )
 
     @nw.narwhalify

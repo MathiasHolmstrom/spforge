@@ -22,25 +22,21 @@ class GroupByEstimator(BaseEstimator):
         means, independent of row order (``GroupByReducer``'s option). Default False."""
         self.estimator = estimator
         self.exact_group_reductions = exact_group_reductions
-        self.granularity = granularity or []
+        # Parameters are stored as given so sklearn can clone the estimator.
+        self.granularity = granularity
         self.aggregation_weight = aggregation_weight
-        self.keep_granularity_as_features = keep_granularity_as_features or []
-        self._reducer = GroupByReducer(
-            self.granularity,
-            aggregation_weight=aggregation_weight,
-            exact_group_reductions=exact_group_reductions,
-        )
+        self.keep_granularity_as_features = keep_granularity_as_features
         self._est = None
 
     def __sklearn_is_fitted__(self):
         return getattr(self, "_is_fitted_", False)
 
     def _cols_to_drop(self, granularity: list[str]) -> list[str]:
-        keep = set(getattr(self, "keep_granularity_as_features", []))
+        keep = set(getattr(self, "keep_granularity_as_features", None) or [])
         return [c for c in granularity if c not in keep]
 
     def _effective_granularity(self, X: IntoFrameT | None = None) -> list[str]:
-        keys = list(self.granularity)
+        keys = list(self.granularity or [])
         runtime_extra = getattr(self, "_runtime_extra_granularity", None) or []
         if X is None or not runtime_extra:
             return keys
@@ -55,15 +51,16 @@ class GroupByEstimator(BaseEstimator):
         X = X.to_pandas()
         # Backwards compatibility: old pickled objects may not have aggregation_weight
         agg_weight = getattr(self, "aggregation_weight", None)
+        granularity = list(self.granularity or [])
         self._reducer = GroupByReducer(
-            self.granularity,
+            granularity,
             aggregation_weight=agg_weight,
             exact_group_reductions=getattr(self, "exact_group_reductions", False),
         )
         X_red = nw.from_native(self._reducer.fit_transform(X))
         y_red, sw_red = self._reducer.reduce_y(X, y, sample_weight=sample_weight)
 
-        drop = self._cols_to_drop(self.granularity)
+        drop = self._cols_to_drop(granularity)
         self._est = clone(self.estimator)
         if sw_red is not None:
             self._est.fit(X_red.drop(drop).to_pandas(), y_red, sample_weight=sw_red)

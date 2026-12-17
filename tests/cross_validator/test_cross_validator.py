@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
+from lightgbm import LGBMRegressor
 from sklearn.base import BaseEstimator
 from sklearn.linear_model import LinearRegression, LogisticRegression
 
@@ -82,8 +83,8 @@ def test_match_kfold_cv_polars_input_returns_polars(df_pd_cv_binary):
     assert 0 < out.height < df_pl.height
 
 
-def test_match_kfold_cv_falls_back_when_min_date_before_dataset():
-    """When min_validation_date <= dataset start, fall back to median split."""
+def test_match_kfold_cv_refuses_min_date_at_or_before_dataset_start():
+    """A requested validation start that leaves no training rows is an error, never replaced."""
     df = pd.DataFrame(
         {
             "date": pd.date_range("2024-01-01", periods=6, freq="D"),
@@ -104,9 +105,41 @@ def test_match_kfold_cv_falls_back_when_min_date_before_dataset():
         features=["x"],
     )
 
-    out = cv.generate_validation_df(df)
-    assert len(out) > 0
-    assert "pred" in out.columns
+    with pytest.raises(ValueError, match="leaves no training rows"):
+        cv.generate_validation_df(df)
+
+
+def test_match_kfold_cv_default_start_is_per_frame_and_estimator_gets_native_frames():
+    """Without min_validation_date each frame gets its own median start (nothing is stored),
+    and a bare LightGBM fits on fold-filtered rows."""
+
+    def frame(start, n):
+        rng = np.random.default_rng(0)
+        out = pd.DataFrame(
+            {
+                "m": np.arange(n),
+                "date": pd.Timestamp(start) + pd.to_timedelta(np.arange(n), "D"),
+                "x": rng.normal(size=n),
+            }
+        )
+        out["y"] = out["x"]
+        return out
+
+    cv = MatchKFoldCrossValidator(
+        match_id_column_name="m",
+        date_column_name="date",
+        target_column="y",
+        estimator=LGBMRegressor(verbose=-1, min_child_samples=2, n_estimators=5, n_jobs=1),
+        prediction_column_name="p",
+        features=["x"],
+    )
+    first = cv.generate_validation_df(frame("2023-01-01", 60))
+    assert cv.min_validation_date is None
+    second = cv.generate_validation_df(frame("2022-01-01", 200))
+    assert first[first.is_validation].date.min() == pd.Timestamp("2023-01-31")
+    assert second[second.is_validation].date.min() == pd.Timestamp("2022-01-01") + pd.Timedelta(
+        days=100
+    )
 
 
 def test_match_kfold_cv_handles_missing_min_date(df_pd_cv_binary):

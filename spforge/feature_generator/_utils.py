@@ -16,10 +16,11 @@ from spforge.data_structures import ColumnNames
 def future_validator(method):
     @wraps(method)
     def wrapper(self, df: IntoFrameT, *args, **kwargs):
-        assert self.column_names is not None, (
-            "column names must have been passed to fit_transform() before calling transform."
-            " Otherwise historical data is not stored"
-        )
+        if self.column_names is None:
+            raise RuntimeError(
+                "column names must have been passed to fit_transform() before calling transform."
+                " Otherwise historical data is not stored"
+            )
         return method(self, df, *args, **kwargs)
 
     return wrapper
@@ -193,9 +194,8 @@ def historical_lag_transformations_wrapper(method):
                 ]
             else:
                 self.group_to_granularity = None
-            assert self.group_to_granularity is not None, (
-                "Either group_to_granularity or match_id_column must be passed"
-            )
+            if self.group_to_granularity is None:
+                raise ValueError("Either group_to_granularity or match_id_column must be passed")
 
         if self.column_names and not self.unique_constraint:
             self.unique_constraint = (
@@ -253,15 +253,17 @@ def transformation_validator(method):
         input_cols = df.columns
         result = method(self, df, *args, **kwargs)
         output_row_count = len(result)
-        assert input_row_count == output_row_count, (
-            f"Row count mismatch: input had {input_row_count} rows, output had {output_row_count} rows"
-        )
+        if input_row_count != output_row_count:
+            raise ValueError(
+                f"Row count mismatch: input had {input_row_count} rows, output had {output_row_count} rows"
+            )
         # One set: `result.columns` rebuilds the column list on every access.
         output_cols = set(result.columns)
         for col in input_cols:
             if col == "__row_index":
                 continue
-            assert col in output_cols, f"Column {col} not found in output"
+            if col not in output_cols:
+                raise ValueError(f"Column {col} not found in output")
 
         return result
 
@@ -277,9 +279,10 @@ def required_lag_column_names(method):
             if "__row_index" not in df.columns:
                 df = with_row_index_compatible(df, "__row_index")
 
-            assert self.update_column is not None or self.group_to_granularity is not None, (
-                "if column names is not passed. Either update_column or group_to_granularity must be passed"
-            )
+            if self.update_column is None and self.group_to_granularity is None:
+                raise ValueError(
+                    "if column names is not passed. Either update_column or group_to_granularity must be passed"
+                )
 
             if self.add_opponent:
                 logging.warning(
@@ -287,9 +290,8 @@ def required_lag_column_names(method):
                 )
         elif self.column_names.update_match_id != self.column_names.match_id:
             self.update_column = self.column_names.update_match_id
-            assert self.update_column in df.columns, (
-                f"update_column {self.update_column} not found in input dataframe"
-            )
+            if self.update_column not in df.columns:
+                raise ValueError(f"update_column {self.update_column} not found in input dataframe")
         return method(self, df, self.column_names, *args, **kwargs)
 
     return wrapper

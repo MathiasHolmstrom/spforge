@@ -414,10 +414,16 @@ class NegativeBinomialEstimator(BaseEstimator):
                 ).alias("__predicted_r")
             )
 
-            assert len(pred_df) == pre_join_df_row_count
+            if len(pred_df) != pre_join_df_row_count:
+                raise ValueError(
+                    "prediction join changed the row count: duplicate rows per key in the input"
+                )
             prob_col = "__target_probabilities"
             df = self._add_probabilities(df=pred_df).select([*input_cols, prob_col])
-            assert len(df) == pre_join_df_row_count
+            if len(df) != pre_join_df_row_count:
+                raise ValueError(
+                    "prediction join changed the row count: duplicate rows per key in the input"
+                )
             return df
 
         else:

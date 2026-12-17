@@ -47,8 +47,8 @@ def _generator(target_model: str, coefficients: dict[str, float], on: bool):
         performance_coefficients=coefficients,
         non_predictor_features_out=[RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE],
         calibrate_intercept_at_start_ratings=on,
+        fit_features=[f for f in coefficients if f == "is_home"],
     )
-    generator._performance_predictor.fit_features = [f for f in coefficients if f == "is_home"]
     return generator
 
 

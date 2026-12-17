@@ -161,12 +161,10 @@ class RollingAgainstOpponentTransformer(LagGenerator):
             self.update_column = self.column_names.update_match_id or self.update_column
             self.team_column = self.column_names.team_id or self.team_column
         else:
-            assert self.team_column is not None, (
-                "team_column must be set if column names is not passed"
-            )
-            assert self.update_column is not None, (
-                "match_id_update_column must be set if column names is not passed"
-            )
+            if self.team_column is None:
+                raise ValueError("team_column must be set if column names is not passed")
+            if self.update_column is None:
+                raise ValueError("match_id_update_column must be set if column names is not passed")
         self._opponent_is_provided = self.opponent_column in df.columns
         if self.transformation == "rolling_mean":
             self._transformer = RollingWindowTransformer(

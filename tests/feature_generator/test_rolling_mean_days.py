@@ -1202,3 +1202,21 @@ def test_rolling_mean_days__future_lazyframe(column_names: ColumnNames):
         expected_df.sort(sort_cols),
         check_dtypes=False,
     )
+
+
+def test_rolling_mean_days_pandas_and_polars_string_dates_agree():
+    """Date strings work on both backends and give the same features."""
+    names = ColumnNames(match_id="m", team_id="t", player_id="p", start_date="d")
+    rows = [
+        {"m": i, "t": t, "p": f"{t}1", "d": d, "x": float(i)}
+        for i, d in enumerate(["2024-01-01", "2024-01-03", "2024-01-05"])
+        for t in ["A", "B"]
+    ]
+    outputs = {}
+    for name, frame in [("pandas", pd.DataFrame(rows)), ("polars", pl.DataFrame(rows))]:
+        generator = RollingMeanDaysTransformer(
+            features=["x"], days=3, granularity=["p"], column_names=names
+        )
+        out = generator.fit_transform(frame)
+        outputs[name] = pl.Series(list(out[generator.features_out[0]])).fill_nan(None).to_list()
+    assert outputs["pandas"] == outputs["polars"] == [None, None, 0.0, 0.0, 1.0, 1.0]

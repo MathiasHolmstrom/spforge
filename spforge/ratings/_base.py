@@ -116,12 +116,8 @@ class RatingGenerator(FeatureGenerator):
             raise TypeError(
                 f"{type(self).__name__} got unexpected keyword arguments {unknown_kwargs}"
             )
-        performance_predictor_params = {
-            k: v for k, v in kwargs.items() if k in init_params and k != "performance_predictor"
-        }
-        self._performance_predictor = create_performance_predictor(
-            performance_predictor, **performance_predictor_params
-        )
+        # The subclass builds the performance predictor from these keyword
+        # arguments and its own coefficients (fit_features need them).
 
         self.performance_column = performance_column
         self.column_names = column_names

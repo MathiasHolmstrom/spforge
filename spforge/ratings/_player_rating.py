@@ -923,18 +923,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             else start_defense_league_quantile
         )
 
-        if hasattr(self._performance_predictor, "reference_rating"):
-            effective_start = None
-
-            if self.start_league_ratings:
-                league_ratings = list(self.start_league_ratings.values())
-                effective_start = sum(league_ratings) / len(league_ratings)
-
-            if effective_start is None:
-                effective_start = 1000
-
-            self._performance_predictor.reference_rating = effective_start
-
         # Declared row columns that make a player's level less certain (a team
         # change, a long absence, a new role): each lowers her confidence by its
         # tuned size times the column's value before that game's update.
@@ -7676,10 +7664,11 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._require_calibration_state()
         self.validate_projected_exposure(pl_df)
 
-        assert self.performance_column in df.columns, (
-            f"{self.performance_column} not in df. PlayerPerformanceRatingGenerator expects "
-            "raw performance values in performance_column."
-        )
+        if self.performance_column not in df.columns:
+            raise ValueError(
+                f"{self.performance_column} not in df. PlayerPerformanceRatingGenerator expects "
+                "raw performance values in performance_column."
+            )
 
         if self.column_names.league:
             self.league_identifier = LeagueIdentifer2(column_names=self.column_names)

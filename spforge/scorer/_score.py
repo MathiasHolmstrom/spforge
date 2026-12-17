@@ -245,7 +245,7 @@ class BaseScorer(ABC):
         self.target = target
         self.pred_column = pred_column
         self.validation_column = validation_column
-        self.filters = filters or []
+        self.filters = list(filters or [])
         if validation_column:
             self.filters.append(
                 Filter(
@@ -850,40 +850,26 @@ class SklearnScorer(BaseScorer):
             return self._SCORER_ID_ABBREVIATIONS.get(name, name)
         return "custom_metric"
 
-    def _pad_probabilities(
-        self, y_true: list[Any], probabilities: list[list[float]]
-    ) -> tuple[list[list[float]], dict[str, Any]]:
+    def _check_targets_within_labels(self, y_true: list[Any]) -> None:
         labels = self.params.get("labels")
         if not labels:
-            return probabilities, self.params
-
-        labels_list = list(labels)
-        labels_set = set(labels_list)
+            return
+        labels_set = set(labels)
         extra_labels = sorted({v for v in y_true if v not in labels_set})
-        if not extra_labels:
-            return probabilities, self.params
-
-        eps = 1e-4
-        pad_count = len(extra_labels)
-        padded = []
-        for row in probabilities:
-            row_list = list(row)
-            total = sum(row_list) + (eps * pad_count)
-            if total <= 0:
-                padded.append([1.0 / (len(row_list) + pad_count)] * (len(row_list) + pad_count))
-                continue
-            padded.append([p / total for p in row_list] + [eps / total] * pad_count)
-
-        new_params = dict(self.params)
-        new_params["labels"] = labels_list + extra_labels
-        return padded, new_params
+        if extra_labels:
+            raise ValueError(
+                f"{type(self).__name__}: targets {extra_labels[:10]} are not among the "
+                f"declared labels; the predicted distribution gives them no probability. "
+                f"Declare every outcome in labels or filter those rows."
+            )
 
     def _score_group(self, df: IntoFrameT, preds: list[Any], is_probabilistic: bool) -> float:
         y_true = df[self.target].to_list()
         weights = df[self.sample_weight_column].to_list() if self.sample_weight_column else None
         if is_probabilistic:
             probs = [item for item in preds]
-            probs, params = self._pad_probabilities(y_true, probs)
+            self._check_targets_within_labels(y_true)
+            params = self.params
             if weights is not None:
                 score = self.scorer_function(y_true, probs, sample_weight=weights, **params)
             else:

@@ -209,9 +209,8 @@ class LagTransformer(LagGenerator):
             df = self._merge_into_input_df(df=df, concat_df=df_with_feats)
 
         else:
-            assert self.add_opponent is False, (
-                "Column Names must be passed for opponent features to be added"
-            )
+            if self.add_opponent is not False:
+                raise ValueError("Column Names must be passed for opponent features to be added")
             join_on_cols = (
                 self.group_to_granularity
                 if self.group_to_granularity

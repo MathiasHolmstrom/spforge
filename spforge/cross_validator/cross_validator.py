@@ -86,17 +86,20 @@ class MatchKFoldCrossValidator:
 
     def _fit_estimator(self, est, train_df: IntoFrameT):
         features = self._get_features(train_df)
-        X = train_df.select(features)
+        # Estimators get the caller's native frame: a narwhals frame is not one an
+        # arbitrary estimator understands (LightGBM misreads it after a fold filter).
+        X = train_df.select(features).to_native()
         y = train_df[self.target_column].to_list()
         est.fit(X, y)
 
     def _predict_smart(self, est, df: IntoFrameT) -> IntoFrameT:
         features = self._get_features(df)
         X = df.select(features)
+        X_native = X.to_native()
 
         if hasattr(est, "predict_proba"):
             try:
-                proba = est.predict_proba(X)
+                proba = est.predict_proba(X_native)
 
                 if self.binomial_probabilities_to_index1:
                     if getattr(proba, "ndim", None) == 2:
@@ -108,9 +111,9 @@ class MatchKFoldCrossValidator:
                     values = proba.tolist() if getattr(proba, "ndim", None) == 2 else proba
 
             except AttributeError:
-                values = est.predict(X)
+                values = est.predict(X_native)
         else:
-            values = est.predict(X)
+            values = est.predict(X_native)
 
         out = df.with_columns(
             nw.new_series(
@@ -169,28 +172,26 @@ class MatchKFoldCrossValidator:
             .alias("__match_num")
         )
 
-        if not self.min_validation_date:
+        # The default validation start is this frame's median date; it is never
+        # stored, so the next frame gets its own.
+        if self.min_validation_date:
+            min_val_date = _coerce_to_datetime(
+                self.min_validation_date, df[self.date_column_name].dtype
+            )
+        else:
             unique_dates = df[self.date_column_name].unique(maintain_order=True)
-            median_number = len(unique_dates) // 2
-            self.min_validation_date = unique_dates[median_number]
-
-        min_val_date = _coerce_to_datetime(
-            self.min_validation_date, df[self.date_column_name].dtype
-        )
+            min_val_date = unique_dates[len(unique_dates) // 2]
 
         max_m = df["__match_num"].max()
         global_min_m = df["__match_num"].min()
         min_m = df.filter(nw.col(self.date_column_name) >= min_val_date)["__match_num"].min()
 
-        # If min_validation_date is before (or at) the start of the dataset,
-        # all data qualifies as validation and the first fold would have no
-        # training data.  Fall back to the median-date heuristic so there is
-        # always a training portion.
-        if min_m <= global_min_m:
-            unique_dates = df[self.date_column_name].unique(maintain_order=True)
-            median_number = len(unique_dates) // 2
-            fallback_date = unique_dates[median_number]
-            min_m = df.filter(nw.col(self.date_column_name) >= fallback_date)["__match_num"].min()
+        if min_m is None or min_m <= global_min_m:
+            raise ValueError(
+                f"min_validation_date {self.min_validation_date} leaves no training rows: "
+                f"the data runs from {df[self.date_column_name].min()} to "
+                f"{df[self.date_column_name].max()}."
+            )
 
         step = (max_m - min_m) // self.n_splits
         if step <= 0:

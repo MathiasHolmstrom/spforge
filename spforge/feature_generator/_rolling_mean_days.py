@@ -100,12 +100,14 @@ class RollingMeanDaysTransformer(LagGenerator):
             if df.schema[self.date_column] not in (nw.Date, nw.Datetime):
                 df = df.with_columns(nw.col(self.date_column).alias("__ori_date"))
                 df = df.with_columns(nw.col("__ori_date").str.to_datetime().alias(self.date_column))
-                df = df.with_columns(
-                    nw.when(nw.col(self.date_column).is_null())
-                    .then(nw.col("__ori_date").str.to_date().cast(nw.Datetime))
-                    .otherwise(nw.col(self.date_column))
-                    .alias(self.date_column)
-                )
+                if not df.implementation.is_pandas_like():
+                    # pandas parses date-only strings above and has no str.to_date.
+                    df = df.with_columns(
+                        nw.when(nw.col(self.date_column).is_null())
+                        .then(nw.col("__ori_date").str.to_date().cast(nw.Datetime))
+                        .otherwise(nw.col(self.date_column))
+                        .alias(self.date_column)
+                    )
             self._store_df(nw.from_native(df))
             concat_df = self._concat_with_stored_and_calculate_feats(nw.from_native(df))
             # Trim only after the batch's predictors used pre-batch evidence.
