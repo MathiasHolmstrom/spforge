@@ -1,43 +1,67 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <url>
-         <loc>https://mathiasholmstrom.github.io/spforge/</loc>
+         <loc>https://spforge-dev.github.io/spforge/</loc>
          <lastmod>2026-12-17</lastmod>
     </url>
     <url>
-         <loc>https://mathiasholmstrom.github.io/spforge/concepts/</loc>
+         <loc>https://spforge-dev.github.io/spforge/concepts/</loc>
          <lastmod>2026-12-17</lastmod>
     </url>
     <url>
-         <loc>https://mathiasholmstrom.github.io/spforge/custom/</loc>
+         <loc>https://spforge-dev.github.io/spforge/custom/</loc>
          <lastmod>2026-12-17</lastmod>
     </url>
     <url>
-         <loc>https://mathiasholmstrom.github.io/spforge/distributions/</loc>
+         <loc>https://spforge-dev.github.io/spforge/distributions/</loc>
          <lastmod>2026-12-17</lastmod>
     </url>
     <url>
-         <loc>https://mathiasholmstrom.github.io/spforge/evaluation/</loc>
+         <loc>https://spforge-dev.github.io/spforge/evaluation/</loc>
          <lastmod>2026-12-17</lastmod>
     </url>
     <url>
-         <loc>https://mathiasholmstrom.github.io/spforge/features/</loc>
+         <loc>https://spforge-dev.github.io/spforge/features/</loc>
          <lastmod>2026-12-17</lastmod>
     </url>
     <url>
-         <loc>https://mathiasholmstrom.github.io/spforge/getting-started/</loc>
+         <loc>https://spforge-dev.github.io/spforge/getting-started/</loc>
          <lastmod>2026-12-17</lastmod>
     </url>
     <url>
-         <loc>https://mathiasholmstrom.github.io/spforge/pipelines/</loc>
+         <loc>https://spforge-dev.github.io/spforge/pipelines/</loc>
          <lastmod>2026-12-17</lastmod>
     </url>
     <url>
-         <loc>https://mathiasholmstrom.github.io/spforge/ratings/</loc>
+         <loc>https://spforge-dev.github.io/spforge/ratings/</loc>
          <lastmod>2026-12-17</lastmod>
     </url>
     <url>
-         <loc>https://mathiasholmstrom.github.io/spforge/tuning/</loc>
+         <loc>https://spforge-dev.github.io/spforge/ratings/before-the-match/</loc>
+         <lastmod>2026-12-17</lastmod>
+    </url>
+    <url>
+         <loc>https://spforge-dev.github.io/spforge/ratings/how-it-learns/</loc>
+         <lastmod>2026-12-17</lastmod>
+    </url>
+    <url>
+         <loc>https://spforge-dev.github.io/spforge/ratings/new-players-and-seasons/</loc>
+         <lastmod>2026-12-17</lastmod>
+    </url>
+    <url>
+         <loc>https://spforge-dev.github.io/spforge/ratings/opponents-and-context/</loc>
+         <lastmod>2026-12-17</lastmod>
+    </url>
+    <url>
+         <loc>https://spforge-dev.github.io/spforge/ratings/tuning/</loc>
+         <lastmod>2026-12-17</lastmod>
+    </url>
+    <url>
+         <loc>https://spforge-dev.github.io/spforge/ratings/update-speed/</loc>
+         <lastmod>2026-12-17</lastmod>
+    </url>
+    <url>
+         <loc>https://spforge-dev.github.io/spforge/ratings/what-to-rate/</loc>
          <lastmod>2026-12-17</lastmod>
     </url>
 </urlset>
