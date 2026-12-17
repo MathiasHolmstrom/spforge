@@ -212,6 +212,18 @@ class StudentTDistributionEstimator(BaseEstimator):
             return max(self.min_sigma, float(self.sigma_global))
         return max(self.min_sigma, float(self.sigma_fallback_if_no_data))
 
+    def _row_max_value(self, row_dict_like) -> int:
+        if self.support_cap_column is None:
+            return self.max_value
+
+        cap_val = row_dict_like[self.support_cap_column]
+        if cap_val is None or not np.isfinite(cap_val):
+            return self.max_value
+
+        cap_int = int(np.floor(float(cap_val))) + self.support_cap_offset
+        cap_int = max(self.support_cap_min, cap_int)
+        return min(self.max_value, cap_int)
+
     @nw.narwhalify
     def predict_proba(self, X) -> np.ndarray:
         if isinstance(X.to_native() if hasattr(X, "to_native") else X, np.ndarray):

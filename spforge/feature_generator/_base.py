@@ -6,6 +6,7 @@ from narwhals.typing import IntoFrameT
 from spforge.base_feature_generator import FeatureGenerator
 from spforge.data_structures import ColumnNames
 from spforge.feature_fit import FeatureHistoryContract
+from spforge.feature_generator._utils import numeric_null_literal
 
 
 class LagGenerator(FeatureGenerator):
@@ -155,6 +156,12 @@ class LagGenerator(FeatureGenerator):
             keep="last",
         )
         return self._align_backend(df, join_frame)
+
+    @property
+    def predictor_features_out(self) -> list[str]:
+        if self._are_estimator_features:
+            return self.features_out
+        return []
 
     def _maybe_group(self, df: IntoFrameT, additional_cols: list[str] | None = None) -> IntoFrameT:
         if (
@@ -460,6 +467,127 @@ class LagGenerator(FeatureGenerator):
                 ]
             ),
             on=on_cols,
+            how="left",
+        )
+
+    def _forward_fill_future_features(
+        self,
+        df: IntoFrameT,
+    ) -> IntoFrameT:
+        cn = self.column_names
+
+        df = df.with_columns(
+            [nw.col(f).fill_null(-999.21345).alias(f) for f in self._entity_features_out]
+        )
+        df = df.sort([cn.start_date])
+        first_grp = (
+            df.with_columns(
+                nw.col(self.column_names.match_id)
+                .cum_count()
+                .over(self.granularity, order_by=[cn.start_date, cn.match_id, cn.team_id])
+                .alias("__entity_row_index")
+            )
+            .filter(nw.col("__entity_row_index") == 1)
+            .drop("__entity_row_index")
+        ).select([*self.granularity, *self._entity_features_out])
+
+        df = df.select([c for c in df.columns if c not in self._entity_features_out]).join(
+            first_grp, on=self.granularity, how="left"
+        )
+
+        df = df.sort([cn.start_date, cn.match_id, cn.team_id])
+        for f in self._entity_features_out:
+            df = df.with_columns(
+                nw.when(nw.col(f) == -999.21345)
+                .then(numeric_null_literal(df))
+                .otherwise(nw.col(f))
+                .alias(f)
+            )
+        df = df.with_columns(
+            nw.col(f)
+            .fill_null(strategy="forward")
+            .over(self.granularity, order_by=[cn.start_date, cn.match_id, cn.team_id])
+            .alias(f)
+            for f in self._entity_features_out
+        )
+
+        team_features = df.group_by([self.column_names.team_id, self.column_names.match_id]).agg(
+            [nw.col(f).mean().alias(f) for f in self._entity_features_out]
+        )
+        if self.exact_group_reductions:
+            team_features = self._exact_group_means(
+                df,
+                [self.column_names.team_id, self.column_names.match_id],
+                self._entity_features_out,
+            )
+
+        rename_mapping = {
+            self.column_names.team_id: "__opponent_team_id",
+            **{f: f"{f}_opponent" for f in self._entity_features_out},
+        }
+
+        df_opponent_feature = team_features.select(
+            [nw.col(name).alias(rename_mapping.get(name, name)) for name in team_features.columns]
+        )
+        opponent_feat_names = [f"{f}_opponent" for f in self._entity_features_out]
+        new_df = df.join(df_opponent_feature, on=[self.column_names.match_id], suffix="_team_sum")
+        new_df = new_df.filter(nw.col(self.column_names.team_id) != nw.col("__opponent_team_id"))
+        new_df = new_df.with_columns(
+            [nw.col(column).fill_null(-999.21345).alias(column) for column in opponent_feat_names]
+        )
+        new_df = new_df.sort([cn.start_date, cn.match_id, "__opponent_team_id"])
+        first_grp = (
+            new_df.with_columns(
+                nw.col(self.column_names.match_id)
+                .cum_count()
+                .over(
+                    "__opponent_team_id",
+                    order_by=[cn.start_date, cn.match_id, "__opponent_team_id"],
+                )
+                .alias("__opp_row_index")
+            )
+            .filter(nw.col("__opp_row_index") == 1)
+            .drop("__opp_row_index")
+        ).select(["__opponent_team_id", *opponent_feat_names])
+
+        new_df = new_df.select([c for c in new_df.columns if c not in opponent_feat_names]).join(
+            first_grp, on="__opponent_team_id", how="left"
+        )
+        new_df = new_df.with_columns(
+            [
+                nw.when(nw.col(f) == -999.21345)
+                .then(numeric_null_literal(new_df))
+                .otherwise(nw.col(f))
+                .alias(f)
+                for f in opponent_feat_names
+            ]
+        )
+
+        new_df = new_df.sort([cn.start_date, cn.match_id, "__opponent_team_id"])
+        for f in opponent_feat_names:
+            new_df = new_df.with_columns(
+                nw.col(f)
+                .fill_null(strategy="forward")
+                .over(
+                    "__opponent_team_id",
+                    order_by=[cn.start_date, cn.match_id, "__opponent_team_id"],
+                )
+                .alias(f)
+            )
+        join_cols = self.unique_constraint or [
+            self.column_names.match_id,
+            self.column_names.team_id,
+            self.column_names.player_id,
+        ]
+        cols_to_drop = [c for c in opponent_feat_names if c in df.columns]
+        return df.drop(cols_to_drop).join(
+            new_df.select(
+                [
+                    *join_cols,
+                    *opponent_feat_names,
+                ]
+            ),
+            on=join_cols,
             how="left",
         )
 

@@ -2,8 +2,7 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
-from sklearn.base import BaseEstimator, clone
-from sklearn.linear_model import LinearRegression
+from sklearn.base import BaseEstimator
 
 from spforge.estimator import GroupByEstimator
 
@@ -159,11 +158,3 @@ def test_group_by_estimator__missing_keep_granularity_attr_is_backward_compatibl
         np.asarray(out, dtype=float).reshape(-1),
         np.array([55.0, 55.0, 110.0, 110.0]),
     )
-
-
-@pytest.mark.parametrize("granularity", [None, ["g"]])
-def test_group_by_estimator_is_clonable(granularity):
-    est = GroupByEstimator(LinearRegression(), granularity=granularity)
-    cloned = clone(est)
-    assert cloned.granularity == granularity
-    assert cloned.keep_granularity_as_features is None

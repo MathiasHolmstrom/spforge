@@ -1,9 +1,10 @@
 import logging
-from typing import Protocol
+from typing import Literal, Protocol
 
 import narwhals
 import narwhals.stable.v2 as nw
 import numpy as np
+from lightgbm import LGBMRegressor
 from narwhals.typing import IntoFrameT
 from sklearn.base import BaseEstimator, TransformerMixin
 
@@ -14,6 +15,41 @@ class NarwhalsFeatureTransformer(Protocol):
 
     def fit(self, df: IntoFrameT, y=None): ...
     def transform(self, df: IntoFrameT) -> IntoFrameT: ...
+
+
+class SklearnEstimatorImputer(BaseEstimator, TransformerMixin):
+    def __init__(
+        self,
+        features: list[str],
+        target_name: str,
+        estimator: object | None = None,
+    ):
+        self.features = features
+        self.features_out = features
+        self.target_name = target_name
+        self.estimator = estimator or LGBMRegressor()
+
+    @nw.narwhalify
+    def fit(self, df: IntoFrameT, y=None):
+        _ = y
+        fit_df = df.filter(
+            (nw.col(self.target_name).is_finite()) & (~nw.col(self.target_name).is_null())
+        )
+        self.estimator.fit(fit_df.select(self.features), fit_df[self.target_name])
+        return self
+
+    @nw.narwhalify
+    def transform(self, df: IntoFrameT) -> IntoFrameT:
+        df = df.with_columns(
+            **{f"imputed_col_{self.target_name}": self.estimator.predict(df.select(self.features))}
+        )
+        df = df.with_columns(
+            nw.when((nw.col(self.target_name).is_null()) | ~(nw.col(self.target_name).is_finite()))
+            .then(nw.col(f"imputed_col_{self.target_name}"))
+            .otherwise(nw.col(self.target_name))
+            .alias(self.target_name)
+        )
+        return df.drop(f"imputed_col_{self.target_name}").to_native()
 
 
 class PartialStandardScaler(BaseEstimator, TransformerMixin):
@@ -351,6 +387,46 @@ class SymmetricDistributionTransformer(BaseEstimator, TransformerMixin):
             df = df.drop(["__concat_granularity"])
 
         return df.to_native()
+
+
+class GroupByTransformer(BaseEstimator, TransformerMixin):
+    def __init__(
+        self,
+        features: list[str],
+        granularity: list[str],
+        aggregation: Literal["mean", "sum"] = "mean",
+        prefix: str = "mean_",
+    ):
+        self.features = features
+        self.prefix = prefix
+        self.features_out = [self.prefix + f for f in self.features]
+
+        self.granularity = granularity
+        self.aggregation = aggregation
+        self._grouped = None
+
+    @nw.narwhalify
+    def fit(self, df: IntoFrameT, y=None):
+        _ = y
+        if self.aggregation == "sum":
+            self._grouped = (
+                df.group_by(self.granularity)
+                .agg(nw.col(self.features).sum())
+                .rename({feature: self.prefix + feature for feature in self.features})
+            )
+        elif self.aggregation == "mean":
+            self._grouped = (
+                df.group_by(self.granularity)
+                .agg(nw.col(self.features).mean())
+                .rename({feature: self.prefix + feature for feature in self.features})
+            )
+        else:
+            raise ValueError("aggregation must be either 'mean' or 'sum'")
+        return self
+
+    @nw.narwhalify
+    def transform(self, df: IntoFrameT) -> IntoFrameT:
+        return df.join(self._grouped, on=self.granularity, how="left").to_native()
 
 
 class QuantilePerformanceScaler(BaseEstimator, TransformerMixin):
