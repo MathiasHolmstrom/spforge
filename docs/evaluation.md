@@ -61,3 +61,31 @@ print(f"Validation MAE: {scorer.score(validation_df):.2f}")
 
 `validation_column` limits scoring to validation rows, and `filters` picks the rows
 that matter, here players who actually played.
+
+## Other scorers and options
+
+| | |
+|---|---|
+| `MeanBiasScorer` | Whether predictions run high or low on average |
+| `OrdinalLossScorer` | Scores a full probability distribution |
+| `RankedProbabilityScorer` | Ranked probability score for ordered outcomes |
+
+Every scorer can take `aggregation_level` (score team totals rather than players),
+`granularity` (a separate score per group) and `compare_to_naive` (the improvement over a
+naive baseline).
+
+```python exec="true" session="eval" source="above" result="text"
+from spforge.scorer import MeanBiasScorer
+
+common = dict(pred_column="points_pred", target="points", validation_column="is_validation")
+
+print("bias:", round(MeanBiasScorer(**common).score(validation_df), 3))
+print("team total MAE:", round(SklearnScorer(
+    mean_absolute_error, **common, aggregation_level=["game_id", "team_id"]
+).score(validation_df), 3))
+print("better than naive by:", round(SklearnScorer(
+    mean_absolute_error, **common, compare_to_naive=True
+).score(validation_df), 3))
+```
+
+You can also [write your own scorer](custom.md).

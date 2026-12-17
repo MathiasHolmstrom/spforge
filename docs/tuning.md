@@ -140,3 +140,120 @@ for name, added_mechanism, added_search in steps:
 This is one season and a small search, so treat differences of about 1% as an
 illustration. Some mechanisms make the error worse on some data: turn one on only after
 it wins on yours.
+
+## Changing what is searched
+
+By default the tuner searches the update speed and the confidence settings. Pass
+`param_search_space` to add parameters or replace a range, `fixed_params` to hold a value
+and `exclude_params` to leave one alone. `ParamSpec` types are `int`, `float`,
+`categorical` and `bool`.
+
+```python exec="true" session="tuning" source="above" result="text"
+from spforge.hyperparameter_tuning import get_default_search_space
+
+for name, spec in get_default_search_space(build_rating()).items():
+    print(f"{name:34s} {spec.low} to {spec.high}")
+```
+
+## What the trials are scored on
+
+`validation_loss` is `"weighted_mse"` (default), `"binomial"` or `"poisson"`.
+
+`validation_objective="team"` or `"game"` adds player predictions up before scoring, for
+ratings that are used at that level. A `validation_scorer` replaces the built-in loss
+with your own function of the validation rows, and needs a `validation_scorer_name`.
+
+```python exec="true" session="tuning" source="above" result="text"
+def mean_absolute_error_of(rows, rating):
+    column = next(c for c in rows.columns if c.startswith("player_predicted_performance"))
+    return float(np.mean(np.abs(rows[column].to_numpy() - rows["points_per_minute"].to_numpy())))
+
+
+result = PerformanceRatingTuner(
+    build_rating(),
+    validation_scorer=mean_absolute_error_of,
+    validation_scorer_name="player_mae",
+    exclude_params=["confidence_max_sum"],
+    n_trials=10,
+    sampler=optuna.samplers.TPESampler(seed=0),
+    show_progress_bar=False,
+).optimize(train_df, validation_df)
+
+print(f"validation MAE: {result.best_validation_loss:.4f}")
+for name, value in result.best_rating_params.items():
+    print(f"  {name} = {value:.4f}")
+print("fitted coefficients:", result.best_coefficients)
+```
+
+`result.best_rating_generator` is the rating ready to use.
+
+To stop and resume a long search, pass `storage="sqlite:///study.db"` with a `study_name`.
+
+## Fitting only the coefficients
+
+`PredictedPerformanceOptimizer` fits how the expected performance reads the ratings, for
+example how much the opponent matters, without searching the other settings.
+
+```python exec="true" session="tuning" source="above" result="text"
+from spforge.ratings import PredictedPerformanceOptimizer
+
+rating = PlayerPerformanceRatingGenerator(
+    performance_column="points_per_minute",
+    column_names=column_names,
+    target_model="log1p",
+    use_off_def_split=False,
+    performance_coefficients={"player_rating": 1.0, "opponent_team_rating": 0.0},
+    rating_change_multiplier_offense=0.05,
+)
+fitted = PredictedPerformanceOptimizer(rating).optimize(train_df)
+print(fitted.coefficients)
+print(fitted.intercept)
+```
+
+## Tuning the model on top
+
+`EstimatorHyperparameterTuner` searches an estimator's parameters on time-ordered folds.
+Wrap the estimator in an `AutoPipeline`.
+
+```python exec="true" session="tuning" source="above" result="text"
+from lightgbm import LGBMRegressor
+from sklearn.metrics import mean_absolute_error
+
+from spforge import AutoPipeline, EstimatorHyperparameterTuner
+from spforge.cross_validator import MatchKFoldCrossValidator
+from spforge.feature_generator import RollingWindowTransformer
+from spforge.scorer import SklearnScorer
+
+rolling = RollingWindowTransformer(features=["points"], window=10, granularity=["player_id"])
+data = rolling.fit_transform(df, column_names=column_names)
+model = AutoPipeline(estimator=LGBMRegressor(verbose=-100), estimator_features=rolling.features_out)
+
+search = EstimatorHyperparameterTuner(
+    estimator=model,
+    cross_validator=MatchKFoldCrossValidator(
+        date_column_name="start_date",
+        match_id_column_name="game_id",
+        target_column="points",
+        estimator=model,
+        prediction_column_name="points_pred",
+        features=model.required_features,
+    ),
+    scorer=SklearnScorer(
+        mean_absolute_error,
+        pred_column="points_pred",
+        target="points",
+        validation_column="is_validation",
+    ),
+    direction="minimize",
+    param_search_space={
+        "num_leaves": ParamSpec("int", low=8, high=64),
+        "learning_rate": ParamSpec("float", low=0.02, high=0.2, log=True),
+    },
+    n_trials=5,
+    sampler=optuna.samplers.TPESampler(seed=0),
+    show_progress_bar=False,
+).optimize(data)
+
+print(f"validation MAE: {search.best_value:.3f}")
+print(search.best_params)
+```

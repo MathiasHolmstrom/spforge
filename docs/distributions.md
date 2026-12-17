@@ -73,6 +73,38 @@ for player, p in list(zip(test_df["player_id"], over_20_5))[:5]:
     print(f"player {player}: P(over 20.5 points) = {p:.3f}")
 ```
 
+## Other distributions
+
+`NormalDistributionPredictor` and `StudentTDistributionEstimator` give the same kind of
+output. Student-t has heavier tails, and learns how the spread varies with the point
+estimate. For `NegativeBinomialEstimator`, `r_specific_granularity=["player_id"]` gives
+players their own spread.
+
+```python exec="true" session="dist" source="above" result="text"
+from spforge.distributions import NormalDistributionPredictor, StudentTDistributionEstimator
+
+for distribution in (NormalDistributionPredictor, StudentTDistributionEstimator):
+    model = AutoPipeline(
+        estimator=distribution(
+            point_estimate_pred_column="points_estimate",
+            min_value=0,
+            max_value=40,
+            target="points",
+        ),
+        estimator_features=rolling.features_out,
+        predictor_transformers=[
+            EstimatorTransformer(
+                prediction_column_name="points_estimate",
+                estimator=LGBMRegressor(verbose=-100),
+                features=rolling.features_out,
+            )
+        ],
+    )
+    model.fit(train_df, train_df["points"])
+    p = model.predict_proba(test_df)[0]
+    print(f"{distribution.__name__}: P(over 20.5) for the first player = {p[21:].sum():.3f}")
+```
+
 [cross_validation_example.py](https://github.com/MathiasHolmstrom/spforge/blob/main/examples/nba/cross_validation_example.py)
 compares this with an `LGBMClassifier` that predicts each score directly, using
 ordinal loss on time-ordered folds.

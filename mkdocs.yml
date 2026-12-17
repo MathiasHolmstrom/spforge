@@ -41,3 +41,4 @@ nav:
       - Cross-validation and scoring: evaluation.md
       - Distributions: distributions.md
       - Tuning and advanced ratings: tuning.md
+      - Write your own: custom.md

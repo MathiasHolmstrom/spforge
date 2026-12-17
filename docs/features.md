@@ -52,3 +52,44 @@ columns = ["player_id", "start_date", "points"] + features.features_out
 player = historical_df.groupby("player_id")["points"].sum().idxmax()
 print(historical_df[historical_df["player_id"] == player][columns].tail(5).to_string(index=False))
 ```
+
+## More generators
+
+| Generator | What it gives |
+|---|---|
+| `RollingMeanDaysTransformer` | Averages over the last N days instead of N matches |
+| `RollingAgainstOpponentTransformer` | What opponents have allowed to a group, such as a position |
+| `BinaryOutcomeRollingMeanTransformer` | Rolling means split by an outcome, such as wins and losses |
+
+`add_opponent=True` on a rolling window also adds the opponent's value, and
+`scale_by_participation_weight=True` weights matches by playing time.
+
+```python exec="true" session="features" source="above" result="text"
+from spforge.feature_generator import (
+    BinaryOutcomeRollingMeanTransformer,
+    RollingMeanDaysTransformer,
+)
+
+extra = FeatureGeneratorPipeline(
+    column_names=column_names,
+    feature_generators=[
+        RollingMeanDaysTransformer(
+            features=["points"], days=30, granularity=["player_id"], add_count=True
+        ),
+        BinaryOutcomeRollingMeanTransformer(
+            features=["points"], binary_column="won", window=20, granularity=["player_id"]
+        ),
+        RollingWindowTransformer(
+            features=["points"], window=10, granularity=["team_id"], add_opponent=True
+        ),
+    ],
+)
+# the days window needs real dates on pandas data, not text
+fresh = df[df["start_date"] < future_start]
+fresh = fresh.assign(start_date=pd.to_datetime(fresh["start_date"]))
+extra.fit_transform(fresh)
+for name in extra.features_out:
+    print(name)
+```
+
+To compute something spforge does not have, [write your own generator](custom.md).

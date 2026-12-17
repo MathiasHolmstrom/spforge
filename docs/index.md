@@ -21,7 +21,8 @@ pip install spforge
 | [Pipelines](pipelines.md) | AutoPipeline, team-level aggregation and stacked models |
 | [Cross-validation and scoring](evaluation.md) | Time-ordered folds and filtered metrics |
 | [Distributions](distributions.md) | Probabilities for every score, not just a point estimate |
-| [Tuning and advanced ratings](tuning.md) | Parameter search, a precision update and a team prior |
+| [Tuning and advanced ratings](tuning.md) | Parameter search, scoring choices and tuning the model on top |
+| [Write your own](custom.md) | Your own feature generators and scorers |
 
 The code blocks on each page run top to bottom as one script from a clone of the
 repository, which holds the sample data. The output under each block is what that
