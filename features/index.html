@@ -436,6 +436,24 @@
         
       
       
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lag and rolling features
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
       <a href="./" class="md-nav__link md-nav__link--active">
         
   
@@ -452,6 +470,36 @@
   
 
       </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#more-generators" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        More generators
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
       
     </li>
   
@@ -570,6 +618,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../custom/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Write your own
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -596,6 +672,25 @@
   
     
   
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#more-generators" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        More generators
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
   
 </nav>
                   </div>
@@ -674,6 +769,65 @@ several generators (ratings included) as one.</p>
    1628369 2023-01-26    35.0         31.0         26.0         34.0                   32.1
    1628369 2023-01-28    30.0         35.0         31.0         26.0                   32.7
 </code></pre></div>
+<h2 id="more-generators">More generators</h2>
+<table>
+<thead>
+<tr>
+<th>Generator</th>
+<th>What it gives</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>RollingMeanDaysTransformer</code></td>
+<td>Averages over the last N days instead of N matches</td>
+</tr>
+<tr>
+<td><code>RollingAgainstOpponentTransformer</code></td>
+<td>What opponents have allowed to a group, such as a position</td>
+</tr>
+<tr>
+<td><code>BinaryOutcomeRollingMeanTransformer</code></td>
+<td>Rolling means split by an outcome, such as wins and losses</td>
+</tr>
+</tbody>
+</table>
+<p><code>add_opponent=True</code> on a rolling window also adds the opponent's value, and
+<code>scale_by_participation_weight=True</code> weights matches by playing time.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">spforge.feature_generator</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">BinaryOutcomeRollingMeanTransformer</span><span class="p">,</span>
+    <span class="n">RollingMeanDaysTransformer</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">extra</span> <span class="o">=</span> <span class="n">FeatureGeneratorPipeline</span><span class="p">(</span>
+    <span class="n">column_names</span><span class="o">=</span><span class="n">column_names</span><span class="p">,</span>
+    <span class="n">feature_generators</span><span class="o">=</span><span class="p">[</span>
+        <span class="n">RollingMeanDaysTransformer</span><span class="p">(</span>
+            <span class="n">features</span><span class="o">=</span><span class="p">[</span><span class="s2">"points"</span><span class="p">],</span> <span class="n">days</span><span class="o">=</span><span class="mi">30</span><span class="p">,</span> <span class="n">granularity</span><span class="o">=</span><span class="p">[</span><span class="s2">"player_id"</span><span class="p">],</span> <span class="n">add_count</span><span class="o">=</span><span class="kc">True</span>
+        <span class="p">),</span>
+        <span class="n">BinaryOutcomeRollingMeanTransformer</span><span class="p">(</span>
+            <span class="n">features</span><span class="o">=</span><span class="p">[</span><span class="s2">"points"</span><span class="p">],</span> <span class="n">binary_column</span><span class="o">=</span><span class="s2">"won"</span><span class="p">,</span> <span class="n">window</span><span class="o">=</span><span class="mi">20</span><span class="p">,</span> <span class="n">granularity</span><span class="o">=</span><span class="p">[</span><span class="s2">"player_id"</span><span class="p">]</span>
+        <span class="p">),</span>
+        <span class="n">RollingWindowTransformer</span><span class="p">(</span>
+            <span class="n">features</span><span class="o">=</span><span class="p">[</span><span class="s2">"points"</span><span class="p">],</span> <span class="n">window</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">granularity</span><span class="o">=</span><span class="p">[</span><span class="s2">"team_id"</span><span class="p">],</span> <span class="n">add_opponent</span><span class="o">=</span><span class="kc">True</span>
+        <span class="p">),</span>
+    <span class="p">],</span>
+<span class="p">)</span>
+<span class="c1"># the days window needs real dates on pandas data, not text</span>
+<span class="n">fresh</span> <span class="o">=</span> <span class="n">df</span><span class="p">[</span><span class="n">df</span><span class="p">[</span><span class="s2">"start_date"</span><span class="p">]</span> <span class="o">&lt;</span> <span class="n">future_start</span><span class="p">]</span>
+<span class="n">fresh</span> <span class="o">=</span> <span class="n">fresh</span><span class="o">.</span><span class="n">assign</span><span class="p">(</span><span class="n">start_date</span><span class="o">=</span><span class="n">pd</span><span class="o">.</span><span class="n">to_datetime</span><span class="p">(</span><span class="n">fresh</span><span class="p">[</span><span class="s2">"start_date"</span><span class="p">]))</span>
+<span class="n">extra</span><span class="o">.</span><span class="n">fit_transform</span><span class="p">(</span><span class="n">fresh</span><span class="p">)</span>
+<span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">extra</span><span class="o">.</span><span class="n">features_out</span><span class="p">:</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>rolling_mean_days_points30
+rolling_mean_days_count30
+rolling_mean_binary_points20_1
+rolling_mean_binary_points20_0
+rolling_mean_points10
+rolling_mean_points10_opponent
+</code></pre></div>
+<p>To compute something spforge does not have, <a href="../custom/">write your own generator</a>.</p>
 
 
 

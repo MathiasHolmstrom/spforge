@@ -492,6 +492,24 @@
         
       
       
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cross-validation and scoring
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
       <a href="./" class="md-nav__link md-nav__link--active">
         
   
@@ -508,6 +526,36 @@
   
 
       </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#other-scorers-and-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Other scorers and options
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
       
     </li>
   
@@ -570,6 +618,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../custom/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Write your own
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -596,6 +672,25 @@
   
     
   
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#other-scorers-and-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Other scorers and options
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
   
 </nav>
                   </div>
@@ -676,6 +771,49 @@
 </code></pre></div>
 <p><code>validation_column</code> limits scoring to validation rows, and <code>filters</code> picks the rows
 that matter, here players who actually played.</p>
+<h2 id="other-scorers-and-options">Other scorers and options</h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MeanBiasScorer</code></td>
+<td>Whether predictions run high or low on average</td>
+</tr>
+<tr>
+<td><code>OrdinalLossScorer</code></td>
+<td>Scores a full probability distribution</td>
+</tr>
+<tr>
+<td><code>RankedProbabilityScorer</code></td>
+<td>Ranked probability score for ordered outcomes</td>
+</tr>
+</tbody>
+</table>
+<p>Every scorer can take <code>aggregation_level</code> (score team totals rather than players),
+<code>granularity</code> (a separate score per group) and <code>compare_to_naive</code> (the improvement over a
+naive baseline).</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">spforge.scorer</span><span class="w"> </span><span class="kn">import</span> <span class="n">MeanBiasScorer</span>
+
+<span class="n">common</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">pred_column</span><span class="o">=</span><span class="s2">"points_pred"</span><span class="p">,</span> <span class="n">target</span><span class="o">=</span><span class="s2">"points"</span><span class="p">,</span> <span class="n">validation_column</span><span class="o">=</span><span class="s2">"is_validation"</span><span class="p">)</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="s2">"bias:"</span><span class="p">,</span> <span class="nb">round</span><span class="p">(</span><span class="n">MeanBiasScorer</span><span class="p">(</span><span class="o">**</span><span class="n">common</span><span class="p">)</span><span class="o">.</span><span class="n">score</span><span class="p">(</span><span class="n">validation_df</span><span class="p">),</span> <span class="mi">3</span><span class="p">))</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">"team total MAE:"</span><span class="p">,</span> <span class="nb">round</span><span class="p">(</span><span class="n">SklearnScorer</span><span class="p">(</span>
+    <span class="n">mean_absolute_error</span><span class="p">,</span> <span class="o">**</span><span class="n">common</span><span class="p">,</span> <span class="n">aggregation_level</span><span class="o">=</span><span class="p">[</span><span class="s2">"game_id"</span><span class="p">,</span> <span class="s2">"team_id"</span><span class="p">]</span>
+<span class="p">)</span><span class="o">.</span><span class="n">score</span><span class="p">(</span><span class="n">validation_df</span><span class="p">),</span> <span class="mi">3</span><span class="p">))</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">"better than naive by:"</span><span class="p">,</span> <span class="nb">round</span><span class="p">(</span><span class="n">SklearnScorer</span><span class="p">(</span>
+    <span class="n">mean_absolute_error</span><span class="p">,</span> <span class="o">**</span><span class="n">common</span><span class="p">,</span> <span class="n">compare_to_naive</span><span class="o">=</span><span class="kc">True</span>
+<span class="p">)</span><span class="o">.</span><span class="n">score</span><span class="p">(</span><span class="n">validation_df</span><span class="p">),</span> <span class="mi">3</span><span class="p">))</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>bias: 0.193
+team total MAE: 13.935
+better than naive by: 3.038
+</code></pre></div>
+<p>You can also <a href="../custom/">write your own scorer</a>.</p>
 
 
 

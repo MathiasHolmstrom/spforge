@@ -480,6 +480,89 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#common-settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Common settings
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Common settings">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#how-fast-a-rating-moves" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How fast a rating moves
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-precision-update" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A precision update
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#new-players" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New players
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-shared-team-rating" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A shared team rating
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#new-seasons" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New seasons
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rate-a-combination-of-columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rate a combination of columns
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -629,6 +712,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../custom/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Write your own
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -678,6 +789,89 @@
     <span class="md-ellipsis">
       
         Offense and defense
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#common-settings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Common settings
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Common settings">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#how-fast-a-rating-moves" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How fast a rating moves
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-precision-update" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A precision update
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#new-players" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New players
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-shared-team-rating" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A shared team rating
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#new-seasons" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New seasons
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rate-a-combination-of-columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rate a combination of columns
       
     </span>
   </a>
@@ -771,6 +965,124 @@ player_id
 both <code>rating_change_multiplier_offense</code> and <code>rating_change_multiplier_defense</code> apply,
 as on the <a href="../getting-started/">Getting started</a> page. With a <code>log1p</code> target the split
 also needs <code>defense_performance_column</code>.</p>
+<h2 id="common-settings">Common settings</h2>
+<p>The examples below rate points per minute. A game where someone played 40 minutes
+says more than one where they played 4, so the rating is told how much each player
+played (known afterwards) and was expected to play (known beforehand).</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">polars</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pl</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">spforge.ratings</span><span class="w"> </span><span class="kn">import</span> <span class="n">RatingUnknownFeatures</span>
+
+<span class="n">nba</span> <span class="o">=</span> <span class="n">get_sub_sample_nba_data</span><span class="p">(</span><span class="n">as_polars</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">as_pandas</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+<span class="n">nba</span> <span class="o">=</span> <span class="n">nba</span><span class="o">.</span><span class="n">sort</span><span class="p">(</span><span class="s2">"start_date"</span><span class="p">,</span> <span class="s2">"game_id"</span><span class="p">,</span> <span class="s2">"team_id"</span><span class="p">,</span> <span class="s2">"player_id"</span><span class="p">)</span><span class="o">.</span><span class="n">with_columns</span><span class="p">(</span>
+    <span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"minutes"</span><span class="p">)</span><span class="o">.</span><span class="n">shift</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">rolling_mean</span><span class="p">(</span><span class="mi">10</span><span class="p">,</span> <span class="n">min_samples</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="o">.</span><span class="n">over</span><span class="p">(</span><span class="s2">"player_id"</span><span class="p">)</span><span class="o">.</span><span class="n">fill_null</span><span class="p">(</span><span class="mi">12</span><span class="p">)</span><span class="o">.</span><span class="n">alias</span><span class="p">(</span><span class="s2">"expected_minutes"</span><span class="p">)</span>
+<span class="p">)</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"minutes"</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">with_columns</span><span class="p">(</span>
+    <span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"minutes"</span><span class="p">)</span> <span class="o">/</span> <span class="mi">48</span><span class="p">)</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">alias</span><span class="p">(</span><span class="s2">"played_share"</span><span class="p">),</span>
+    <span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"expected_minutes"</span><span class="p">)</span> <span class="o">/</span> <span class="mi">48</span><span class="p">)</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="mf">0.02</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">alias</span><span class="p">(</span><span class="s2">"expected_share"</span><span class="p">),</span>
+    <span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"points"</span><span class="p">)</span> <span class="o">/</span> <span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"minutes"</span><span class="p">))</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mf">1.5</span><span class="p">)</span><span class="o">.</span><span class="n">alias</span><span class="p">(</span><span class="s2">"points_per_minute"</span><span class="p">),</span>
+    <span class="n">pl</span><span class="o">.</span><span class="n">lit</span><span class="p">(</span><span class="mf">1.0</span><span class="p">)</span><span class="o">.</span><span class="n">alias</span><span class="p">(</span><span class="s2">"games"</span><span class="p">),</span>
+<span class="p">)</span>
+<span class="n">weighted_names</span> <span class="o">=</span> <span class="n">ColumnNames</span><span class="p">(</span>
+    <span class="n">team_id</span><span class="o">=</span><span class="s2">"team_id"</span><span class="p">,</span> <span class="n">match_id</span><span class="o">=</span><span class="s2">"game_id"</span><span class="p">,</span> <span class="n">start_date</span><span class="o">=</span><span class="s2">"start_date"</span><span class="p">,</span> <span class="n">player_id</span><span class="o">=</span><span class="s2">"player_id"</span><span class="p">,</span>
+    <span class="n">participation_weight</span><span class="o">=</span><span class="s2">"played_share"</span><span class="p">,</span>
+    <span class="n">projected_participation_weight</span><span class="o">=</span><span class="s2">"expected_share"</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">nba_dates</span> <span class="o">=</span> <span class="n">nba</span><span class="p">[</span><span class="s2">"start_date"</span><span class="p">]</span><span class="o">.</span><span class="n">unique</span><span class="p">()</span><span class="o">.</span><span class="n">sort</span><span class="p">()</span>
+<span class="n">early</span> <span class="o">=</span> <span class="n">nba</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"start_date"</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">nba_dates</span><span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">nba_dates</span><span class="p">)</span> <span class="o">//</span> <span class="mi">4</span><span class="p">])</span>
+<span class="n">later</span> <span class="o">=</span> <span class="n">nba</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">pl</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"start_date"</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="n">nba_dates</span><span class="p">[</span><span class="nb">len</span><span class="p">(</span><span class="n">nba_dates</span><span class="p">)</span> <span class="o">//</span> <span class="mi">4</span><span class="p">])</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">show</span><span class="p">(</span><span class="o">**</span><span class="n">settings</span><span class="p">):</span>
+    <span class="n">rating</span> <span class="o">=</span> <span class="n">PlayerPerformanceRatingGenerator</span><span class="p">(</span>
+        <span class="n">performance_column</span><span class="o">=</span><span class="s2">"points_per_minute"</span><span class="p">,</span>
+        <span class="n">column_names</span><span class="o">=</span><span class="n">weighted_names</span><span class="p">,</span>
+        <span class="n">target_model</span><span class="o">=</span><span class="s2">"log1p"</span><span class="p">,</span>
+        <span class="n">use_off_def_split</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="n">performance_coefficients</span><span class="o">=</span><span class="p">{</span><span class="s2">"player_rating"</span><span class="p">:</span> <span class="mf">1.0</span><span class="p">},</span>
+        <span class="n">rating_change_multiplier_offense</span><span class="o">=</span><span class="mf">0.05</span><span class="p">,</span>
+        <span class="n">features_out</span><span class="o">=</span><span class="p">[</span><span class="n">RatingKnownFeatures</span><span class="o">.</span><span class="n">PLAYER_RATING</span><span class="p">],</span>
+        <span class="o">**</span><span class="n">settings</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">rating</span><span class="o">.</span><span class="n">fit_calibration</span><span class="p">(</span><span class="n">early</span><span class="p">)</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="n">rating</span><span class="o">.</span><span class="n">fit_transform</span><span class="p">(</span><span class="n">later</span><span class="p">)</span>
+    <span class="n">column</span> <span class="o">=</span> <span class="n">rating</span><span class="o">.</span><span class="n">features_out</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"mean </span><span class="si">{</span><span class="n">out</span><span class="p">[</span><span class="n">column</span><span class="p">]</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">, spread </span><span class="si">{</span><span class="n">out</span><span class="p">[</span><span class="n">column</span><span class="p">]</span><span class="o">.</span><span class="n">std</span><span class="p">()</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+
+<span class="n">show</span><span class="p">()</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>mean 0.8430, spread 0.1049
+</code></pre></div>
+<h3 id="how-fast-a-rating-moves">How fast a rating moves</h3>
+<p><code>rating_change_multiplier_offense</code> is the base speed. The confidence settings make the
+speed depend on how much evidence a rating already has, and how long ago it was earned.</p>
+<div class="highlight"><pre><span></span><code><span class="n">show</span><span class="p">(</span>
+    <span class="n">confidence_weight</span><span class="o">=</span><span class="mf">0.2</span><span class="p">,</span>               <span class="c1"># how strongly confidence changes the speed</span>
+    <span class="n">confidence_value_denom</span><span class="o">=</span><span class="mi">100</span><span class="p">,</span>
+    <span class="n">confidence_max_sum</span><span class="o">=</span><span class="mi">80</span><span class="p">,</span>               <span class="c1"># cap on accumulated evidence</span>
+    <span class="n">confidence_days_ago_multiplier</span><span class="o">=</span><span class="mf">0.1</span><span class="p">,</span>  <span class="c1"># evidence lost per day without a match</span>
+<span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>mean 0.8363, spread 0.1080
+</code></pre></div>
+<h3 id="a-precision-update">A precision update</h3>
+<p>Instead of a step of fixed size, weigh each observation against a prior strength: the
+more a player has played, the less one game moves the rating.</p>
+<div class="highlight"><pre><span></span><code><span class="n">show</span><span class="p">(</span><span class="n">offense_update_prior_strength</span><span class="o">=</span><span class="mf">2.0</span><span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>mean 0.5657, spread 0.1580
+</code></pre></div>
+<h3 id="new-players">New players</h3>
+<p>Learn how newcomers actually perform in their first games, instead of treating them like
+everyone else from the start.</p>
+<div class="highlight"><pre><span></span><code><span class="n">show</span><span class="p">(</span><span class="n">start_newcomer_experience_games</span><span class="o">=</span><span class="mi">20</span><span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>mean 0.8419, spread 0.1134
+</code></pre></div>
+<h3 id="a-shared-team-rating">A shared team rating</h3>
+<p>Teammates also share a team component, learned from all of the team's results.</p>
+<div class="highlight"><pre><span></span><code><span class="n">show</span><span class="p">(</span><span class="n">team_entity_prior_strength</span><span class="o">=</span><span class="mf">2.0</span><span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>mean 0.5024, spread 0.1042
+</code></pre></div>
+<h3 id="new-seasons">New seasons</h3>
+<p>At the start of each period a rating can be pulled part of the way back. Set the month a
+season starts and name a column that counts games (here a column of ones).</p>
+<div class="highlight"><pre><span></span><code><span class="n">show</span><span class="p">(</span>
+    <span class="n">rating_reversion_period_start_month</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>   <span class="c1"># seasons start in October</span>
+    <span class="n">rating_reversion_retention</span><span class="o">=</span><span class="mf">0.7</span><span class="p">,</span>           <span class="c1"># keep 70% of the deviation</span>
+    <span class="n">rating_reversion_count_column</span><span class="o">=</span><span class="s2">"games"</span><span class="p">,</span>
+    <span class="n">rating_reversion_anchor</span><span class="o">=</span><span class="s2">"population"</span><span class="p">,</span>     <span class="c1"># pull toward the active players' mean</span>
+<span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>mean 0.8430, spread 0.1049
+</code></pre></div>
+<p>The sample data covers a single season, so this setting cannot change anything here.</p>
+<h2 id="rate-a-combination-of-columns">Rate a combination of columns</h2>
+<p><code>PerformanceWeightsManager</code> builds one 0 to 1 performance column from several, which a
+rating can then use as its <code>performance_column</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">spforge.performance_transformers</span><span class="w"> </span><span class="kn">import</span> <span class="n">PerformanceWeightsManager</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">spforge.performance_transformers._performance_manager</span><span class="w"> </span><span class="kn">import</span> <span class="n">ColumnWeight</span>
+
+<span class="n">manager</span> <span class="o">=</span> <span class="n">PerformanceWeightsManager</span><span class="p">(</span>
+    <span class="n">weights</span><span class="o">=</span><span class="p">[</span><span class="n">ColumnWeight</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"points"</span><span class="p">,</span> <span class="n">weight</span><span class="o">=</span><span class="mf">0.7</span><span class="p">),</span> <span class="n">ColumnWeight</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"plus_minus"</span><span class="p">,</span> <span class="n">weight</span><span class="o">=</span><span class="mf">0.3</span><span class="p">)]</span>
+<span class="p">)</span>
+<span class="n">combined</span> <span class="o">=</span> <span class="n">manager</span><span class="o">.</span><span class="n">fit_transform</span><span class="p">(</span><span class="n">nba</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">manager</span><span class="o">.</span><span class="n">features_out</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">combined</span><span class="o">.</span><span class="n">select</span><span class="p">(</span><span class="s2">"points"</span><span class="p">,</span> <span class="s2">"plus_minus"</span><span class="p">,</span> <span class="o">*</span><span class="n">manager</span><span class="o">.</span><span class="n">features_out</span><span class="p">)</span><span class="o">.</span><span class="n">head</span><span class="p">(</span><span class="mi">5</span><span class="p">))</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>['performance__weighted_performance']
+shape: (5, 3)
+┌────────┬────────────┬─────────────────────────────────┐
+│ points ┆ plus_minus ┆ performance__weighted_performa… │
+│ ---    ┆ ---        ┆ ---                             │
+│ f64    ┆ f64        ┆ f64                             │
+╞════════╪════════════╪═════════════════════════════════╡
+│ 6.0    ┆ 8.0        ┆ 0.430827                        │
+│ 1.0    ┆ -5.0       ┆ 0.159927                        │
+│ 14.0   ┆ 0.0        ┆ 0.672269                        │
+│ 2.0    ┆ 7.0        ┆ 0.276773                        │
+│ 35.0   ┆ 7.0        ┆ 0.90308                         │
+└────────┴────────────┴─────────────────────────────────┘
+</code></pre></div>
 <p>To search these settings instead of picking them, see
 <a href="../tuning/">Tuning and advanced ratings</a>.</p>
 

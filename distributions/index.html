@@ -520,6 +520,24 @@
         
       
       
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distributions
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
       <a href="./" class="md-nav__link md-nav__link--active">
         
   
@@ -536,6 +554,36 @@
   
 
       </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#other-distributions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Other distributions
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
       
     </li>
   
@@ -557,6 +605,34 @@
     
   
     Tuning and advanced ratings
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../custom/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Write your own
   
 
     
@@ -596,6 +672,25 @@
   
     
   
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#other-distributions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Other distributions
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
   
 </nav>
                   </div>
@@ -691,6 +786,37 @@ player 203914: P(over 20.5 points) = 0.074
 player 1628365: P(over 20.5 points) = 0.169
 player 1628371: P(over 20.5 points) = 0.037
 player 1628964: P(over 20.5 points) = 0.001
+</code></pre></div>
+<h2 id="other-distributions">Other distributions</h2>
+<p><code>NormalDistributionPredictor</code> and <code>StudentTDistributionEstimator</code> give the same kind of
+output. Student-t has heavier tails, and learns how the spread varies with the point
+estimate. For <code>NegativeBinomialEstimator</code>, <code>r_specific_granularity=["player_id"]</code> gives
+players their own spread.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">spforge.distributions</span><span class="w"> </span><span class="kn">import</span> <span class="n">NormalDistributionPredictor</span><span class="p">,</span> <span class="n">StudentTDistributionEstimator</span>
+
+<span class="k">for</span> <span class="n">distribution</span> <span class="ow">in</span> <span class="p">(</span><span class="n">NormalDistributionPredictor</span><span class="p">,</span> <span class="n">StudentTDistributionEstimator</span><span class="p">):</span>
+    <span class="n">model</span> <span class="o">=</span> <span class="n">AutoPipeline</span><span class="p">(</span>
+        <span class="n">estimator</span><span class="o">=</span><span class="n">distribution</span><span class="p">(</span>
+            <span class="n">point_estimate_pred_column</span><span class="o">=</span><span class="s2">"points_estimate"</span><span class="p">,</span>
+            <span class="n">min_value</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+            <span class="n">max_value</span><span class="o">=</span><span class="mi">40</span><span class="p">,</span>
+            <span class="n">target</span><span class="o">=</span><span class="s2">"points"</span><span class="p">,</span>
+        <span class="p">),</span>
+        <span class="n">estimator_features</span><span class="o">=</span><span class="n">rolling</span><span class="o">.</span><span class="n">features_out</span><span class="p">,</span>
+        <span class="n">predictor_transformers</span><span class="o">=</span><span class="p">[</span>
+            <span class="n">EstimatorTransformer</span><span class="p">(</span>
+                <span class="n">prediction_column_name</span><span class="o">=</span><span class="s2">"points_estimate"</span><span class="p">,</span>
+                <span class="n">estimator</span><span class="o">=</span><span class="n">LGBMRegressor</span><span class="p">(</span><span class="n">verbose</span><span class="o">=-</span><span class="mi">100</span><span class="p">),</span>
+                <span class="n">features</span><span class="o">=</span><span class="n">rolling</span><span class="o">.</span><span class="n">features_out</span><span class="p">,</span>
+            <span class="p">)</span>
+        <span class="p">],</span>
+    <span class="p">)</span>
+    <span class="n">model</span><span class="o">.</span><span class="n">fit</span><span class="p">(</span><span class="n">train_df</span><span class="p">,</span> <span class="n">train_df</span><span class="p">[</span><span class="s2">"points"</span><span class="p">])</span>
+    <span class="n">p</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">predict_proba</span><span class="p">(</span><span class="n">test_df</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">distribution</span><span class="o">.</span><span class="vm">__name__</span><span class="si">}</span><span class="s2">: P(over 20.5) for the first player = </span><span class="si">{</span><span class="n">p</span><span class="p">[</span><span class="mi">21</span><span class="p">:]</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>NormalDistributionPredictor: P(over 20.5) for the first player = 0.068
+StudentTDistributionEstimator: P(over 20.5) for the first player = 0.017
 </code></pre></div>
 <p><a href="https://github.com/MathiasHolmstrom/spforge/blob/main/examples/nba/cross_validation_example.py">cross_validation_example.py</a>
 compares this with an <code>LGBMClassifier</code> that predicts each score directly, using

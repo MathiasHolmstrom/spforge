@@ -16,6 +16,8 @@
         <link rel="prev" href="../distributions/">
       
       
+        <link rel="next" href="../custom/">
+      
       
         
       
@@ -629,10 +631,82 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#changing-what-is-searched" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changing what is searched
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-the-trials-are-scored-on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the trials are scored on
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fitting-only-the-coefficients" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fitting only the coefficients
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tuning-the-model-on-top" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tuning the model on top
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../custom/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Write your own
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -698,6 +772,50 @@
     <span class="md-ellipsis">
       
         Add one mechanism at a time
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#changing-what-is-searched" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changing what is searched
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-the-trials-are-scored-on" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the trials are scored on
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#fitting-only-the-coefficients" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fitting only the coefficients
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#tuning-the-model-on-top" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tuning the model on top
       
     </span>
   </a>
@@ -862,6 +980,123 @@ and how much the player was expected to play (known beforehand).</p>
 <p>This is one season and a small search, so treat differences of about 1% as an
 illustration. Some mechanisms make the error worse on some data: turn one on only after
 it wins on yours.</p>
+<h2 id="changing-what-is-searched">Changing what is searched</h2>
+<p>By default the tuner searches the update speed and the confidence settings. Pass
+<code>param_search_space</code> to add parameters or replace a range, <code>fixed_params</code> to hold a value
+and <code>exclude_params</code> to leave one alone. <code>ParamSpec</code> types are <code>int</code>, <code>float</code>,
+<code>categorical</code> and <code>bool</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">spforge.hyperparameter_tuning</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_default_search_space</span>
+
+<span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">spec</span> <span class="ow">in</span> <span class="n">get_default_search_space</span><span class="p">(</span><span class="n">build_rating</span><span class="p">())</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">:</span><span class="s2">34s</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">spec</span><span class="o">.</span><span class="n">low</span><span class="si">}</span><span class="s2"> to </span><span class="si">{</span><span class="n">spec</span><span class="o">.</span><span class="n">high</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>rating_change_multiplier_offense   0.0002 to 2.0
+confidence_weight                  0.0 to 0.3
+confidence_value_denom             5.0 to 300.0
+confidence_max_sum                 10.0 to 150.0
+confidence_days_ago_multiplier     0.0 to 1.0
+</code></pre></div>
+<h2 id="what-the-trials-are-scored-on">What the trials are scored on</h2>
+<p><code>validation_loss</code> is <code>"weighted_mse"</code> (default), <code>"binomial"</code> or <code>"poisson"</code>.</p>
+<p><code>validation_objective="team"</code> or <code>"game"</code> adds player predictions up before scoring, for
+ratings that are used at that level. A <code>validation_scorer</code> replaces the built-in loss
+with your own function of the validation rows, and needs a <code>validation_scorer_name</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">mean_absolute_error_of</span><span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="n">rating</span><span class="p">):</span>
+    <span class="n">column</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="n">c</span> <span class="k">for</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">rows</span><span class="o">.</span><span class="n">columns</span> <span class="k">if</span> <span class="n">c</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"player_predicted_performance"</span><span class="p">))</span>
+    <span class="k">return</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">rows</span><span class="p">[</span><span class="n">column</span><span class="p">]</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">()</span> <span class="o">-</span> <span class="n">rows</span><span class="p">[</span><span class="s2">"points_per_minute"</span><span class="p">]</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">())))</span>
+
+
+<span class="n">result</span> <span class="o">=</span> <span class="n">PerformanceRatingTuner</span><span class="p">(</span>
+    <span class="n">build_rating</span><span class="p">(),</span>
+    <span class="n">validation_scorer</span><span class="o">=</span><span class="n">mean_absolute_error_of</span><span class="p">,</span>
+    <span class="n">validation_scorer_name</span><span class="o">=</span><span class="s2">"player_mae"</span><span class="p">,</span>
+    <span class="n">exclude_params</span><span class="o">=</span><span class="p">[</span><span class="s2">"confidence_max_sum"</span><span class="p">],</span>
+    <span class="n">n_trials</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>
+    <span class="n">sampler</span><span class="o">=</span><span class="n">optuna</span><span class="o">.</span><span class="n">samplers</span><span class="o">.</span><span class="n">TPESampler</span><span class="p">(</span><span class="n">seed</span><span class="o">=</span><span class="mi">0</span><span class="p">),</span>
+    <span class="n">show_progress_bar</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+<span class="p">)</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span><span class="n">train_df</span><span class="p">,</span> <span class="n">validation_df</span><span class="p">)</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"validation MAE: </span><span class="si">{</span><span class="n">result</span><span class="o">.</span><span class="n">best_validation_loss</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+<span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">result</span><span class="o">.</span><span class="n">best_rating_params</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"  </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> = </span><span class="si">{</span><span class="n">value</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">"fitted coefficients:"</span><span class="p">,</span> <span class="n">result</span><span class="o">.</span><span class="n">best_coefficients</span><span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>validation MAE: 0.1873
+  rating_change_multiplier_offense = 0.0562
+  confidence_weight = 0.1851
+  confidence_value_denom = 283.4057
+  confidence_days_ago_multiplier = 0.6818
+fitted coefficients: {'player_rating': 1.703287080473065}
+</code></pre></div>
+<p><code>result.best_rating_generator</code> is the rating ready to use.</p>
+<p>To stop and resume a long search, pass <code>storage="sqlite:///study.db"</code> with a <code>study_name</code>.</p>
+<h2 id="fitting-only-the-coefficients">Fitting only the coefficients</h2>
+<p><code>PredictedPerformanceOptimizer</code> fits how the expected performance reads the ratings, for
+example how much the opponent matters, without searching the other settings.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">spforge.ratings</span><span class="w"> </span><span class="kn">import</span> <span class="n">PredictedPerformanceOptimizer</span>
+
+<span class="n">rating</span> <span class="o">=</span> <span class="n">PlayerPerformanceRatingGenerator</span><span class="p">(</span>
+    <span class="n">performance_column</span><span class="o">=</span><span class="s2">"points_per_minute"</span><span class="p">,</span>
+    <span class="n">column_names</span><span class="o">=</span><span class="n">column_names</span><span class="p">,</span>
+    <span class="n">target_model</span><span class="o">=</span><span class="s2">"log1p"</span><span class="p">,</span>
+    <span class="n">use_off_def_split</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">performance_coefficients</span><span class="o">=</span><span class="p">{</span><span class="s2">"player_rating"</span><span class="p">:</span> <span class="mf">1.0</span><span class="p">,</span> <span class="s2">"opponent_team_rating"</span><span class="p">:</span> <span class="mf">0.0</span><span class="p">},</span>
+    <span class="n">rating_change_multiplier_offense</span><span class="o">=</span><span class="mf">0.05</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">fitted</span> <span class="o">=</span> <span class="n">PredictedPerformanceOptimizer</span><span class="p">(</span><span class="n">rating</span><span class="p">)</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span><span class="n">train_df</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">fitted</span><span class="o">.</span><span class="n">coefficients</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">fitted</span><span class="o">.</span><span class="n">intercept</span><span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>{'player_rating': 1.7010050448288039, 'opponent_team_rating': -0.1646041440857329}
+-0.17241747302419652
+</code></pre></div>
+<h2 id="tuning-the-model-on-top">Tuning the model on top</h2>
+<p><code>EstimatorHyperparameterTuner</code> searches an estimator's parameters on time-ordered folds.
+Wrap the estimator in an <code>AutoPipeline</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">lightgbm</span><span class="w"> </span><span class="kn">import</span> <span class="n">LGBMRegressor</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sklearn.metrics</span><span class="w"> </span><span class="kn">import</span> <span class="n">mean_absolute_error</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">spforge</span><span class="w"> </span><span class="kn">import</span> <span class="n">AutoPipeline</span><span class="p">,</span> <span class="n">EstimatorHyperparameterTuner</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">spforge.cross_validator</span><span class="w"> </span><span class="kn">import</span> <span class="n">MatchKFoldCrossValidator</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">spforge.feature_generator</span><span class="w"> </span><span class="kn">import</span> <span class="n">RollingWindowTransformer</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">spforge.scorer</span><span class="w"> </span><span class="kn">import</span> <span class="n">SklearnScorer</span>
+
+<span class="n">rolling</span> <span class="o">=</span> <span class="n">RollingWindowTransformer</span><span class="p">(</span><span class="n">features</span><span class="o">=</span><span class="p">[</span><span class="s2">"points"</span><span class="p">],</span> <span class="n">window</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span> <span class="n">granularity</span><span class="o">=</span><span class="p">[</span><span class="s2">"player_id"</span><span class="p">])</span>
+<span class="n">data</span> <span class="o">=</span> <span class="n">rolling</span><span class="o">.</span><span class="n">fit_transform</span><span class="p">(</span><span class="n">df</span><span class="p">,</span> <span class="n">column_names</span><span class="o">=</span><span class="n">column_names</span><span class="p">)</span>
+<span class="n">model</span> <span class="o">=</span> <span class="n">AutoPipeline</span><span class="p">(</span><span class="n">estimator</span><span class="o">=</span><span class="n">LGBMRegressor</span><span class="p">(</span><span class="n">verbose</span><span class="o">=-</span><span class="mi">100</span><span class="p">),</span> <span class="n">estimator_features</span><span class="o">=</span><span class="n">rolling</span><span class="o">.</span><span class="n">features_out</span><span class="p">)</span>
+
+<span class="n">search</span> <span class="o">=</span> <span class="n">EstimatorHyperparameterTuner</span><span class="p">(</span>
+    <span class="n">estimator</span><span class="o">=</span><span class="n">model</span><span class="p">,</span>
+    <span class="n">cross_validator</span><span class="o">=</span><span class="n">MatchKFoldCrossValidator</span><span class="p">(</span>
+        <span class="n">date_column_name</span><span class="o">=</span><span class="s2">"start_date"</span><span class="p">,</span>
+        <span class="n">match_id_column_name</span><span class="o">=</span><span class="s2">"game_id"</span><span class="p">,</span>
+        <span class="n">target_column</span><span class="o">=</span><span class="s2">"points"</span><span class="p">,</span>
+        <span class="n">estimator</span><span class="o">=</span><span class="n">model</span><span class="p">,</span>
+        <span class="n">prediction_column_name</span><span class="o">=</span><span class="s2">"points_pred"</span><span class="p">,</span>
+        <span class="n">features</span><span class="o">=</span><span class="n">model</span><span class="o">.</span><span class="n">required_features</span><span class="p">,</span>
+    <span class="p">),</span>
+    <span class="n">scorer</span><span class="o">=</span><span class="n">SklearnScorer</span><span class="p">(</span>
+        <span class="n">mean_absolute_error</span><span class="p">,</span>
+        <span class="n">pred_column</span><span class="o">=</span><span class="s2">"points_pred"</span><span class="p">,</span>
+        <span class="n">target</span><span class="o">=</span><span class="s2">"points"</span><span class="p">,</span>
+        <span class="n">validation_column</span><span class="o">=</span><span class="s2">"is_validation"</span><span class="p">,</span>
+    <span class="p">),</span>
+    <span class="n">direction</span><span class="o">=</span><span class="s2">"minimize"</span><span class="p">,</span>
+    <span class="n">param_search_space</span><span class="o">=</span><span class="p">{</span>
+        <span class="s2">"num_leaves"</span><span class="p">:</span> <span class="n">ParamSpec</span><span class="p">(</span><span class="s2">"int"</span><span class="p">,</span> <span class="n">low</span><span class="o">=</span><span class="mi">8</span><span class="p">,</span> <span class="n">high</span><span class="o">=</span><span class="mi">64</span><span class="p">),</span>
+        <span class="s2">"learning_rate"</span><span class="p">:</span> <span class="n">ParamSpec</span><span class="p">(</span><span class="s2">"float"</span><span class="p">,</span> <span class="n">low</span><span class="o">=</span><span class="mf">0.02</span><span class="p">,</span> <span class="n">high</span><span class="o">=</span><span class="mf">0.2</span><span class="p">,</span> <span class="n">log</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
+    <span class="p">},</span>
+    <span class="n">n_trials</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span>
+    <span class="n">sampler</span><span class="o">=</span><span class="n">optuna</span><span class="o">.</span><span class="n">samplers</span><span class="o">.</span><span class="n">TPESampler</span><span class="p">(</span><span class="n">seed</span><span class="o">=</span><span class="mi">0</span><span class="p">),</span>
+    <span class="n">show_progress_bar</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+<span class="p">)</span><span class="o">.</span><span class="n">optimize</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"validation MAE: </span><span class="si">{</span><span class="n">search</span><span class="o">.</span><span class="n">best_value</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">search</span><span class="o">.</span><span class="n">best_params</span><span class="p">)</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>validation MAE: 4.668
+{'estimator__num_leaves': 32, 'estimator__learning_rate': 0.08849609528383273}
+</code></pre></div>
 
 
 
@@ -906,6 +1141,22 @@ it wins on yours.</p>
             </div>
           </a>
         
+        
+          
+          <a href="../custom/" class="md-footer__link md-footer__link--next" aria-label="Next: Write your own">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Write your own
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
         
       </nav>
     
