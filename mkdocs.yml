@@ -1,0 +1,43 @@
+site_name: spforge
+site_description: Sports prediction framework with ratings, features and sklearn-compatible pipelines
+site_url: https://mathiasholmstrom.github.io/spforge/
+repo_url: https://github.com/MathiasHolmstrom/spforge
+repo_name: MathiasHolmstrom/spforge
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  features:
+    - content.code.copy
+    - navigation.footer
+    - navigation.sections
+    - search.highlight
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle: {icon: material/weather-night, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle: {icon: material/weather-sunny, name: Light mode}
+
+plugins:
+  - search
+  - markdown-exec
+
+markdown_extensions:
+  - admonition
+  - tables
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Core concepts: concepts.md
+  - Guides:
+      - Player ratings: ratings.md
+      - Lag and rolling features: features.md
+      - Pipelines: pipelines.md
+      - Cross-validation and scoring: evaluation.md
+      - Distributions: distributions.md
+      - Tuning and advanced ratings: tuning.md

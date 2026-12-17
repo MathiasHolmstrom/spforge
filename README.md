@@ -1,29 +1,16 @@
 # spforge
 
 **spforge** is a sports prediction framework for building feature-rich, stateful, and
-sklearn-compatible modeling pipelines.
+sklearn-compatible modeling pipelines: player and team ratings, lag and rolling
+features, match-aware cross-validation, and point or distribution models. It works
+with pandas and Polars DataFrames.
 
-It is designed for:
-- player- and team-level ratings
-- rolling and lagged feature generation
-- match-aware cross-validation
-- probabilistic and point-estimate models
-- pandas **and** polars DataFrames (via narwhals)
-
-Typical use cases include:
-- predicting game winners
-- predicting player or team points
-- generating probabilities using either machine learning models or distributions
-- feature engineering and cross-validation
-
----
+**[Documentation](https://mathiasholmstrom.github.io/spforge/)**
 
 ## Installation
 
-Install the current version from GitHub. The release on PyPI is older and does not run the examples below.
-
 ```bash
-pip install git+https://github.com/MathiasHolmstrom/spforge
+pip install spforge
 ```
 
 The examples and their sample data live in the repository, so run them from a clone:
@@ -35,34 +22,7 @@ pip install .
 python -m examples.nba.game_winner_example
 ```
 
-## Core assumptions
-
-spforge assumes your data is structured as:
-
-- **One row per entity per match**
-  - e.g. `(game_id, player_id)` or `(game_id, team_id)`
-- Higher-level predictions (team/game) are handled via aggregation or grouping.
-
-## Key concepts
-
-Before diving into examples, here are fundamental concepts that guide how spforge works:
-
-- **Temporal ordering prevents future leakage**: Data must be sorted chronologically (by date, then match, then team/player). This ensures models never "see the future" when making predictions.
-
-- **Elo-style ratings**: Player and team ratings evolve over time based on match performance. Think of it like a chess rating - win against strong opponents and your rating increases more. Ratings are calculated BEFORE each match to avoid leakage.
-
-- **State management lifecycle**:
-  - `fit_calibration(df)`: Ratings only. Learn the rating's fixed state (start ratings, weight scaling, predictor terms) on an earlier slice, before any player history
-  - `fit_transform(df)`: Learn patterns from historical data (ratings update, windows build up). Calling it again with later data continues from the fitted state
-  - `future_transform(df)`: Generate features for prediction WITHOUT updating internal state (read-only). Its rows must be dated strictly after the fitted history
-
-- **Known vs unknown rating features**: a rating generator's outputs are split into `RatingKnownFeatures` (safe model inputs: computed only from information available before the match) and `RatingUnknownFeatures` (diagnostics). In history, the team and opponent ratings a performance predictor reads are aggregated by the teammates' and opponents' *realized* playing time, so `player_predicted_performance` is unknown whenever the predictor uses any of `PARTICIPATION_DEPENDENT_PERFORMANCE_FEATURES` (team/opponent ratings, rating differences and means, offense-vs-defense matchups). A predictor that reads only `player_rating`, `log_player_rating` or `rating_over_reference`, plus the row's own context columns (home, playoffs, a league environment, ...) and the intercept, predicts from pre-match information only; request `player_expected_performance` to get that same expected performance as a known feature. The generator refuses it at construction when the predictor reads realized participation.
-
-- **Granularity-based aggregation**: Player-level data (e.g., individual stats) can be automatically aggregated to team-level for game winner predictions.
-
-- **pandas and polars support**: All components work identically with both DataFrame types via the narwhals library.
-
-## Example
+## Quick start
 
 This example demonstrates predicting NBA game winners using player-level ratings.
 
@@ -188,279 +148,25 @@ game_id
 0022200776  2023-02-01  1610612761        1610612762                 0.392861
 0022200777  2023-02-01  1610612737        1610612756                 0.407199
 ```
-## AutoPipeline
 
-`AutoPipeline` is a sklearn-compatible wrapper that handles the full modeling pipeline,
-from preprocessing to final estimation.
+## Learn more
 
-- Builds all required preprocessing steps automatically based on the estimator:
-  - One-hot encoding and imputation for linear models (e.g. `LogisticRegression`)
-  - Native categorical handling for LightGBM
-  - Ordinal encoding where appropriate
-- Supports **predictor transformers**, allowing upstream models to generate features
-  that are consumed by the final estimator.
-- Supports optional **granularity-based aggregation**, enabling row-level data
-  (e.g. player-game) to be grouped before fitting (e.g. game-team level).
-- Provides additional functionality such as:
-  - training-time row filtering
-  - target clipping and validation handling
-  - consistent feature tracking for sklearn integration
+| Guide | What it shows |
+|---|---|
+| [Core concepts](https://mathiasholmstrom.github.io/spforge/concepts/) | Data layout, time order and the fit/transform lifecycle |
+| [Player ratings](https://mathiasholmstrom.github.io/spforge/ratings/) | Configure a rating and read what it outputs |
+| [Lag and rolling features](https://mathiasholmstrom.github.io/spforge/features/) | Form features, chained with ratings |
+| [Pipelines](https://mathiasholmstrom.github.io/spforge/pipelines/) | AutoPipeline, aggregation and stacked models |
+| [Cross-validation and scoring](https://mathiasholmstrom.github.io/spforge/evaluation/) | Time-ordered folds and filtered metrics |
+| [Distributions](https://mathiasholmstrom.github.io/spforge/distributions/) | Probabilities for every score |
+| [Tuning and advanced ratings](https://mathiasholmstrom.github.io/spforge/tuning/) | Parameter search, a precision update and a team prior |
 
-## Feature Engineering
-
-spforge provides stateful feature generators that create rich features from historical match data while maintaining temporal ordering to prevent data leakage.
-
-### Feature types available
-
-- **Ratings**: Player/team performance ratings with learned expected-performance coefficients and separate offense/defense state
-- **Lags**: Previous match statistics, automatically shifted to prevent leakage
-- **Rolling windows**: Averages/sums over the last N matches
-- **FeatureGeneratorPipeline**: Chain multiple generators together sequentially
-
-### Example: Building a feature pipeline
-
-```python
-from spforge import FeatureGeneratorPipeline
-from spforge.feature_generator import LagTransformer, RollingWindowTransformer
-from spforge.ratings import PlayerPerformanceRatingGenerator, RatingKnownFeatures
-
-# Create individual feature generators
-player_rating_generator = PlayerPerformanceRatingGenerator(
-    performance_column="points",
-    use_off_def_split=False,  # one rating per player: points has no defense column
-    rating_change_multiplier_offense=0.05,  # update speed: always set or tune it
-    performance_coefficients={"player_rating": 1.0, "opponent_team_rating": 0.0},
-    target_model="log1p",
-    requires_centered_target_mean=False,
-    column_names=column_names,
-    features_out=[RatingKnownFeatures.PLAYER_RATING_DIFFERENCE_PROJECTED],
-)
-
-lag_transformer = LagTransformer(
-    features=["points"],
-    lag_length=3,  # Last 3 games
-    granularity=["player_id"],
-)
-
-rolling_transformer = RollingWindowTransformer(
-    features=["points"],
-    window=10,  # Last 10 games average
-    granularity=["player_id"],
-)
-
-# Chain them together
-features_pipeline = FeatureGeneratorPipeline(
-    column_names=column_names,
-    feature_generators=[
-        player_rating_generator,
-        lag_transformer,
-        rolling_transformer,
-    ],
-)
-
-# Calibrate the rating on earlier games, then learn from the games after them
-player_rating_generator.fit_calibration(calibration_df)
-historical_df = features_pipeline.fit_transform(historical_df)
-
-# For production predictions (doesn't update internal state)
-future_df = features_pipeline.future_transform(future_df)
-```
-
-**Key points:**
-- `fit_calibration`: Learn the rating's fixed state, on data earlier than the history
-- `fit_transform`: Learn ratings/patterns from historical data (updates internal state); call it again with later data to continue
-- `future_transform`: Generate features for prediction (read-only, no state updates)
-- Features are automatically shifted by 1 match to prevent data leakage
-
-See [examples/nba/feature_engineering_example.py](examples/nba/feature_engineering_example.py) for a complete example with detailed explanations.
-
-## Cross Validation and Scorer metrics
-
-Regular k-fold cross-validation doesn't work for time-series sports data because it can create "future leakage" - using future games to predict past games. `MatchKFoldCrossValidator` ensures training data is always BEFORE validation data, respecting temporal ordering.
-
-### Why this matters
-
-Sports data has strong time dependencies: teams improve, players get injured, strategies evolve. Standard CV would overestimate model performance by allowing the model to "see the future."
-
-### Example: Time-series cross-validation
-
-```python
-from spforge.cross_validator import MatchKFoldCrossValidator
-from spforge.scorer import SklearnScorer, Filter, Operator
-from sklearn.metrics import mean_absolute_error
-
-# Set up temporal cross-validation
-cross_validator = MatchKFoldCrossValidator(
-    date_column_name=column_names.start_date,
-    match_id_column_name=column_names.match_id,
-    estimator=pipeline,  # Your AutoPipeline
-    prediction_column_name="points_pred",
-    target_column="points",
-    n_splits=3,  # Number of temporal folds
-    # Must include both estimator features and context features
-    features=pipeline.required_features,
-)
-
-# Generate validation predictions
-# add_training_predictions=True also returns predictions on training data
-validation_df = cross_validator.generate_validation_df(df=df, add_training_predictions=True)
-
-# Score only validation rows, filtering to players who actually played
-scorer = SklearnScorer(
-    pred_column="points_pred",
-    target="points",
-    scorer_function=mean_absolute_error,
-    validation_column="is_validation",  # Only score where is_validation == True
-    filters=[
-        Filter(column_name="minutes", value=0, operator=Operator.GREATER_THAN)
-    ],
-)
-
-mae = scorer.score(validation_df)
-print(f"Validation MAE: {mae:.2f}")
-```
-
-**Key points:**
-- `add_training_predictions=True` returns both training and validation predictions
-  - `is_validation=True` marks validation rows, `is_validation=False` marks training rows
-  - Use `validation_column` in scorer to score only validation rows
-- Training data always comes BEFORE validation data chronologically
-- Must pass all required features (use `pipeline.required_features`)
-- Scorers can filter rows (e.g., only score players who played minutes > 0)
-
-See [examples/nba/cross_validation_example.py](examples/nba/cross_validation_example.py) for a complete example.
-
-## Distributions (Advanced)
-
-Instead of predicting a single point estimate, you can predict full probability distributions. For example, instead of "player will score 15 points", predict P(0 points), P(1 point), ..., P(40 points).
-
-### When to use distributions
-
-- Modeling count data (points, goals, kills, assists)
-- When you need uncertainty estimates or confidence intervals
-- For expected value calculations in betting or DFS
-- When the outcome has inherent randomness
-
-### What NegativeBinomialEstimator does during fit
-
-During training, `NegativeBinomialEstimator`:
-
-1. Takes the point estimates (from `point_estimate_pred_column`) and actual target values
-2. Optimizes a dispersion parameter `r` using maximum likelihood estimation on the negative binomial distribution
-3. If `r_specific_granularity` is set (e.g., per player), calculates entity-specific `r` values by:
-   - Computing rolling means and variances of point estimates over recent matches
-   - Binning entities by quantiles of mean and variance
-   - Fitting separate `r` values for each bin to capture different uncertainty patterns
-
-During prediction, it uses the learned `r` parameter(s) and the point estimates to generate a full probability distribution over all possible values (0 to max_value).
-
-### Example: Comparing classifiers vs distribution estimators
-
-A key advantage is comparing different approaches for generating probability distributions. Both LGBMClassifier and LGBMRegressor+NegativeBinomial output probabilities in the same format, making them directly comparable.
-
-```python
-from spforge.distributions import NegativeBinomialEstimator
-from spforge.transformers import EstimatorTransformer
-from lightgbm import LGBMClassifier, LGBMRegressor
-
-# Approach 1: LGBMClassifier (direct probability prediction)
-pipeline_classifier = AutoPipeline(
-    estimator=LGBMClassifier(verbose=-100, random_state=42),
-    estimator_features=features_pipeline.features_out,
-)
-
-# Approach 2: LGBMRegressor + NegativeBinomialEstimator
-distribution_estimator = NegativeBinomialEstimator(
-    max_value=40,  # Predict 0-40 points
-    point_estimate_pred_column="points_estimate",  # Uses regressor output
-    r_specific_granularity=["player_id"],  # Player-specific dispersion
-    predicted_r_weight=1,
-    column_names=column_names,
-)
-
-pipeline_negbin = AutoPipeline(
-    estimator=distribution_estimator,
-    estimator_features=features_pipeline.features_out,
-    predictor_transformers=[
-        EstimatorTransformer(
-            prediction_column_name="points_estimate",
-            estimator=LGBMRegressor(verbose=-100, random_state=42),
-            features=features_pipeline.features_out,
-        )
-    ],
-)
-
-# Compare using cross-validation (see examples for full setup)
-# Results on NBA player points prediction:
-# LGBMClassifier Ordinal Loss:              1.0374
-# LGBMRegressor + NegativeBinomial Ordinal Loss: 0.4034
-# LGBMRegressor + NegativeBinomial Point Est MAE: 4.5305
-```
-
-**Key points:**
-- Both approaches output probability distributions over the same range
-- `NegativeBinomialEstimator` performs significantly better (lower ordinal loss)
-- Distribution approach provides both probability distributions and point estimates
-- Can model player-specific variance with `r_specific_granularity`
-
-See [examples/nba/cross_validation_example.py](examples/nba/cross_validation_example.py) for a complete runnable example with both approaches.
-
-## Predictions as features for downstream models (Advanced)
-
-A common pattern in sports analytics is using output from one model as input to another. For example, team strength (game winner probability) often influences individual player performance.
-
-### Why this matters
-
-Hierarchical modeling captures dependencies: team context → player performance, game flow → outcome probabilities. By chaining models, each stage can specialize and the final model combines their insights.
-
-### Example: Two-stage modeling with predictor_transformers
-
-```python
-from spforge.transformers import EstimatorTransformer
-from lightgbm import LGBMRegressor
-
-# Stage 1: Create a raw point estimate
-points_estimate_transformer = EstimatorTransformer(
-    prediction_column_name="points_estimate_raw",
-    estimator=LGBMRegressor(verbose=-100, n_estimators=30),
-)
-
-# Stage 2: Refine estimate using Stage 1 output
-player_points_pipeline = AutoPipeline(
-    estimator=LGBMRegressor(verbose=-100, n_estimators=50),
-    estimator_features=features_pipeline.features_out,  # Original features
-    # predictor_transformers execute first, adding their predictions
-    predictor_transformers=[points_estimate_transformer],
-)
-
-# During fit:
-#   1. Stage 1 fits and generates "points_estimate_raw" column
-#   2. Stage 2 fits using original features + points_estimate_raw
-player_points_pipeline.fit(X=train_df, y=train_df["points"])
-
-# During predict:
-#   1. Stage 1 generates "points_estimate_raw"
-#   2. Stage 2 uses it to make final prediction
-predictions = player_points_pipeline.predict(test_df)
-```
-
-**Key points:**
-- `predictor_transformers` chains estimators: output of one becomes input to next
-- All transformers share the same target (y) during fit
-- Transformers execute during both `fit()` and `predict()`
-- Common use cases:
-  - Generate point estimates for distribution models
-  - Multi-stage refinement of predictions
-  - Combining different model types (linear → tree-based)
-
-See [examples/nba/predictor_transformers_example.py](examples/nba/predictor_transformers_example.py) for a complete example. Also demonstrated in [examples/nba/cross_validation_example.py](examples/nba/cross_validation_example.py).
-
-## More Examples
+## Runnable examples
 
 For complete, runnable examples with detailed explanations:
 
-- **[examples/nba/feature_engineering_example.py](examples/nba/feature_engineering_example.py)** - Feature generation lifecycle (ratings, lags, rolling windows)
-- **[examples/nba/cross_validation_example.py](examples/nba/cross_validation_example.py)** - Time-series CV, distributions, and scoring
-- **[examples/nba/predictor_transformers_example.py](examples/nba/predictor_transformers_example.py)** - Multi-stage hierarchical modeling
-- **[examples/nba/game_winner_example.py](examples/nba/game_winner_example.py)** - Basic workflow for game winner prediction
-- **[examples/nba/rating_tuning_example.py](examples/nba/rating_tuning_example.py)** - Parameter search for a rating, a precision update and a shared team prior
+- **[examples/nba/feature_engineering_example.py](https://github.com/MathiasHolmstrom/spforge/blob/main/examples/nba/feature_engineering_example.py)** - Feature generation lifecycle (ratings, lags, rolling windows)
+- **[examples/nba/cross_validation_example.py](https://github.com/MathiasHolmstrom/spforge/blob/main/examples/nba/cross_validation_example.py)** - Time-series CV, distributions, and scoring
+- **[examples/nba/predictor_transformers_example.py](https://github.com/MathiasHolmstrom/spforge/blob/main/examples/nba/predictor_transformers_example.py)** - Multi-stage hierarchical modeling
+- **[examples/nba/game_winner_example.py](https://github.com/MathiasHolmstrom/spforge/blob/main/examples/nba/game_winner_example.py)** - Basic workflow for game winner prediction
+- **[examples/nba/rating_tuning_example.py](https://github.com/MathiasHolmstrom/spforge/blob/main/examples/nba/rating_tuning_example.py)** - Parameter search for a rating, a precision update and a shared team prior
