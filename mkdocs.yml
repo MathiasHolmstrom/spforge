@@ -1,8 +1,8 @@
 site_name: spforge
 site_description: Sports prediction framework with ratings, features and sklearn-compatible pipelines
-site_url: https://mathiasholmstrom.github.io/spforge/
-repo_url: https://github.com/MathiasHolmstrom/spforge
-repo_name: MathiasHolmstrom/spforge
+site_url: https://spforge-dev.github.io/spforge/
+repo_url: https://github.com/spforge-dev/spforge
+repo_name: spforge-dev/spforge
 edit_uri: edit/main/docs/
 
 theme:
@@ -11,6 +11,8 @@ theme:
     - content.code.copy
     - navigation.footer
     - navigation.sections
+    - navigation.tabs
+    - navigation.expand
     - search.highlight
   palette:
     - media: "(prefers-color-scheme: light)"
@@ -34,11 +36,18 @@ nav:
   - Home: index.md
   - Getting started: getting-started.md
   - Core concepts: concepts.md
+  - Ratings:
+      - Why ratings?: ratings/index.md
+      - How a rating learns: ratings/how-it-learns.md
+      - What to rate: ratings/what-to-rate.md
+      - Playing time and pre-match features: ratings/before-the-match.md
+      - Opponents, teammates and context: ratings/opponents-and-context.md
+      - New players and seasons: ratings/new-players-and-seasons.md
+      - Update speed and confidence: ratings/update-speed.md
+      - Tuning a rating: ratings/tuning.md
   - Guides:
-      - Player ratings: ratings.md
       - Lag and rolling features: features.md
       - Pipelines: pipelines.md
       - Cross-validation and scoring: evaluation.md
       - Distributions: distributions.md
-      - Tuning and advanced ratings: tuning.md
       - Write your own: custom.md

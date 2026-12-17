@@ -5,7 +5,7 @@ sklearn-compatible modeling pipelines: player and team ratings, lag and rolling
 features, match-aware cross-validation, and point or distribution models. It works
 with pandas and Polars DataFrames.
 
-**[Documentation](https://mathiasholmstrom.github.io/spforge/)**
+**[Documentation](https://spforge-dev.github.io/spforge/)**
 
 ## Installation
 
@@ -16,7 +16,7 @@ pip install spforge
 The examples and their sample data live in the repository, so run them from a clone:
 
 ```bash
-git clone https://github.com/MathiasHolmstrom/spforge
+git clone https://github.com/spforge-dev/spforge
 cd spforge
 pip install .
 python -m examples.nba.game_winner_example
@@ -153,20 +153,20 @@ game_id
 
 | Guide | What it shows |
 |---|---|
-| [Core concepts](https://mathiasholmstrom.github.io/spforge/concepts/) | Data layout, time order and the fit/transform lifecycle |
-| [Player ratings](https://mathiasholmstrom.github.io/spforge/ratings/) | Configure a rating and read what it outputs |
-| [Lag and rolling features](https://mathiasholmstrom.github.io/spforge/features/) | Form features, chained with ratings |
-| [Pipelines](https://mathiasholmstrom.github.io/spforge/pipelines/) | AutoPipeline, aggregation and stacked models |
-| [Cross-validation and scoring](https://mathiasholmstrom.github.io/spforge/evaluation/) | Time-ordered folds and filtered metrics |
-| [Distributions](https://mathiasholmstrom.github.io/spforge/distributions/) | Probabilities for every score |
-| [Tuning and advanced ratings](https://mathiasholmstrom.github.io/spforge/tuning/) | Parameter search, a precision update and a team prior |
+| [Core concepts](https://spforge-dev.github.io/spforge/concepts/) | Data layout, time order and the fit/transform lifecycle |
+| [Why ratings?](https://spforge-dev.github.io/spforge/ratings/) | What a rating does that an average cannot, and a guide to each rating topic |
+| [Lag and rolling features](https://spforge-dev.github.io/spforge/features/) | Form features, chained with ratings |
+| [Pipelines](https://spforge-dev.github.io/spforge/pipelines/) | AutoPipeline, aggregation and stacked models |
+| [Cross-validation and scoring](https://spforge-dev.github.io/spforge/evaluation/) | Time-ordered folds and filtered metrics |
+| [Distributions](https://spforge-dev.github.io/spforge/distributions/) | Probabilities for every score |
+| [Tuning a rating](https://spforge-dev.github.io/spforge/ratings/tuning/) | What is fitted, what is searched, and in what order |
 
 ## Runnable examples
 
 For complete, runnable examples with detailed explanations:
 
-- **[examples/nba/feature_engineering_example.py](https://github.com/MathiasHolmstrom/spforge/blob/main/examples/nba/feature_engineering_example.py)** - Feature generation lifecycle (ratings, lags, rolling windows)
-- **[examples/nba/cross_validation_example.py](https://github.com/MathiasHolmstrom/spforge/blob/main/examples/nba/cross_validation_example.py)** - Time-series CV, distributions, and scoring
-- **[examples/nba/predictor_transformers_example.py](https://github.com/MathiasHolmstrom/spforge/blob/main/examples/nba/predictor_transformers_example.py)** - Multi-stage hierarchical modeling
-- **[examples/nba/game_winner_example.py](https://github.com/MathiasHolmstrom/spforge/blob/main/examples/nba/game_winner_example.py)** - Basic workflow for game winner prediction
-- **[examples/nba/rating_tuning_example.py](https://github.com/MathiasHolmstrom/spforge/blob/main/examples/nba/rating_tuning_example.py)** - Parameter search for a rating, a precision update and a shared team prior
+- **[examples/nba/feature_engineering_example.py](https://github.com/spforge-dev/spforge/blob/main/examples/nba/feature_engineering_example.py)** - Feature generation lifecycle (ratings, lags, rolling windows)
+- **[examples/nba/cross_validation_example.py](https://github.com/spforge-dev/spforge/blob/main/examples/nba/cross_validation_example.py)** - Time-series CV, distributions, and scoring
+- **[examples/nba/predictor_transformers_example.py](https://github.com/spforge-dev/spforge/blob/main/examples/nba/predictor_transformers_example.py)** - Multi-stage hierarchical modeling
+- **[examples/nba/game_winner_example.py](https://github.com/spforge-dev/spforge/blob/main/examples/nba/game_winner_example.py)** - Basic workflow for game winner prediction
+- **[examples/nba/rating_tuning_example.py](https://github.com/spforge-dev/spforge/blob/main/examples/nba/rating_tuning_example.py)** - Parameter search for a rating, a precision update and a shared team prior

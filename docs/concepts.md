@@ -1,34 +1,40 @@
 # Core concepts
 
-## One row per entity per match
+## Your data
 
-Data has one row per player (or team) per match. `ColumnNames` tells spforge which
-columns identify the match, date, team and player.
+One row per player per match (or per team per match), sorted by date. For example:
 
-## Time order
-
-Sort by date before anything else. A feature for a match only uses matches before it.
-
-## The lifecycle
-
-| Call | What it does | Changes state? |
+| Column | Example | Needed |
 |---|---|---|
-| `fit_calibration(df)` | Ratings only. Learns start ratings, weight scaling and predictor terms from an earlier slice, before any player history | Yes |
-| `fit_transform(df)` | Builds history and returns the features for each row as of before that match | Yes |
-| `future_transform(df)` | Returns features for upcoming matches | No |
+| `game_id` | the match | yes |
+| `team_id` | the team | yes |
+| `player_id` | the player | for player data |
+| `start_date` | `2023-01-30` | yes |
+| `points`, `won`, ... | what you want to rate or predict | yes |
+| `minutes_share` | share of the match played, 0 to 1 | optional |
+| `expected_minutes_share` | what you expected before the match | optional |
 
-The rows passed to `future_transform` must be dated strictly after the fitted history.
+You tell spforge what your columns are called:
 
-## Updating with new results
+```python
+from spforge.data_structures import ColumnNames
 
-There is no separate update method: call `fit_transform` again with the newer rows
-and it continues from the fitted state.
+column_names = ColumnNames(
+    team_id="team_id",
+    match_id="game_id",
+    start_date="start_date",
+    player_id="player_id",
+    participation_weight="minutes_share",
+    projected_participation_weight="expected_minutes_share",
+)
+```
 
-## Known and unknown rating features
+## Past and future
 
-A rating's outputs are split in two:
+| Call | Use it for |
+|---|---|
+| `PerformanceRatingTuner(...).optimize(train, validation)` | Ratings only: fit the weights and choose the settings ([Tuning](ratings/tuning.md)) |
+| `fit_transform(df)` | Matches that have been played. Call it again when new results arrive |
+| `future_transform(df)` | Upcoming matches. Changes nothing |
 
-- `RatingKnownFeatures` are computed only from information available before the match,
-  so they are safe model inputs.
-- `RatingUnknownFeatures` are diagnostics. Some depend on who actually played, so they
-  are not available before the match.
+Every feature for a match uses only what happened before it.

@@ -1,110 +1,81 @@
 # Distributions
 
-Instead of one number, predict a probability for every outcome: P(0 points), P(1 point)
-and so on. That is what you need to price an over/under line.
+A model that predicts "22.4 points" does not say how likely 25 or more is. Two players
+both expected to score 22 can have very different chances of reaching 30: one steady, one
+streaky. Betting lines and props ask exactly that kind of question.
 
-`NegativeBinomialEstimator` takes a point estimate and fits how widely outcomes scatter
-around it. With `r_specific_granularity` it can fit that spread per group of entities.
+A distribution gives a probability for every possible value. Then "over 20.5?" is just
+a sum of probabilities.
 
-```python exec="true" session="dist" source="above" result="text"
+```python exec="true" session="dist"
 import pandas as pd
+import polars as pl
+import optuna
 
 from examples import get_sub_sample_nba_data
 from spforge.data_structures import ColumnNames
 
-column_names = ColumnNames(
-    team_id="team_id",
-    match_id="game_id",
-    start_date="start_date",
-    player_id="player_id",
+optuna.logging.set_verbosity(optuna.logging.ERROR)
+
+df = get_sub_sample_nba_data(as_polars=True, as_pandas=False)
+df = df.sort("start_date", "game_id", "team_id", "player_id").with_columns(
+    pl.col("minutes").shift(1).rolling_mean(10, min_samples=1)
+    .over("player_id").fill_null(12).alias("expected_minutes")
+).filter(pl.col("minutes") > 0).with_columns(
+    (pl.col("minutes") / 48).clip(0, 1).alias("minutes_share"),
+    (pl.col("expected_minutes") / 48).clip(0.02, 1).alias("expected_minutes_share"),
+    (pl.col("points") / pl.col("minutes")).clip(0, 1.5).alias("points_per_minute"),
+    (pl.col("location") == "home").cast(pl.Float64).alias("is_home"),
+    pl.lit(1.0).alias("games"),
 )
-
-df = get_sub_sample_nba_data(as_pandas=True, as_polars=False)
-df = df.sort_values(["start_date", "game_id", "team_id", "player_id"])
-# keep games with exactly two teams
-df = df[df.groupby("game_id")["team_id"].transform("nunique") == 2]
-
-dates = df["start_date"].drop_duplicates().tolist()
-history_start = dates[len(dates) // 4]
-future_start = dates[-3]
-
-calibration_df = df[df["start_date"] < history_start]
-historical_df = df[df["start_date"].between(history_start, future_start, inclusive="left")]
-future_df = df[df["start_date"] >= future_start]
-
-print(len(calibration_df), len(historical_df), len(future_df))
+dates = df["start_date"].unique().sort()
+early_df = df.filter(pl.col("start_date") < dates[len(dates) // 5])
+history_df = df.filter((pl.col("start_date") >= dates[len(dates) // 5]) & (pl.col("start_date") < dates[-3]))
+upcoming_df = df.filter(pl.col("start_date") >= dates[-3])
+train_df = df.filter(pl.col("start_date") < dates[int(len(dates) * 0.7)])
+validation_df = df.filter(pl.col("start_date") >= dates[int(len(dates) * 0.7)])
+column_names = ColumnNames(
+    team_id="team_id", match_id="game_id", start_date="start_date", player_id="player_id",
+    participation_weight="minutes_share",
+    projected_participation_weight="expected_minutes_share",
+)
+from lightgbm import LGBMRegressor
+from spforge import AutoPipeline
+from spforge.transformers import EstimatorTransformer
+from spforge.feature_generator import RollingWindowTransformer
+roll = RollingWindowTransformer(features=["points"], window=15, granularity=["player_id"])
+history = roll.fit_transform(history_df.with_columns(pl.col("points").clip(0, 40)), column_names=column_names)
+upcoming = roll.future_transform(upcoming_df)
+feature_names = roll.features_out
 ```
 
 ```python exec="true" session="dist" source="above" result="text"
-from lightgbm import LGBMRegressor
-
-from spforge import AutoPipeline
 from spforge.distributions import NegativeBinomialEstimator
-from spforge.feature_generator import RollingWindowTransformer
-from spforge.transformers import EstimatorTransformer
 
-rolling = RollingWindowTransformer(features=["points"], window=15, granularity=["player_id"])
-train_df = df[df["start_date"] < future_start].copy()
-train_df["points"] = train_df["points"].clip(0, 40)
-train_df = rolling.fit_transform(train_df, column_names=column_names)
-test_df = rolling.future_transform(df[df["start_date"] >= future_start])
-
-pipeline = AutoPipeline(
+model = AutoPipeline(
     estimator=NegativeBinomialEstimator(
-        max_value=40,
         point_estimate_pred_column="points_estimate",
+        max_value=40,
         column_names=column_names,
     ),
-    estimator_features=rolling.features_out,
+    estimator_features=feature_names,
     predictor_transformers=[
         EstimatorTransformer(
-            prediction_column_name="points_estimate",
             estimator=LGBMRegressor(verbose=-100),
-            features=rolling.features_out,
+            prediction_column_name="points_estimate",
+            features=feature_names,
         )
     ],
 )
-pipeline.fit(train_df, train_df["points"])
+model.fit(history, history["points"])
 
-probabilities = pipeline.predict_proba(test_df)
-print(probabilities.shape)
+probabilities = model.predict_proba(upcoming)     # one column per score, 0 to 40
 over_20_5 = probabilities[:, 21:].sum(axis=1)
-for player, p in list(zip(test_df["player_id"], over_20_5))[:5]:
-    print(f"player {player}: P(over 20.5 points) = {p:.3f}")
+print(over_20_5[:5].round(3))
 ```
 
-## Other distributions
-
-`NormalDistributionPredictor` and `StudentTDistributionEstimator` give the same kind of
-output. Student-t has heavier tails, and learns how the spread varies with the point
-estimate. For `NegativeBinomialEstimator`, `r_specific_granularity=["player_id"]` gives
-players their own spread.
-
-```python exec="true" session="dist" source="above" result="text"
-from spforge.distributions import NormalDistributionPredictor, StudentTDistributionEstimator
-
-for distribution in (NormalDistributionPredictor, StudentTDistributionEstimator):
-    model = AutoPipeline(
-        estimator=distribution(
-            point_estimate_pred_column="points_estimate",
-            min_value=0,
-            max_value=40,
-            target="points",
-        ),
-        estimator_features=rolling.features_out,
-        predictor_transformers=[
-            EstimatorTransformer(
-                prediction_column_name="points_estimate",
-                estimator=LGBMRegressor(verbose=-100),
-                features=rolling.features_out,
-            )
-        ],
-    )
-    model.fit(train_df, train_df["points"])
-    p = model.predict_proba(test_df)[0]
-    print(f"{distribution.__name__}: P(over 20.5) for the first player = {p[21:].sum():.3f}")
-```
-
-[cross_validation_example.py](https://github.com/MathiasHolmstrom/spforge/blob/main/examples/nba/cross_validation_example.py)
-compares this with an `LGBMClassifier` that predicts each score directly, using
-ordinal loss on time-ordered folds.
+| Distribution | Good for |
+|---|---|
+| `NegativeBinomialEstimator` | Counts: points, goals, kills. `r_specific_granularity=["player_id"]` gives each player their own spread |
+| `NormalDistributionPredictor` | Roughly symmetric values |
+| `StudentTDistributionEstimator` | Values with more extreme results |

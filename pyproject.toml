@@ -41,9 +41,9 @@ dev = [
 ]
 
 [project.urls]
-Documentation = "https://mathiasholmstrom.github.io/spforge/"
-Homepage = "https://github.com/MathiasHolmstrom/spforge"
-Repository = "https://github.com/MathiasHolmstrom/spforge"
+Documentation = "https://spforge-dev.github.io/spforge/"
+Homepage = "https://github.com/spforge-dev/spforge"
+Repository = "https://github.com/spforge-dev/spforge"
 
 [tool.setuptools.packages.find]
 where = ["."]
