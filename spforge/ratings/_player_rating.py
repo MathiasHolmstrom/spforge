@@ -3299,6 +3299,7 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         teammate_rate: bool = False,
         team_rate: bool = False,
         *,
+        calibrate_intercept_at_start_ratings: bool = False,
         opponent_context_terms: bool = False,
         defense_team_entity_prior_strength: float | None = None,
         defense_team_entity_max_weight: float | None = None,
@@ -3323,6 +3324,13 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         # on, calibration fits the intercept and the start ratings on the
         # target minus those terms, so the ratings are deviations from them.
         self.calibrate_offset_residual = bool(calibrate_offset_residual)
+        # calibrate_intercept_at_start_ratings (off by default): calibration
+        # fits the intercept and the free context terms around the score the
+        # start ratings already give (each rating-state term's coefficient
+        # times its start value less its center), so a new entity's start
+        # level is counted once, not once in its rating and again in the
+        # intercept.
+        self.calibrate_intercept_at_start_ratings = bool(calibrate_intercept_at_start_ratings)
         self._calibration_state: PerformanceRatingCalibration | None = None
         self._selection_evidence: PerformanceRatingSelectionEvidence | None = None
         unsupported_transform_args = {
@@ -3935,6 +3943,12 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         - the start ratings (default and per league) and the participation
           weight scaling.
 
+        With ``calibrate_intercept_at_start_ratings`` the start ratings come
+        first and the intercept and context terms are fitted around the score
+        the rating-state terms give at those starts, so a new entity's
+        predicted performance is the target level, not the level counted in
+        both its rating and the intercept.
+
         What it does not fit: the coefficient of the rating itself
         (``player_rating``/``log_player_rating`` in ``performance_coefficients``).
         No rating exists yet, so that coefficient stays as declared and is
@@ -4002,9 +4016,23 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         wrapped = nw.from_native(frame)
         self._maybe_enable_participation_weight_scaling(wrapped)
         self._set_participation_weight_max(wrapped)
-        self._performance_predictor.fit(wrapped, self.performance_column)
-        self._validate_predictor_target(wrapped)
-        self._prepare_rating_start_values(nw.from_native(self._with_start_population(frame)))
+        if self.calibrate_intercept_at_start_ratings:
+            # The target model first (an automatic one is selected on the
+            # target), then the start ratings on its score scale, then the
+            # free parameters around the score those starts give.
+            self._performance_predictor.resolve_target_model(wrapped, self.performance_column)
+            self._validate_predictor_target(wrapped)
+            start_frame = self._with_start_population(frame)
+            self._prepare_rating_start_values(nw.from_native(start_frame))
+            self._performance_predictor.fit(
+                wrapped,
+                self.performance_column,
+                offset=self._start_rating_score_offset(start_frame),
+            )
+        else:
+            self._performance_predictor.fit(wrapped, self.performance_column)
+            self._validate_predictor_target(wrapped)
+            self._prepare_rating_start_values(nw.from_native(self._with_start_population(frame)))
         self._refresh_compiled_performance_predictor()
         state = PerformanceRatingCalibration(
             version=1,
@@ -7893,6 +7921,109 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             for feature, coefficient in predictor.coefficients.items()
             if feature in self.context_feature_columns and feature not in predictor.fit_features
         }
+
+    def _start_rating_score_offset(self, frame: pl.DataFrame) -> np.ndarray:
+        """Each row's score from the rating-state terms with every entity at its start rating.
+
+        Per term: coefficient * (value at the starts - the term's center). A
+        player and his teammates hold their start population's offense start,
+        the opponents their population's defense start (offense start when
+        the rating is unsplit); a team or opponent value is the mean over that
+        side's rows of the match. Teammate terms measure teammates against
+        their population and are zero at the start, as is an opponent
+        centered on its league.
+        """
+        cn = self.column_names
+        predictor = self._performance_predictor
+        population = self._start_population_column
+        pops = (
+            frame[population].to_list()
+            if population and population in frame.columns
+            else [None] * frame.height
+        )
+
+        def starts(generator: StartRatingGenerator) -> np.ndarray:
+            default = generator.default_start_rating
+            return np.array(
+                [float(generator.league_ratings.get(pop, default)) for pop in pops], dtype=float
+            )
+
+        offense = starts(self.start_rating_generator)
+        defense = starts(self.defense_start_rating_generator) if self.use_off_def_split else offense
+        sides = frame.select(
+            pl.col(cn.match_id).alias("match"), pl.col(cn.team_id).alias("team")
+        ).with_columns(pl.Series("off", offense), pl.Series("def", defense))
+        sides = sides.with_columns(
+            pl.col("off").mean().over("match", "team").alias("team_off"),
+            pl.col("def").sum().over("match", "team").alias("team_def_sum"),
+            pl.len().over("match", "team").alias("team_rows"),
+            pl.col("def").sum().over("match").alias("match_def_sum"),
+            pl.len().over("match").alias("match_rows"),
+        )
+        opponent_rows = (sides["match_rows"] - sides["team_rows"]).to_numpy().astype(float)
+        if np.any(opponent_rows <= 0):
+            raise ValueError(
+                "calibrate_intercept_at_start_ratings needs every match's opponent rows"
+            )
+        player = offense
+        team = sides["team_off"].to_numpy().astype(float)
+        opponent = (sides["match_def_sum"] - sides["team_def_sum"]).to_numpy().astype(
+            float
+        ) / opponent_rows
+        if getattr(self, "center_opponent_on_league", False):
+            opponent = np.zeros_like(opponent)
+        reference = predictor.reference_rating
+        rating_mean = 0.5 * player + 0.5 * opponent
+
+        def log(values: np.ndarray) -> np.ndarray:
+            return np.log(np.maximum(values, 1e-12))
+
+        values = {
+            "player_rating": player,
+            "log_player_rating": log(player),
+            "team_rating": team,
+            "log_team_rating": log(team),
+            "opponent_team_rating": opponent,
+            "log_opponent_team_rating": log(opponent),
+            "opponent_rating": opponent,
+            "log_opponent_rating": log(opponent),
+            "rating_difference": player - opponent,
+            "rating_diff_team_from_entity": team - player,
+            "team_rating_diff": team - opponent,
+            "team_rating_difference": team - opponent,
+            "rating_mean": rating_mean,
+            "log_rating_mean": log(rating_mean),
+            "rating_over_reference": player - reference,
+            "rating_mean_over_reference": rating_mean - reference,
+            "teammates_rating": np.zeros_like(player),
+            "log_teammates_rating": np.zeros_like(player),
+        }
+        # The centers the predictor holds after this fit: a fit of context
+        # columns keeps only theirs unless it keeps the held ones.
+        fits_columns = any(f not in COMPUTED_PERFORMANCE_FEATURES for f in predictor.fit_features)
+        centers = (
+            predictor.feature_centers if not fits_columns or predictor.keep_held_centers else {}
+        )
+        offset = np.zeros(frame.height)
+        for feature, coefficient in predictor.coefficients.items():
+            if feature in values:
+                value = values[feature]
+            elif getattr(self, "opponent_context_terms", False) and feature.startswith(
+                "opponent_team_rating*"
+            ):
+                column = feature[len("opponent_team_rating*") :]
+                value = opponent * frame[column].cast(pl.Float64).to_numpy()
+            elif feature in _BUILT_IN_PERFORMANCE_FEATURES or feature in (
+                "opponent_context_state",
+                "opponent_context_state_2",
+            ):
+                raise ValueError(
+                    f"calibrate_intercept_at_start_ratings has no start value for {feature!r}"
+                )
+            else:
+                continue  # a row context column, fitted or fixed
+            offset += coefficient * (value - centers.get(feature, 0.0))
+        return offset
 
     def _subtract_fixed_offsets(self, frame: pl.DataFrame) -> pl.DataFrame:
         terms = self._fixed_offset_terms()

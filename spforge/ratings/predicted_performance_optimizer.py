@@ -128,6 +128,17 @@ class PredictedPerformanceOptimizationResult:
 
 
 class PredictedPerformanceOptimizer:
+    """Fit the rating's performance-predictor coefficients on its replayed predictions.
+
+    ``fit_features`` names the coefficients to fit; the others stay as
+    declared. ``fit_features=None`` fits every coefficient, the own-rating
+    term (``player_rating``/``log_player_rating``) included, and that
+    coefficient trades off against the rating's ``rating_change_multiplier_*``.
+    Pass the context terms explicitly, e.g.
+    ``fit_features=["opponent_team_rating"]``, to keep the own-rating term
+    as declared.
+    """
+
     keep_held_centers: bool = False
 
     def __init__(
