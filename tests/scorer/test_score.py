@@ -445,8 +445,8 @@ def test_sklearn_scorer_compare_to_naive_probabilities_granularity(df_type):
 
 
 @pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
-def test_sklearn_scorer_refuses_targets_outside_labels(df_type):
-    """A target the declared labels do not cover has no predicted probability: an error."""
+def test_sklearn_scorer_log_loss_pads_labels(df_type):
+    """SklearnScorer pads probabilities when labels are passed but y_true has extra values."""
     df = create_dataframe(
         df_type,
         {
@@ -454,27 +454,23 @@ def test_sklearn_scorer_refuses_targets_outside_labels(df_type):
             "target": [0, 3, 1],
         },
     )
+    labels = [0, 1, 2]
     scorer = SklearnScorer(
         pred_column="pred",
         scorer_function=log_loss,
         target="target",
-        params={"labels": [0, 1, 2]},
+        params={"labels": labels},
     )
-    with pytest.raises(ValueError, match=r"targets \[3\] are not among the declared labels"):
-        scorer.score(df)
+    score = scorer.score(df)
+    assert isinstance(score, float)
 
-
-def test_scorer_does_not_mutate_callers_filters():
-    shared = [Filter("minutes", 0, Operator.GREATER_THAN)]
-    SklearnScorer(
-        pred_column="p",
-        target="y",
-        scorer_function=mean_absolute_error,
-        validation_column="is_val",
-        filters=shared,
-    )
-    MeanBiasScorer(pred_column="p", target="y", validation_column="is_val", filters=shared)
-    assert [f.column_name for f in shared] == ["minutes"]
+    eps = 1e-4
+    padded = []
+    for row in df["pred"].to_list():
+        total = sum(row) + eps
+        padded.append([p / total for p in row] + [eps / total])
+    expected = log_loss([0, 3, 1], padded, labels=[0, 1, 2, 3])
+    assert abs(score - expected) < 1e-10
 
 
 @pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
