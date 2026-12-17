@@ -140,6 +140,11 @@ def test_match_kfold_cv_default_start_is_per_frame_and_estimator_gets_native_fra
     assert second[second.is_validation].date.min() == pd.Timestamp("2022-01-01") + pd.Timedelta(
         days=100
     )
+    # A subclass fitting a fold itself may pass a native frame; the estimator gets it as is.
+    for native in (frame("2023-01-01", 60), pl.from_pandas(frame("2023-01-01", 60))):
+        est = LinearRegression()
+        cv._fit_estimator(est, native)
+        assert est.coef_[0] == pytest.approx(1.0)
 
 
 def test_match_kfold_cv_handles_missing_min_date(df_pd_cv_binary):

@@ -85,9 +85,11 @@ class MatchKFoldCrossValidator:
         return [c for c in df.columns if c not in exclude_cols]
 
     def _fit_estimator(self, est, train_df: IntoFrameT):
-        features = self._get_features(train_df)
         # Estimators get the caller's native frame: a narwhals frame is not one an
         # arbitrary estimator understands (LightGBM misreads it after a fold filter).
+        # A subclass may pass a native frame here; it reaches the estimator as is.
+        train_df = nw.from_native(train_df, eager_only=True)
+        features = self._get_features(train_df)
         X = train_df.select(features).to_native()
         y = train_df[self.target_column].to_list()
         est.fit(X, y)
