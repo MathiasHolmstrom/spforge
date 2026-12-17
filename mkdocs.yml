@@ -40,7 +40,7 @@ nav:
       - Why ratings?: ratings/index.md
       - How a rating learns: ratings/how-it-learns.md
       - What to rate: ratings/what-to-rate.md
-      - Playing time and pre-match features: ratings/before-the-match.md
+      - Participation and pre-match features: ratings/before-the-match.md
       - Opponents, teammates and context: ratings/opponents-and-context.md
       - New players and seasons: ratings/new-players-and-seasons.md
       - Update speed and confidence: ratings/update-speed.md

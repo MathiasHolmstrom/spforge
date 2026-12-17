@@ -1,7 +1,7 @@
 # Write your own
 
-Every sport has something only you know how to compute: travel distance, a lineup's
-shared minutes, a referee's foul rate. Write it as a feature generator and it works like the
+Every sport has something only you know how to compute: travel distance, how often a
+lineup has played together, a referee's foul rate. Write it as a feature generator and it works like the
 built-in ones. It runs inside a pipeline, is computed the same way in training and live,
 and is safe from using future matches.
 

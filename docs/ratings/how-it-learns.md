@@ -5,8 +5,8 @@ A rating runs through your matches in date order. For every match it does three 
 1. **Expect.** From the player's current rating, the opponent and the context, it
    predicts the player's performance. This is the *predicted performance*.
 2. **Compare.** After the match it looks at the *surprise*: actual minus expected.
-3. **Update.** It moves the rating by a share of that surprise. More playing time means
-   a bigger move, because a long game says more than two minutes on the court.
+3. **Update.** It moves the rating by a share of that surprise. More participation means a
+   bigger move: a full game says more than a short appearance.
 
 Two consequences are worth keeping in mind:
 

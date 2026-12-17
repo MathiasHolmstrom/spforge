@@ -1,17 +1,18 @@
-# Playing time and what is known before the match
+# Participation and what is known before the match
 
-## Why playing time matters twice
+## Why participation matters twice
 
-A rating uses playing time in two places, and they must not be mixed up.
+A rating uses participation (minutes, snaps, possessions, rounds, whatever your sport counts)
+in two places, and they must not be mixed up.
 
 | Column in `ColumnNames` | When it is known | Used for |
 |---|---|---|
-| `participation_weight` | after the match (the minutes actually played) | How much this game moves the rating |
-| `projected_participation_weight` | before the match (your expected minutes) | Building the expectation: who plays and how much, for the team and the opponent |
+| `participation_weight` | after the match (how much the player actually took part) | How much this game moves the rating |
+| `projected_participation_weight` | before the match (how much you expect them to take part) | Building the expectation: who plays and how much, for the team and the opponent |
 
-Use the actual minutes to learn. Use the expected minutes to predict. If the expectation
-were built from actual minutes, it would know who got into foul trouble or was blown out,
-and would look better in testing than it ever can be live.
+Use actual participation to learn. Use expected participation to predict. If the
+expectation were built from actual participation, it would already know who got injured,
+was benched or played in a blowout, and would look better in testing than it ever can be live.
 
 ## Known and unknown outputs
 
@@ -20,7 +21,7 @@ That is why outputs come in two kinds:
 - `RatingKnownFeatures`: known before the match. Safe as model features, in
   `features_out`.
 - `RatingUnknownFeatures`: use the match itself (actual performance, the rating change,
-  anything weighted by actual minutes). Fine for analysis, not as features. They can only go in
+  anything weighted by actual participation). Fine for analysis, not as features. They can only go in
   `non_predictor_features_out`.
 
 The most useful known output is `PLAYER_EXPECTED_PERFORMANCE`: the rating's own
@@ -30,7 +31,7 @@ you rate.
 ## Use the expectation in your model
 
 A rating gives you a strong single number. Your model adds what the rating does not
-know, such as expected minutes, rest or anything else you have.
+know, such as expected participation, rest or anything else you have.
 
 ```python exec="true" session="known"
 import pandas as pd
@@ -94,7 +95,8 @@ rating = result.best_rating_generator     # weights fitted, speed chosen
 history = rating.fit_transform(history_df)
 ```
 
-Then train a model for points on top:
+Then train a model for points on top (in this basketball data, expected participation is
+`expected_minutes`):
 
 ```python exec="true" session="known" source="above"
 from lightgbm import LGBMRegressor

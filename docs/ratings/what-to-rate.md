@@ -5,18 +5,23 @@ amount of tuning helps. Ask: **what do I want to predict, and what part of it is
 
 ## Totals or rates
 
-Points in a game are *efficiency × playing time*. Those are two different things:
+Most outputs are *rate × participation*: goals = goals per 90 minutes × minutes, yards =
+yards per carry × carries, kills = kills per round × rounds. Those are two different things:
 
-- Efficiency (points per minute) is mostly the player.
-- Playing time depends on the coach, fouls, blowouts and injuries.
+- The rate is mostly the player.
+- Participation (minutes, snaps, possessions, attempts, rounds, maps) depends on the coach,
+  the game state, fouls, injuries and the format.
 
-So the usual setup is to **rate the rate** (points per minute, success per attempt) and
-predict playing time separately. Then expected points = expected rate × expected minutes.
+So the usual setup is to **rate the rate** and predict participation separately. Then the
+expected output is the expected rate × the expected participation.
 
 When you rate a rate, tell the rating how much each game counts with a participation
-weight, such as the share of the game a player was on the court. A 40-minute game then
-moves the rating far more than a 3-minute cameo. See
-[Playing time](before-the-match.md).
+weight: any number from 0 to 1 for how much of the match the player took part in. A full
+game then moves the rating far more than a short appearance. See
+[Participation](before-the-match.md).
+
+The examples in these docs use basketball, with points per minute as the rate and the share
+of the game played as the participation weight.
 
 ## The scale: `target_model`
 

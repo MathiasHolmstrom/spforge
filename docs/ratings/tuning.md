@@ -111,9 +111,9 @@ tuner = PerformanceRatingTuner(
 
 A good order to work in, from what matters most to least:
 
-1. **What you rate.** Rate a rate and weight by playing time ([What to rate](what-to-rate.md)).
+1. **What you rate.** Rate a rate and weight by participation ([What to rate](what-to-rate.md)).
 2. **What the expectation knows.** Opponent, teammates, context ([Opponents](opponents-and-context.md)).
-3. **Playing time.** Actual for learning, expected for predicting ([Playing time](before-the-match.md)).
+3. **Participation.** Actual for learning, expected for predicting ([Participation](before-the-match.md)).
 4. **Speed and confidence.** The default search.
 5. **Newcomers and seasons.** Add them to the search when your errors are largest for
    new players or early in seasons.
@@ -134,8 +134,8 @@ You can change that:
 
 - **Judging a rating only by the model on top.** First check the rating's own
   expectation against what happened. If that is off, fix the rating.
-- **Building the expectation from actual minutes.** It looks great in testing and fails
-  live. Use projected playing time.
+- **Building the expectation from actual participation.** It looks great in testing and
+  fails live. Use projected participation.
 - **Blaming new players first.** Check what you rate and what the expectation knows first.
   Only then look at [newcomer settings](new-players-and-seasons.md).
 

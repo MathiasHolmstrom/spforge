@@ -1,7 +1,7 @@
 # Lag and rolling features
 
 Ratings say how good a player is. Your model often also wants to know what has been
-happening *lately*: minutes rising over the last week, a team scoring more on the road,
+happening *lately*: a role growing over the last week, a team scoring more on the road,
 the days since the last game. These features describe that. Every one of them uses earlier
 matches only, so it is safe to train on and works the same way live.
 

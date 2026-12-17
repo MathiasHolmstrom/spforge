@@ -11,8 +11,8 @@ One row per player per match (or per team per match), sorted by date. For exampl
 | `player_id` | the player | for player data |
 | `start_date` | `2023-01-30` | yes |
 | `points`, `won`, ... | what you want to rate or predict | yes |
-| `minutes_share` | share of the match played, 0 to 1 | optional |
-| `expected_minutes_share` | what you expected before the match | optional |
+| `minutes_share` | how much of the match the player took part in, 0 to 1 (minutes, snaps, rounds, ...) | optional |
+| `expected_minutes_share` | the same, as expected before the match | optional |
 
 You tell spforge what your columns are called:
 

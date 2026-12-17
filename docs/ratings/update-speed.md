@@ -8,7 +8,7 @@
 - **Too slow**: a player who has really improved takes months to show it. It lags.
 
 There is no right value in general. It depends on how noisy the stat is. Three-point
-shooting is very noisy and wants slow ratings. Minutes per game change quickly and want
+shooting is very noisy and wants slow ratings. A player's role can change quickly and wants
 fast ones. Let the [tuner](tuning.md) pick it.
 
 ## Trust established players more
