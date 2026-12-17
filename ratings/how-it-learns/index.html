@@ -681,7 +681,7 @@
   <span class="md-ellipsis">
     
   
-    Playing time and pre-match features
+    Participation and pre-match features
   
 
     
@@ -1100,8 +1100,8 @@
 <li><strong>Expect.</strong> From the player's current rating, the opponent and the context, it
    predicts the player's performance. This is the <em>predicted performance</em>.</li>
 <li><strong>Compare.</strong> After the match it looks at the <em>surprise</em>: actual minus expected.</li>
-<li><strong>Update.</strong> It moves the rating by a share of that surprise. More playing time means
-   a bigger move, because a long game says more than two minutes on the court.</li>
+<li><strong>Update.</strong> It moves the rating by a share of that surprise. More participation means a
+   bigger move: a full game says more than a short appearance.</li>
 </ol>
 <p>Two consequences are worth keeping in mind:</p>
 <ul>
@@ -1158,16 +1158,16 @@ middle of the season:</p>
 │ ---        ┆ ---      ┆ ---    ┆ ---      │
 │ str        ┆ f64      ┆ f64    ┆ f64      │
 ╞════════════╪══════════╪════════╪══════════╡
-│ 2022-12-16 ┆ 0.517    ┆ 0.509  ┆ -0.008   │
-│ 2022-12-18 ┆ 0.527    ┆ 0.836  ┆ 0.309    │
-│ 2022-12-21 ┆ 0.541    ┆ 0.268  ┆ -0.273   │
-│ 2022-12-23 ┆ 0.518    ┆ 0.608  ┆ 0.09     │
-│ 2022-12-26 ┆ 0.527    ┆ 0.52   ┆ -0.007   │
-│ 2022-12-27 ┆ 0.537    ┆ 0.941  ┆ 0.404    │
-│ 2022-12-29 ┆ 0.572    ┆ 0.763  ┆ 0.191    │
-│ 2022-12-31 ┆ 0.59     ┆ 0.533  ┆ -0.057   │
-│ 2023-01-02 ┆ 0.585    ┆ 0.627  ┆ 0.042    │
-│ 2023-01-04 ┆ 0.577    ┆ 0.581  ┆ 0.004    │
+│ 2022-12-16 ┆ 0.501    ┆ 0.509  ┆ 0.008    │
+│ 2022-12-18 ┆ 0.513    ┆ 0.836  ┆ 0.323    │
+│ 2022-12-21 ┆ 0.519    ┆ 0.268  ┆ -0.251   │
+│ 2022-12-23 ┆ 0.504    ┆ 0.608  ┆ 0.104    │
+│ 2022-12-26 ┆ 0.511    ┆ 0.52   ┆ 0.009    │
+│ 2022-12-27 ┆ 0.523    ┆ 0.941  ┆ 0.418    │
+│ 2022-12-29 ┆ 0.547    ┆ 0.763  ┆ 0.216    │
+│ 2022-12-31 ┆ 0.56     ┆ 0.533  ┆ -0.027   │
+│ 2023-01-02 ┆ 0.558    ┆ 0.627  ┆ 0.069    │
+│ 2023-01-04 ┆ 0.551    ┆ 0.581  ┆ 0.03     │
 └────────────┴──────────┴────────┴──────────┘
 </code></pre></div>
 <p>After a positive surprise the next row's <code>expected</code> is higher. After a negative one it is

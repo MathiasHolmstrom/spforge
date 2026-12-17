@@ -601,7 +601,7 @@
   <span class="md-ellipsis">
     
   
-    Playing time and pre-match features
+    Participation and pre-match features
   
 
     
@@ -1198,8 +1198,8 @@ what you will use it for: predicting the next match.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">best_rating_params</span><span class="p">)</span>   <span class="c1"># the behaviour it chose</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">best_coefficients</span><span class="p">)</span>    <span class="c1"># the weights it fitted</span>
 </code></pre></div>
-<div class="highlight"><pre><span></span><code>{'rating_change_multiplier_offense': 0.1871498015582142, 'confidence_weight': 0.006528625990383297, 'confidence_value_denom': 258.27096433928773, 'confidence_max_sum': 44.52648309019209, 'confidence_days_ago_multiplier': 0.4242831396179435}
-{'player_rating': 1.0, 'opponent_team_rating': -0.005419819580159408}
+<div class="highlight"><pre><span></span><code>{'rating_change_multiplier_offense': 0.1689911564839694, 'confidence_weight': 0.20141609264134427, 'confidence_value_denom': 158.35685996842494, 'confidence_max_sum': 36.67446034624241, 'confidence_days_ago_multiplier': 0.21069295217013262}
+{'player_rating': 1.0, 'opponent_team_rating': -0.0019730345072744974}
 </code></pre></div>
 <p><code>result.best_rating_generator</code> is a rating with those settings, ready for
 <code>fit_transform</code> on your full history.</p>
@@ -1225,9 +1225,9 @@ rating stops meaning anything you can read.</p>
 </code></pre></div>
 <p>A good order to work in, from what matters most to least:</p>
 <ol>
-<li><strong>What you rate.</strong> Rate a rate and weight by playing time (<a href="../what-to-rate/">What to rate</a>).</li>
+<li><strong>What you rate.</strong> Rate a rate and weight by participation (<a href="../what-to-rate/">What to rate</a>).</li>
 <li><strong>What the expectation knows.</strong> Opponent, teammates, context (<a href="../opponents-and-context/">Opponents</a>).</li>
-<li><strong>Playing time.</strong> Actual for learning, expected for predicting (<a href="../before-the-match/">Playing time</a>).</li>
+<li><strong>Participation.</strong> Actual for learning, expected for predicting (<a href="../before-the-match/">Participation</a>).</li>
 <li><strong>Speed and confidence.</strong> The default search.</li>
 <li><strong>Newcomers and seasons.</strong> Add them to the search when your errors are largest for
    new players or early in seasons.</li>
@@ -1265,8 +1265,8 @@ You can change that:</p>
 <ul>
 <li><strong>Judging a rating only by the model on top.</strong> First check the rating's own
   expectation against what happened. If that is off, fix the rating.</li>
-<li><strong>Building the expectation from actual minutes.</strong> It looks great in testing and fails
-  live. Use projected playing time.</li>
+<li><strong>Building the expectation from actual participation.</strong> It looks great in testing and
+  fails live. Use projected participation.</li>
 <li><strong>Blaming new players first.</strong> Check what you rate and what the expectation knows first.
   Only then look at <a href="../new-players-and-seasons/">newcomer settings</a>.</li>
 </ul>

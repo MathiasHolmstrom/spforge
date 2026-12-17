@@ -681,7 +681,7 @@
   <span class="md-ellipsis">
     
   
-    Playing time and pre-match features
+    Participation and pre-match features
   
 
     
@@ -1098,17 +1098,21 @@
 <p>The most important choice is what "good" means for this rating. Get this wrong and no
 amount of tuning helps. Ask: <strong>what do I want to predict, and what part of it is skill?</strong></p>
 <h2 id="totals-or-rates">Totals or rates</h2>
-<p>Points in a game are <em>efficiency × playing time</em>. Those are two different things:</p>
+<p>Most outputs are <em>rate × participation</em>: goals = goals per 90 minutes × minutes, yards =
+yards per carry × carries, kills = kills per round × rounds. Those are two different things:</p>
 <ul>
-<li>Efficiency (points per minute) is mostly the player.</li>
-<li>Playing time depends on the coach, fouls, blowouts and injuries.</li>
+<li>The rate is mostly the player.</li>
+<li>Participation (minutes, snaps, possessions, attempts, rounds, maps) depends on the coach,
+  the game state, fouls, injuries and the format.</li>
 </ul>
-<p>So the usual setup is to <strong>rate the rate</strong> (points per minute, success per attempt) and
-predict playing time separately. Then expected points = expected rate × expected minutes.</p>
+<p>So the usual setup is to <strong>rate the rate</strong> and predict participation separately. Then the
+expected output is the expected rate × the expected participation.</p>
 <p>When you rate a rate, tell the rating how much each game counts with a participation
-weight, such as the share of the game a player was on the court. A 40-minute game then
-moves the rating far more than a 3-minute cameo. See
-<a href="../before-the-match/">Playing time</a>.</p>
+weight: any number from 0 to 1 for how much of the match the player took part in. A full
+game then moves the rating far more than a short appearance. See
+<a href="../before-the-match/">Participation</a>.</p>
+<p>The examples in these docs use basketball, with points per minute as the rate and the share
+of the game played as the participation weight.</p>
 <h2 id="the-scale-target_model">The scale: <code>target_model</code></h2>
 <p>The target model decides the scale the rating learns on.</p>
 <table>
@@ -1224,13 +1228,13 @@ combine them.</p>
         
         
           
-          <a href="../before-the-match/" class="md-footer__link md-footer__link--next" aria-label="Next: Playing time and pre-match features">
+          <a href="../before-the-match/" class="md-footer__link md-footer__link--next" aria-label="Next: Participation and pre-match features">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                Playing time and pre-match features
+                Participation and pre-match features
               </div>
             </div>
             <div class="md-footer__button md-icon">

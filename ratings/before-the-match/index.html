@@ -27,7 +27,7 @@
     
     
       
-        <title>Playing time and pre-match features - spforge</title>
+        <title>Participation and pre-match features - spforge</title>
       
     
     
@@ -82,7 +82,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#playing-time-and-what-is-known-before-the-match" class="md-skip">
+        <a href="#participation-and-what-is-known-before-the-match" class="md-skip">
           Skip to content
         </a>
       
@@ -116,7 +116,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              Playing time and pre-match features
+              Participation and pre-match features
             
           </span>
         </div>
@@ -610,7 +610,7 @@
   <span class="md-ellipsis">
     
   
-    Playing time and pre-match features
+    Participation and pre-match features
   
 
     
@@ -628,7 +628,7 @@
   <span class="md-ellipsis">
     
   
-    Playing time and pre-match features
+    Participation and pre-match features
   
 
     
@@ -654,10 +654,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#why-playing-time-matters-twice" class="md-nav__link">
+  <a href="#why-participation-matters-twice" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Why playing time matters twice
+        Why participation matters twice
       
     </span>
   </a>
@@ -1042,10 +1042,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#why-playing-time-matters-twice" class="md-nav__link">
+  <a href="#why-participation-matters-twice" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Why playing time matters twice
+        Why participation matters twice
       
     </span>
   </a>
@@ -1094,9 +1094,10 @@
   
 
 
-<h1 id="playing-time-and-what-is-known-before-the-match">Playing time and what is known before the match</h1>
-<h2 id="why-playing-time-matters-twice">Why playing time matters twice</h2>
-<p>A rating uses playing time in two places, and they must not be mixed up.</p>
+<h1 id="participation-and-what-is-known-before-the-match">Participation and what is known before the match</h1>
+<h2 id="why-participation-matters-twice">Why participation matters twice</h2>
+<p>A rating uses participation (minutes, snaps, possessions, rounds, whatever your sport counts)
+in two places, and they must not be mixed up.</p>
 <table>
 <thead>
 <tr>
@@ -1108,26 +1109,26 @@
 <tbody>
 <tr>
 <td><code>participation_weight</code></td>
-<td>after the match (the minutes actually played)</td>
+<td>after the match (how much the player actually took part)</td>
 <td>How much this game moves the rating</td>
 </tr>
 <tr>
 <td><code>projected_participation_weight</code></td>
-<td>before the match (your expected minutes)</td>
+<td>before the match (how much you expect them to take part)</td>
 <td>Building the expectation: who plays and how much, for the team and the opponent</td>
 </tr>
 </tbody>
 </table>
-<p>Use the actual minutes to learn. Use the expected minutes to predict. If the expectation
-were built from actual minutes, it would know who got into foul trouble or was blown out,
-and would look better in testing than it ever can be live.</p>
+<p>Use actual participation to learn. Use expected participation to predict. If the
+expectation were built from actual participation, it would already know who got injured,
+was benched or played in a blowout, and would look better in testing than it ever can be live.</p>
 <h2 id="known-and-unknown-outputs">Known and unknown outputs</h2>
 <p>That is why outputs come in two kinds:</p>
 <ul>
 <li><code>RatingKnownFeatures</code>: known before the match. Safe as model features, in
   <code>features_out</code>.</li>
 <li><code>RatingUnknownFeatures</code>: use the match itself (actual performance, the rating change,
-  anything weighted by actual minutes). Fine for analysis, not as features. They can only go in
+  anything weighted by actual participation). Fine for analysis, not as features. They can only go in
   <code>non_predictor_features_out</code>.</li>
 </ul>
 <p>The most useful known output is <code>PLAYER_EXPECTED_PERFORMANCE</code>: the rating's own
@@ -1135,7 +1136,7 @@ prediction for this player in this match, with opponent and context included, in
 you rate.</p>
 <h2 id="use-the-expectation-in-your-model">Use the expectation in your model</h2>
 <p>A rating gives you a strong single number. Your model adds what the rating does not
-know, such as expected minutes, rest or anything else you have.</p>
+know, such as expected participation, rest or anything else you have.</p>
 <p></p>
 <div class="highlight"><pre><span></span><code><span class="n">rating</span> <span class="o">=</span> <span class="n">PlayerPerformanceRatingGenerator</span><span class="p">(</span>
     <span class="n">performance_column</span><span class="o">=</span><span class="s2">"points_per_minute"</span><span class="p">,</span>
@@ -1158,7 +1159,8 @@ know, such as expected minutes, rest or anything else you have.</p>
 <span class="n">rating</span> <span class="o">=</span> <span class="n">result</span><span class="o">.</span><span class="n">best_rating_generator</span>     <span class="c1"># weights fitted, speed chosen</span>
 <span class="n">history</span> <span class="o">=</span> <span class="n">rating</span><span class="o">.</span><span class="n">fit_transform</span><span class="p">(</span><span class="n">history_df</span><span class="p">)</span>
 </code></pre></div>
-<p>Then train a model for points on top:</p>
+<p>Then train a model for points on top (in this basketball data, expected participation is
+<code>expected_minutes</code>):</p>
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">lightgbm</span><span class="w"> </span><span class="kn">import</span> <span class="n">LGBMRegressor</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">spforge</span><span class="w"> </span><span class="kn">import</span> <span class="n">AutoPipeline</span>
 
@@ -1183,12 +1185,12 @@ ratings as they stand now, without updating them:</p>
 │ ---       ┆ ---              ┆ ---              │
 │ i64       ┆ f64              ┆ f64              │
 ╞═══════════╪══════════════════╪══════════════════╡
-│ 203914    ┆ 23.2051          ┆ 8.9              │
-│ 1628365   ┆ 29.0334          ┆ 12.4             │
-│ 1628371   ┆ 8.9              ┆ 6.7              │
-│ 1628964   ┆ 6.1167           ┆ 4.6              │
-│ 1628976   ┆ 29.1949          ┆ 13.0             │
-│ 1629021   ┆ 15.4984          ┆ 12.2             │
+│ 203914    ┆ 23.2051          ┆ 9.5              │
+│ 1628365   ┆ 29.0334          ┆ 12.8             │
+│ 1628371   ┆ 8.9              ┆ 7.3              │
+│ 1628964   ┆ 6.1167           ┆ 3.9              │
+│ 1628976   ┆ 29.1949          ┆ 15.1             │
+│ 1629021   ┆ 15.4984          ┆ 12.9             │
 └───────────┴──────────────────┴──────────────────┘
 </code></pre></div>
 
