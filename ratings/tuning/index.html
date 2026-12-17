@@ -1198,8 +1198,8 @@ what you will use it for: predicting the next match.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">best_rating_params</span><span class="p">)</span>   <span class="c1"># the behaviour it chose</span>
 <span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">best_coefficients</span><span class="p">)</span>    <span class="c1"># the weights it fitted</span>
 </code></pre></div>
-<div class="highlight"><pre><span></span><code>{'rating_change_multiplier_offense': 0.1689911564839694, 'confidence_weight': 0.20141609264134427, 'confidence_value_denom': 158.35685996842494, 'confidence_max_sum': 36.67446034624241, 'confidence_days_ago_multiplier': 0.21069295217013262}
-{'player_rating': 1.0, 'opponent_team_rating': -0.0019730345072744974}
+<div class="highlight"><pre><span></span><code>{'rating_change_multiplier_offense': 0.12462781264173547, 'confidence_weight': 0.23969689605624306, 'confidence_value_denom': 256.6560819670958, 'confidence_max_sum': 24.5265440091611, 'confidence_days_ago_multiplier': 0.15539465039358769}
+{'player_rating': 1.0, 'opponent_team_rating': 0.026114747766963257}
 </code></pre></div>
 <p><code>result.best_rating_generator</code> is a rating with those settings, ready for
 <code>fit_transform</code> on your full history.</p>
