@@ -4,6 +4,7 @@ import pytest
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 
 from spforge.scorer import Filter, MeanBiasScorer, Operator, OrdinalLossScorer, SklearnScorer
+from spforge.scorer._score import PWMSE, ThresholdEventScorer
 
 
 def mean_bias(**kwargs):
@@ -14,6 +15,9 @@ def mean_bias(**kwargs):
     ("scorer", "expected"),
     [
         pytest.param(mean_bias(), "bias", id="mean-bias"),
+        pytest.param(
+            PWMSE(target="goals", pred_column="pred", labels=list(range(10))), "pwmse", id="pwmse"
+        ),
         pytest.param(
             OrdinalLossScorer(target="points", pred_column="pred", classes=list(range(41))),
             "ordinal_loss_scorer",
@@ -35,6 +39,16 @@ def mean_bias(**kwargs):
             ),
             "custom_metric",
             id="sklearn-custom",
+        ),
+        pytest.param(
+            ThresholdEventScorer(
+                dist_column="dist",
+                threshold_column="threshold",
+                outcome_column="outcome",
+                labels=list(range(10)),
+            ),
+            "threshold_event_scorer",
+            id="threshold-event",
         ),
     ],
 )
@@ -166,6 +180,32 @@ def test_internal_filters_are_excluded_from_name(kwargs, expected):
             ),
             "bias_gran:game_id+team_id_naive:season_agg:game_id+player_id_filters:1",
             id="mean-bias",
+        ),
+        pytest.param(
+            PWMSE(
+                target="goals",
+                pred_column="pred",
+                labels=list(range(10)),
+                granularity=["team_id"],
+                compare_to_naive=True,
+                naive_granularity=["season"],
+                aggregation_level=["game_id"],
+                filters=[Filter("minutes", 20, Operator.GREATER_THAN)],
+            ),
+            "pwmse_gran:team_id_naive:season_agg:game_id_filters:1",
+            id="pwmse",
+        ),
+        pytest.param(
+            ThresholdEventScorer(
+                dist_column="dist",
+                threshold_column="threshold",
+                outcome_column="outcome",
+                labels=list(range(10)),
+                granularity=["game_id"],
+                compare_to_naive=True,
+            ),
+            "threshold_event_scorer_gran:game_id_naive",
+            id="threshold-event",
         ),
     ],
 )

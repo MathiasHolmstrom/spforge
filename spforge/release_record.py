@@ -63,7 +63,6 @@ from spforge.feature_generator import (
     LagTransformer,
     LeagueRateLevelFilter,
     PreviousObservedMarketFeatureGenerator,
-    PriorPeriodCarryoverGenerator,
     ResidualFeatureGenerator,
     RollingMeanDaysTransformer,
     RollingWindowTransformer,
@@ -204,91 +203,6 @@ def _player_rating_earlier_levels():
     generator.fit_calibration(_games("2020-12", 0.5))
     fit, future = _history_and_future()
     return generator, future, generator.fit_transform(fit)
-
-
-# The first game of the last month of ``_period_games``: the game a case serves.
-_PERIOD_OPENER = "2021-04-g01"
-
-
-def _period_games() -> pl.DataFrame:
-    """Four calendar months of games (a period each) with a count per row; "b" plays the last
-    two months for the other team."""
-    games = pl.concat(
-        [_games(f"2021-{month:02d}", 0.5 + month / 4) for month in range(1, 5)]
-    ).with_columns(pl.col("perf").clip(lower_bound=0.05))
-    day = pl.col("game").str.slice(-2).cast(pl.Int64)
-    return games.with_columns(
-        pl.when((pl.col("player") == "b") & (pl.col("date") >= "2021-03"))
-        .then(pl.lit("B"))
-        .otherwise(pl.col("team"))
-        .alias("team"),
-        (
-            20.0
-            + (day * 3) % 7
-            + pl.col("player").replace_strict(
-                {"a": 8.0, "b": 0.0, "c": 4.0, "d": -4.0}, return_dtype=pl.Float64
-            )
-        ).alias("count"),
-    )
-
-
-def _prior_period_carryover_generator() -> PriorPeriodCarryoverGenerator:
-    return PriorPeriodCarryoverGenerator(
-        count_column="count",
-        log_count_output_column="prior_log_count",
-        team_change_output_column="prior_team_change",
-        entity_column="player",
-        team_column="team",
-        match_column="game",
-        date_column="date",
-        period_start_month=1,
-        period_months=1,
-    )
-
-
-def _player_rating_fitted_period_transition():
-    """The NBA usage shape with the fitted period transition on: a count rate on the log target
-    whose rating moves, entering a period, by coefficients fitted on the periods before it, the
-    inputs what the player brings from its last period (the carryover generator's outputs). The
-    served game opens a period, so it reads the coefficients fitted on the whole history."""
-    names = ColumnNames(
-        player_id="player",
-        team_id="team",
-        match_id="game",
-        start_date="date",
-        participation_weight="count",
-        projected_participation_weight="count",
-    )
-    generator = PlayerPerformanceRatingGenerator(
-        performance_column="perf",
-        column_names=names,
-        performance_predictor="difference",
-        performance_coefficients={"player_rating": 1.0},
-        intercept=0.0,
-        sigmoid=False,
-        fit_intercept=False,
-        requires_centered_target_mean=False,
-        use_off_def_split=False,
-        target_model="log",
-        rating_change_multiplier_offense=0.1,
-        confidence_weight=0.0,
-        scale_participation_weights=True,
-        auto_scale_participation_weights=False,
-        rating_reversion_period_start_month=1,
-        rating_reversion_period_months=1,
-        rating_reversion_count_column="count",
-        rating_reversion_lookback_periods=1,
-        rating_reversion_min_periods=1,
-        rating_reversion_min_count=0.0,
-        rating_transition_fit_columns=["prior_log_count", "prior_team_change"],
-        features_out=[RatingKnownFeatures.PLAYER_OFF_RATING],
-    )
-    carryover = _prior_period_carryover_generator()
-    games = _period_games()
-    history = carryover.fit_transform(games.filter(pl.col("game") < _PERIOD_OPENER))
-    future = carryover.future_transform(games.filter(pl.col("game") == _PERIOD_OPENER).drop("perf"))
-    generator.fit_calibration(_games("2020-12", 0.5).with_columns(pl.lit(20.0).alias("count")))
-    return generator, future, generator.fit_transform(history)
 
 
 def _feature_pipeline():
@@ -839,18 +753,6 @@ def _residual():
     return build, history, future, {}
 
 
-def _prior_period_carryover():
-    """What each player brings into a month from its latest earlier one: its log count there and
-    whether it changed team."""
-    games = _period_games()
-    return (
-        _prior_period_carryover_generator,
-        games.filter(pl.col("game") < _PERIOD_OPENER),
-        games.filter(pl.col("game") == _PERIOD_OPENER).drop("perf", "count"),
-        {},
-    )
-
-
 # Generators a consumer declares by name and fits on its own rows: (build, history, future, fit kwargs).
 GENERATOR_INPUTS: dict[str, Callable[[], tuple]] = {
     "candidate_history": _candidate_history,
@@ -858,7 +760,6 @@ GENERATOR_INPUTS: dict[str, Callable[[], tuple]] = {
     "previous_observed_market": _previous_observed_market,
     "league_rate_filter": _league_rate_filter,
     "residual": _residual,
-    "prior_period_carryover": _prior_period_carryover,
 }
 
 
@@ -930,7 +831,6 @@ Case = Callable[[], tuple[object, pl.DataFrame, pl.DataFrame]]
 CASES: dict[str, Case] = {
     "player_rating": _player_rating,
     "player_rating_earlier_levels": _player_rating_earlier_levels,
-    "player_rating_fitted_period_transition": _player_rating_fitted_period_transition,
     "feature_pipeline": _feature_pipeline,
     "auto_pipeline": _auto_pipeline,
     "auto_pipeline_classifier": _auto_pipeline_classifier,

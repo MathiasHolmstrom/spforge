@@ -159,13 +159,6 @@ class PerformanceRatingTuner:
     ``fit_intercept=False`` freezes the complete predictor while still tuning
     rating dynamics. The trial's score is the validation loss of the predictor
     on a held-out validation frame.
-
-    ``fit_features=None`` fits every predictor coefficient, the own-rating
-    term (``player_rating``/``log_player_rating``) included. That coefficient
-    trades off against ``rating_change_multiplier_*`` (a larger multiplier
-    with a smaller coefficient predicts much the same), so the search over the
-    multipliers is poorly identified. Pass the context terms to fit
-    explicitly, e.g. ``fit_features=["opponent_team_rating"]``.
     """
 
     def __init__(

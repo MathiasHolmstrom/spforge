@@ -2,14 +2,24 @@
 from __future__ import annotations
 
 import inspect
+import logging
 from abc import abstractmethod
 from typing import Any, Literal
 
 import narwhals.stable.v2 as nw
+import numpy as np
 import polars as pl
+from narwhals.stable.v2 import DataFrame
+from narwhals.stable.v2.typing import IntoFrameT
 
 from spforge.base_feature_generator import FeatureGenerator
-from spforge.data_structures import ColumnNames
+from spforge.data_structures import ColumnNames, RatingState
+from spforge.feature_generator._utils import to_polars
+from spforge.performance_transformers._performance_manager import (
+    ColumnWeight,
+    PerformanceManager,
+    PerformanceWeightsManager,
+)
 from spforge.ratings.enums import RatingKnownFeatures, RatingUnknownFeatures
 from spforge.ratings.league_identifier import LeagueIdentifer2
 from spforge.ratings.player_performance_predictor import (
@@ -17,6 +27,9 @@ from spforge.ratings.player_performance_predictor import (
 )
 from spforge.ratings.utils import POLARS_2
 from spforge.saved_state import Derived, FromDefault
+
+MATCH_CONTRIBUTION_TO_SUM_VALUE = 1
+EXPECTED_MEAN_CONFIDENCE_SUM = 30
 
 
 def required_update_multiplier(value: float | None, name: str) -> float:
@@ -52,8 +65,11 @@ class RatingGenerator(FeatureGenerator):
     def __init__(
         self,
         performance_column: str,
+        performance_weights: list[ColumnWeight | dict[str, float]] | None,
         column_names: ColumnNames,
         features_out: list[str] | None,
+        performance_manager: PerformanceManager | None,
+        auto_scale_performance: bool,
         performance_predictor: Literal[
             "difference", "mean", "ignore_opponent", "linear_difference"
         ],
@@ -86,6 +102,7 @@ class RatingGenerator(FeatureGenerator):
         super().__init__(features_out=_features_out)
 
         self.performance_predictor = performance_predictor
+        self.performance_weights = performance_weights
 
         self.confidence_max_days = confidence_max_days
 
@@ -116,10 +133,22 @@ class RatingGenerator(FeatureGenerator):
             raise TypeError(
                 f"{type(self).__name__} got unexpected keyword arguments {unknown_kwargs}"
             )
-        # The subclass builds the performance predictor from these keyword
-        # arguments and its own coefficients (fit_features need them).
+        performance_predictor_params = {
+            k: v for k, v in kwargs.items() if k in init_params and k != "performance_predictor"
+        }
+        self._performance_predictor = create_performance_predictor(
+            performance_predictor, **performance_predictor_params
+        )
 
+        self.auto_scale_performance = bool(auto_scale_performance)
+        self.performance_manager = performance_manager
         self.performance_column = performance_column
+        self.performance_manager = self._create_performance_manager()
+        self.performance_column = (
+            self.performance_manager.performance_column
+            if self.performance_manager
+            else self.performance_column
+        )
         self.column_names = column_names
         self.kwargs = kwargs
 
@@ -167,6 +196,85 @@ class RatingGenerator(FeatureGenerator):
         # pandas / other backend — convert to polars
         return nw.from_native(native).to_polars().to_native()
 
+    @to_polars
+    @nw.narwhalify
+    def _fit_transform(
+        self,
+        df: IntoFrameT,
+        column_names: ColumnNames | None = None,
+    ) -> DataFrame | IntoFrameT:
+        pl_df = self._as_polars(df)
+        df = nw.from_native(pl_df)
+
+        if not self.performance_manager:
+            assert self.performance_column in df.columns, (
+                f"{self.performance_column} not in df. If performance_weights are not set, "
+                "performance_column must exist in dataframe"
+            )
+
+        self.column_names = column_names if column_names else self.column_names
+
+        if self.column_names.league:
+            self.league_identifier = LeagueIdentifer2(column_names=self.column_names)
+
+        if self.performance_manager and self.performance_manager:
+            ori_perf_values = df[self.performance_manager.ori_performance_column].to_list()
+            df = nw.from_native(self.performance_manager.fit_transform(df))
+            assert df[self.performance_manager.ori_performance_column].to_list() == ori_perf_values
+
+        perf = df[self.performance_column]
+        # Filter to finite values for validation (NaN/inf are treated as missing data)
+        finite_perf = perf.filter(perf.is_finite())
+        if len(finite_perf) > 0:
+            if finite_perf.max() > 1.02 or finite_perf.min() < -0.02:
+                raise ValueError(
+                    f"Max {self.performance_column} must be less than than 1.02 and min value larger than -0.02. "
+                    "Either transform it manually or set auto_scale_performance to True"
+                )
+
+            # Use weighted mean when weighted quantile scaling is active
+            # because the weighted mean is what's calibrated to 0.5
+            if (
+                self.performance_manager
+                and self.performance_manager._using_quantile_scaler
+                and self.performance_manager.quantile_weight_column
+                and self.performance_manager.quantile_weight_column in df.columns
+            ):
+                weights = df[self.performance_manager.quantile_weight_column]
+                valid_mask = perf.is_finite() & weights.is_finite() & (weights > 0)
+                if valid_mask.sum() > 0:
+                    perf_values = perf.filter(valid_mask).to_numpy()
+                    weight_values = weights.filter(valid_mask).to_numpy()
+                    mean_val = float(np.average(perf_values, weights=weight_values))
+                else:
+                    mean_val = float(finite_perf.mean())
+            else:
+                mean_val = float(finite_perf.mean())
+
+            if getattr(self._performance_predictor, "requires_centered_target_mean", True) and (
+                mean_val < 0.42 or mean_val > 0.58
+            ):
+                raise ValueError(
+                    f"Mean {self.performance_column} must be between 0.42 and 0.58. "
+                    "Either transform it manually or set auto_scale_performance to True"
+                )
+
+        pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
+        result = self._historical_transform(pl_df)
+        return result
+
+    @to_polars
+    @nw.narwhalify
+    def _transform_future(self, df: IntoFrameT) -> IntoFrameT:
+        """
+        Called only for future fixtures:
+        - use existing ratings to compute pre-match ratings/features
+        - do NOT update ratings
+        """
+        pl_df = self._as_polars(df)
+        result = self._future_transform(pl_df)
+        return result
+
     @abstractmethod
     def _future_transform(self, df: pl.DataFrame):
         pass
@@ -174,6 +282,49 @@ class RatingGenerator(FeatureGenerator):
     @abstractmethod
     def _historical_transform(self, df: pl.DataFrame):
         pass
+
+    def _create_performance_manager(self) -> PerformanceManager | None:
+        if self.performance_manager:
+            if (
+                self.performance_column
+                and self.performance_column != self.performance_manager.performance_column
+            ):
+                self.performance_manager.performance_column = self.performance_column
+                logging.info(f"Renamed performance column to performance_{self.performance_column}")
+            elif not self.performance_column:
+                self.performance_column = self.performance_manager.performance_column
+            return self.performance_manager
+
+        if self.performance_weights:
+            if isinstance(self.performance_weights[0], dict):
+                # Map 'col' to 'name' for backward compatibility
+                converted_weights = []
+                for weight in self.performance_weights:
+                    weight_dict = dict(weight)
+                    if "col" in weight_dict and "name" not in weight_dict:
+                        weight_dict["name"] = weight_dict.pop("col")
+                    converted_weights.append(ColumnWeight(**weight_dict))
+                self.performance_weights = converted_weights
+            return PerformanceWeightsManager(
+                weights=self.performance_weights,
+                performance_column=self.performance_column,
+            )
+
+        if self.auto_scale_performance and not self.performance_manager:
+            assert self.performance_column, (
+                "performance_column must be set if auto_scale_performance is True"
+            )
+            if not self.performance_weights:
+                return PerformanceManager(
+                    features=[self.performance_column],
+                    performance_column=self.performance_column,
+                )
+            return PerformanceWeightsManager(
+                weights=self.performance_weights,
+                performance_column=self.performance_column,
+            )
+
+        return None
 
     def _add_day_number(
         self,
@@ -246,3 +397,33 @@ class RatingGenerator(FeatureGenerator):
         day_number = (start_as_int - ref_int + offset).fill_null(offset)
 
         return df.with_columns(day_number.alias(out_col))
+
+    def _applied_multiplier(self, state: RatingState, base_multiplier: float) -> float:
+        min_mult = base_multiplier * self.min_rating_change_multiplier_ratio
+        conf_mult = base_multiplier * (
+            (EXPECTED_MEAN_CONFIDENCE_SUM - state.confidence_sum) / self.confidence_value_denom + 1
+        )
+        applied = (
+            conf_mult * self.confidence_weight + (1 - self.confidence_weight) * base_multiplier
+        )
+        return max(float(min_mult), float(applied))
+
+    def _post_match_confidence_sum(
+        self, state: RatingState, day_number: int, participation_weight: float
+    ) -> float:
+        days_ago = (
+            0.0
+            if state.last_match_day_number is None
+            else float(day_number - state.last_match_day_number)
+        )
+        val = (
+            -min(days_ago, self.confidence_max_days) * self.confidence_days_ago_multiplier
+            + state.confidence_sum
+            + MATCH_CONTRIBUTION_TO_SUM_VALUE * participation_weight
+        )
+        return max(0.0, min(float(val), self.confidence_max_sum))
+
+    def _calculate_days_ago_since_last_match(self, last_match_day_number, day_number: int) -> float:
+        if last_match_day_number is None:
+            return 0.0
+        return float(day_number - last_match_day_number)

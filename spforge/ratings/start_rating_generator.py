@@ -1,10 +1,22 @@
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
+from spforge.data_structures import (
+    MatchPlayer,
+    PlayerRatingChange,
+    PreMatchPlayerRating,
+)
 from spforge.saved_state import RestoresInitParameters
 
 DEFAULT_START_RATING = 1000
+
+
+@dataclass
+class LeaguePlayerRatings:
+    league: str
+    ratings: list[float]
 
 
 class StartRatingGenerator(RestoresInitParameters):
@@ -52,6 +64,10 @@ class StartRatingGenerator(RestoresInitParameters):
         self._league_to_player_index: dict[str, dict[str, int]] = {}
         self._start_rating_cache: dict[tuple[str, int], float] = {}
 
+    @property
+    def fallback_league_rating(self) -> float:
+        return float(self.default_start_rating)
+
     def reset(self):
         self._league_to_last_day_number = {}
         self._league_to_player_ids = {}
@@ -92,6 +108,55 @@ class StartRatingGenerator(RestoresInitParameters):
             else:
                 self.population_first_days[league] = latest_day
         self._start_rating_cache = {}
+
+    def generate_rating_value(
+        self,
+        day_number: int,
+        match_player: MatchPlayer,
+        team_pre_match_player_ratings: list[PreMatchPlayerRating],
+    ) -> float:
+        league = match_player.league
+
+        if league not in self._league_to_player_ids:
+            self._league_to_player_ids[league] = []
+            self._league_to_last_day_number[league] = []
+            self._league_to_player_index[league] = {}
+
+        if league not in self._league_player_ratings:
+            self._league_player_ratings[league] = []
+
+        existing_team_rating = None
+        if self.team_weight > 0:
+            tot_player_game_count = sum([p.games_played for p in team_pre_match_player_ratings])
+            if tot_player_game_count >= self.min_match_count_team_rating:
+                sum_team_rating = sum(
+                    player.rating_value * player.match_performance.projected_participation_weight
+                    for player in team_pre_match_player_ratings
+                )
+
+                sum_participation_weight = sum(
+                    player.match_performance.projected_participation_weight
+                    for player in team_pre_match_player_ratings
+                )
+
+                existing_team_rating = (
+                    sum_team_rating / sum_participation_weight
+                    if sum_participation_weight > 0
+                    else 0
+                )
+
+        if existing_team_rating is None:
+            team_weight = 0
+            adjusted_team_start_rating = 0
+        else:
+            team_weight = self.team_weight
+
+            adjusted_team_start_rating = existing_team_rating - self.team_rating_subtract
+        start_rating_league = self._calculate_start_rating_value(
+            match_day_number=day_number,
+            league=league,
+        )
+        return start_rating_league * (1 - team_weight) + team_weight * adjusted_team_start_rating
 
     def _calculate_start_rating_value(
         self,
@@ -153,6 +218,15 @@ class StartRatingGenerator(RestoresInitParameters):
     def _start_rating_value_for_above_threshold(self, player_ratings: list) -> float:
         percentile = np.percentile(player_ratings, self.league_quantile * 100)
         return float(percentile)
+
+    def update_players_to_leagues(self, rating_change: PlayerRatingChange):
+        self.update_player_rating(
+            player_id=rating_change.id,
+            league=rating_change.league,
+            day_number=rating_change.day_number,
+            pre_match_rating_value=rating_change.pre_match_rating_value,
+            rating_change_value=rating_change.rating_change_value,
+        )
 
     def update_player_rating(
         self,
@@ -216,3 +290,7 @@ class StartRatingGenerator(RestoresInitParameters):
         keys_to_remove = [key for key in self._start_rating_cache if key[0] == league]
         for key in keys_to_remove:
             del self._start_rating_cache[key]
+
+    @property
+    def league_player_ratings(self) -> dict[str, list]:
+        return self._league_player_ratings

@@ -18,6 +18,7 @@ from spforge.scorer import (
     SklearnScorer,
     apply_filters,
 )
+from spforge.scorer._score import PWMSE, ThresholdEventScorer
 
 
 # Helper function to create dataframe based on type
@@ -110,6 +111,238 @@ def test_apply_filters_datetime_string(df_type):
     filters = [Filter(column_name="date_col", value="2024-01-02", operator=Operator.EQUALS)]
     result = apply_filters(df, filters)
     assert result["value"].to_list() == [2]
+
+
+# ============================================================================
+# C. PWMSE Tests
+# ============================================================================
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_pwmse_basic_calculation(df_type):
+    """PWMSE basic calculation with labels"""
+    df = create_dataframe(
+        df_type, {"pred": [[0.1, 0.9], [0.5, 0.5], [0.8, 0.2]], "target": [0, 1, 0]}
+    )
+    scorer = PWMSE(pred_column="pred", target="target", labels=[0, 1])
+    score = scorer.score(df)
+    assert isinstance(score, float)
+    assert score >= 0
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_pwmse_filters_null_targets(df_type):
+    """PWMSE filters out null targets"""
+    df = create_dataframe(
+        df_type, {"pred": [[0.1, 0.9], [0.5, 0.5], [0.8, 0.2]], "target": [0, None, 1]}
+    )
+    scorer = PWMSE(pred_column="pred", target="target", labels=[0, 1])
+    score = scorer.score(df)
+    filtered = create_dataframe(df_type, {"pred": [[0.1, 0.9], [0.8, 0.2]], "target": [0, 1]})
+    assert score == pytest.approx(scorer.score(filtered))
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_pwmse_compare_to_naive(df_type):
+    """PWMSE compares against naive empirical distribution."""
+    df = create_dataframe(
+        df_type,
+        {
+            "pred": [[0.8, 0.2], [0.2, 0.8], [0.7, 0.3], [0.1, 0.9]],
+            "target": [0, 1, 0, 1],
+        },
+    )
+    scorer = PWMSE(pred_column="pred", target="target", labels=[0, 1], compare_to_naive=True)
+    score = scorer.score(df)
+
+    labels = np.asarray([0, 1], dtype=np.float64)
+    targets = np.asarray([0, 1, 0, 1], dtype=np.float64)
+    preds = np.asarray(df["pred"].to_list(), dtype=np.float64)
+    diffs_sqd = (labels[None, :] - targets[:, None]) ** 2
+    actual = float((diffs_sqd * preds).sum(axis=1).mean())
+    naive_probs = np.asarray([0.5, 0.5], dtype=np.float64)
+    naive_preds = np.tile(naive_probs, (len(targets), 1))
+    naive = float((diffs_sqd * naive_preds).sum(axis=1).mean())
+    expected = naive - actual
+    assert abs(score - expected) < 1e-10
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_pwmse_compare_to_naive_granularity(df_type):
+    """PWMSE compares against per-group naive distribution."""
+    df = create_dataframe(
+        df_type,
+        {
+            "team": ["A", "A", "A", "B", "B", "B"],
+            "pred": [
+                [0.9, 0.1],
+                [0.8, 0.2],
+                [0.3, 0.7],
+                [0.7, 0.3],
+                [0.4, 0.6],
+                [0.2, 0.8],
+            ],
+            "target": [0, 0, 1, 0, 1, 1],
+        },
+    )
+    scorer = PWMSE(
+        pred_column="pred",
+        target="target",
+        labels=[0, 1],
+        compare_to_naive=True,
+        naive_granularity=["team"],
+    )
+    score = scorer.score(df)
+
+    labels = np.asarray([0, 1], dtype=np.float64)
+    targets = np.asarray([0, 0, 1, 0, 1, 1], dtype=np.float64)
+    preds = np.asarray(df["pred"].to_list(), dtype=np.float64)
+    diffs_sqd = (labels[None, :] - targets[:, None]) ** 2
+    actual = float((diffs_sqd * preds).sum(axis=1).mean())
+    naive_probs = np.asarray(
+        [
+            [2 / 3, 1 / 3],
+            [2 / 3, 1 / 3],
+            [2 / 3, 1 / 3],
+            [1 / 3, 2 / 3],
+            [1 / 3, 2 / 3],
+            [1 / 3, 2 / 3],
+        ],
+        dtype=np.float64,
+    )
+    naive = float((diffs_sqd * naive_probs).sum(axis=1).mean())
+    expected = naive - actual
+    assert abs(score - expected) < 1e-10
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_pwmse__evaluation_labels_slices_predictions(df_type):
+    """PWMSE with evaluation_labels should only score on specified labels."""
+    # Predictions have 5 labels: [-2, -1, 0, 1, 2]
+    # But we only want to evaluate on inner labels: [-1, 0, 1]
+    df = create_dataframe(
+        df_type,
+        {
+            "pred": [
+                [0.1, 0.2, 0.4, 0.2, 0.1],  # Full distribution over 5 labels
+                [0.05, 0.15, 0.5, 0.2, 0.1],
+            ],
+            "target": [0, 1],
+        },
+    )
+
+    # Score with all labels
+    scorer_full = PWMSE(pred_column="pred", target="target", labels=[-2, -1, 0, 1, 2])
+    score_full = scorer_full.score(df)
+
+    # Score with evaluation_labels excluding boundaries
+    scorer_eval = PWMSE(
+        pred_column="pred",
+        target="target",
+        labels=[-2, -1, 0, 1, 2],
+        evaluation_labels=[-1, 0, 1],
+    )
+    score_eval = scorer_eval.score(df)
+
+    # Scores should be different because evaluation_labels excludes boundary penalties
+    assert score_full != score_eval
+
+    # Manual calculation for evaluation_labels case:
+    # Slice predictions to indices 1, 2, 3 (corresponding to labels -1, 0, 1)
+    # Then renormalize
+    preds_full = np.array([[0.1, 0.2, 0.4, 0.2, 0.1], [0.05, 0.15, 0.5, 0.2, 0.1]])
+    preds_sliced = preds_full[:, 1:4]  # [-1, 0, 1]
+    preds_renorm = preds_sliced / preds_sliced.sum(axis=1, keepdims=True)
+
+    eval_labels = np.array([-1, 0, 1], dtype=np.float64)
+    targets = np.array([0, 1], dtype=np.float64)
+    diffs_sqd = (eval_labels[None, :] - targets[:, None]) ** 2
+    expected = float((diffs_sqd * preds_renorm).sum(axis=1).mean())
+
+    assert abs(score_eval - expected) < 1e-10
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_pwmse__evaluation_labels_with_compare_to_naive(df_type):
+    """PWMSE evaluation_labels should also affect naive baseline calculation."""
+    df = create_dataframe(
+        df_type,
+        {
+            "pred": [
+                [0.1, 0.2, 0.4, 0.2, 0.1],
+                [0.1, 0.2, 0.4, 0.2, 0.1],
+                [0.1, 0.2, 0.4, 0.2, 0.1],
+                [0.1, 0.2, 0.4, 0.2, 0.1],
+            ],
+            "target": [-1, 0, 0, 1],  # Targets within evaluation range
+        },
+    )
+
+    scorer = PWMSE(
+        pred_column="pred",
+        target="target",
+        labels=[-2, -1, 0, 1, 2],
+        evaluation_labels=[-1, 0, 1],
+        compare_to_naive=True,
+    )
+    score = scorer.score(df)
+
+    # Naive should be computed using only evaluation_labels
+    # With targets [-1, 0, 0, 1], naive probs are [1/4, 2/4, 1/4] for labels [-1, 0, 1]
+    eval_labels = np.array([-1, 0, 1], dtype=np.float64)
+    targets = np.array([-1, 0, 0, 1], dtype=np.float64)
+
+    # Model predictions sliced and renormalized
+    preds_full = np.array([[0.1, 0.2, 0.4, 0.2, 0.1]] * 4)
+    preds_sliced = preds_full[:, 1:4]
+    preds_renorm = preds_sliced / preds_sliced.sum(axis=1, keepdims=True)
+
+    diffs_sqd = (eval_labels[None, :] - targets[:, None]) ** 2
+    model_score = float((diffs_sqd * preds_renorm).sum(axis=1).mean())
+
+    # Naive predictions for evaluation_labels only
+    naive_probs = np.array([0.25, 0.5, 0.25])  # Based on target distribution
+    naive_preds = np.tile(naive_probs, (4, 1))
+    naive_score = float((diffs_sqd * naive_preds).sum(axis=1).mean())
+
+    expected = naive_score - model_score
+    assert abs(score - expected) < 1e-10
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_pwmse__evaluation_labels_filters_targets_outside_range(df_type):
+    """PWMSE should filter out targets outside evaluation_labels range."""
+    df = create_dataframe(
+        df_type,
+        {
+            "pred": [
+                [0.1, 0.2, 0.4, 0.2, 0.1],
+                [0.1, 0.2, 0.4, 0.2, 0.1],
+                [0.1, 0.2, 0.4, 0.2, 0.1],
+            ],
+            "target": [-2, 0, 2],  # -2 and 2 are outside evaluation range [-1, 0, 1]
+        },
+    )
+
+    scorer = PWMSE(
+        pred_column="pred",
+        target="target",
+        labels=[-2, -1, 0, 1, 2],
+        evaluation_labels=[-1, 0, 1],
+    )
+    score = scorer.score(df)
+
+    # Should only use the row with target=0
+    preds_full = np.array([[0.1, 0.2, 0.4, 0.2, 0.1]])
+    preds_sliced = preds_full[:, 1:4]
+    preds_renorm = preds_sliced / preds_sliced.sum(axis=1, keepdims=True)
+
+    eval_labels = np.array([-1, 0, 1], dtype=np.float64)
+    targets = np.array([0], dtype=np.float64)
+    diffs_sqd = (eval_labels[None, :] - targets[:, None]) ** 2
+    expected = float((diffs_sqd * preds_renorm).sum(axis=1).mean())
+
+    assert abs(score - expected) < 1e-10
 
 
 # ============================================================================
@@ -861,6 +1094,163 @@ def _clip01(p, eps=1e-15):
     return np.clip(p, eps, 1.0 - eps)
 
 
+def test_threshold_event_score_logloss_basic_ge_ceil():
+    df = pd.DataFrame(
+        {
+            "dist": [
+                [0.10, 0.20, 0.30, 0.40],
+                [0.60, 0.10, 0.10, 0.20],
+                [0.00, 0.50, 0.25, 0.25],
+            ],
+            "ydstogo": [2.0, 2.0, 3.0],
+            "yards_gained": [2.0, 1.0, 4.0],
+        }
+    )
+
+    scorer = ThresholdEventScorer(
+        dist_column="dist",
+        threshold_column="ydstogo",
+        outcome_column="yards_gained",
+        comparator=Operator.GREATER_THAN_OR_EQUALS,
+        threshold_rounding="ceil",
+    )
+
+    got = scorer.score(df)
+
+    thr = np.array([_thr_int(x, "ceil") for x in df["ydstogo"]], dtype=int)
+    y = np.array(
+        [_y_event(o, t, ">=") for o, t in zip(df["yards_gained"].to_numpy(), thr, strict=False)],
+        dtype=float,
+    )
+    p = np.array(
+        [
+            _p_event_from_dist(d, t, labels=None, comparator=">=")
+            for d, t in zip(df["dist"], thr, strict=False)
+        ],
+        dtype=float,
+    )
+
+    expected = float(log_loss(y, _clip01(p), labels=[0.0, 1.0]))
+    assert got == pytest.approx(expected, rel=0, abs=1e-12)
+
+
+def test_threshold_event_score_logloss_less_than_comparator():
+    df = pd.DataFrame(
+        {
+            "dist": [
+                [0.25, 0.25, 0.25, 0.25],
+                [0.10, 0.10, 0.10, 0.70],
+            ],
+            "thr": [2.0, 3.0],
+            "out": [1.0, 3.0],
+        }
+    )
+
+    scorer = ThresholdEventScorer(
+        dist_column="dist",
+        threshold_column="thr",
+        outcome_column="out",
+        comparator=Operator.LESS_THAN,
+        threshold_rounding="ceil",
+    )
+
+    got = scorer.score(df)
+
+    thr = np.array([_thr_int(x, "ceil") for x in df["thr"]], dtype=int)
+    y = np.array(
+        [_y_event(o, t, "<") for o, t in zip(df["out"].to_numpy(), thr, strict=False)], dtype=float
+    )
+    p = np.array(
+        [
+            _p_event_from_dist(d, t, labels=None, comparator="<")
+            for d, t in zip(df["dist"], thr, strict=False)
+        ],
+        dtype=float,
+    )
+
+    expected = float(log_loss(y, _clip01(p), labels=[0.0, 1.0]))
+    assert got == pytest.approx(expected, rel=0, abs=1e-12)
+
+
+def test_threshold_event_score_compare_to_naive():
+    """ThresholdEventScorer compares against naive empirical distribution."""
+    df = pd.DataFrame(
+        {
+            "dist": [
+                [0.7, 0.2, 0.1],
+                [0.1, 0.7, 0.2],
+                [0.2, 0.3, 0.5],
+                [0.3, 0.4, 0.3],
+            ],
+            "line": [1.0, 1.0, 1.0, 1.0],
+            "outcome": [0, 1, 2, 1],
+        }
+    )
+    scorer = ThresholdEventScorer(
+        dist_column="dist",
+        threshold_column="line",
+        outcome_column="outcome",
+        compare_to_naive=True,
+    )
+    score = scorer.score(df)
+
+    naive_probs = [0.25, 0.5, 0.25]
+    naive_df = df.copy()
+    naive_df["dist"] = [naive_probs] * len(naive_df)
+    baseline = ThresholdEventScorer(
+        dist_column="dist",
+        threshold_column="line",
+        outcome_column="outcome",
+    )
+    expected = baseline.score(naive_df) - baseline.score(df)
+    assert abs(score - expected) < 1e-10
+
+
+def test_threshold_event_score_compare_to_naive_granularity():
+    """ThresholdEventScorer compares against per-group naive distribution."""
+    df = pd.DataFrame(
+        {
+            "team": ["A", "A", "A", "B", "B", "B"],
+            "dist": [
+                [0.7, 0.2, 0.1],
+                [0.1, 0.7, 0.2],
+                [0.2, 0.3, 0.5],
+                [0.6, 0.3, 0.1],
+                [0.3, 0.4, 0.3],
+                [0.2, 0.6, 0.2],
+            ],
+            "line": [1.0] * 6,
+            "outcome": [0, 1, 1, 0, 0, 1],
+        }
+    )
+    scorer = ThresholdEventScorer(
+        dist_column="dist",
+        threshold_column="line",
+        outcome_column="outcome",
+        compare_to_naive=True,
+        naive_granularity=["team"],
+    )
+    score = scorer.score(df)
+
+    naive_probs = [
+        [1 / 3, 2 / 3, 0.0],
+        [1 / 3, 2 / 3, 0.0],
+        [1 / 3, 2 / 3, 0.0],
+        [2 / 3, 1 / 3, 0.0],
+        [2 / 3, 1 / 3, 0.0],
+        [2 / 3, 1 / 3, 0.0],
+    ]
+    naive_df = df.copy()
+    naive_df["dist"] = naive_probs
+    baseline = ThresholdEventScorer(
+        dist_column="dist",
+        threshold_column="line",
+        outcome_column="outcome",
+    )
+    expected = baseline.score(naive_df) - baseline.score(df)
+    assert abs(score - expected) < 1e-10
+
+
 # ============================================================================
 # NaN Handling Tests for All Scorers
 # ============================================================================
@@ -1105,6 +1495,145 @@ def test_sklearn_scorer__accepts_ndarray_predictions_with_granularity(df_type):
     assert len(result) == 2
 
 
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_pwmse__accepts_ndarray_predictions(df_type):
+    """PWMSE should accept np.ndarray predictions"""
+    df = create_dataframe(
+        df_type,
+        {
+            "pred": [np.array([0.1, 0.9]), np.array([0.5, 0.5]), np.array([0.8, 0.2])],
+            "target": [0, 1, 0],
+        },
+    )
+    scorer = PWMSE(pred_column="pred", target="target", labels=[0, 1])
+    score = scorer.score(df)
+    assert isinstance(score, float)
+    assert score >= 0
+
+
+# ============================================================================
+# ThresholdEventScorer with granularity and compare_to_naive Tests
+# ============================================================================
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_threshold_event_scorer__granularity_with_compare_to_naive(df_type):
+    """ThresholdEventScorer fails when combining compare_to_naive with granularity.
+
+    Bug: When granularity is set, binary_scorer.score() returns a dict, but
+    the naive comparison tries to do dict - dict which fails with:
+    'unsupported operand type(s) for -: 'dict' and 'dict''
+    """
+    df = create_dataframe(
+        df_type,
+        {
+            "qtr": [1, 1, 1, 2, 2, 2],
+            "dist": [
+                [0.1, 0.2, 0.3, 0.4],
+                [0.2, 0.3, 0.3, 0.2],
+                [0.3, 0.4, 0.2, 0.1],
+                [0.4, 0.3, 0.2, 0.1],
+                [0.1, 0.1, 0.4, 0.4],
+                [0.2, 0.2, 0.3, 0.3],
+            ],
+            "ydstogo": [2.0, 3.0, 1.0, 2.0, 1.0, 3.0],
+            "rush_yards": [3, 2, 0, 1, 2, 4],
+        },
+    )
+
+    scorer = ThresholdEventScorer(
+        dist_column="dist",
+        threshold_column="ydstogo",
+        outcome_column="rush_yards",
+        labels=[0, 1, 2, 3],
+        compare_to_naive=True,
+        granularity=["qtr"],
+    )
+
+    result = scorer.score(df)
+
+    assert isinstance(result, dict)
+    assert len(result) == 2
+    assert (1,) in result
+    assert (2,) in result
+    assert all(isinstance(v, float) for v in result.values())
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_threshold_event_scorer__granularity_with_compare_to_naive_and_naive_granularity(df_type):
+    """ThresholdEventScorer with both granularity and naive_granularity."""
+    df = create_dataframe(
+        df_type,
+        {
+            "qtr": [1, 1, 1, 2, 2, 2],
+            "team": ["A", "A", "B", "A", "B", "B"],
+            "dist": [
+                [0.1, 0.2, 0.3, 0.4],
+                [0.2, 0.3, 0.3, 0.2],
+                [0.3, 0.4, 0.2, 0.1],
+                [0.4, 0.3, 0.2, 0.1],
+                [0.1, 0.1, 0.4, 0.4],
+                [0.2, 0.2, 0.3, 0.3],
+            ],
+            "ydstogo": [2.0, 3.0, 1.0, 2.0, 1.0, 3.0],
+            "rush_yards": [3, 2, 0, 1, 2, 4],
+        },
+    )
+
+    scorer = ThresholdEventScorer(
+        dist_column="dist",
+        threshold_column="ydstogo",
+        outcome_column="rush_yards",
+        labels=[0, 1, 2, 3],
+        compare_to_naive=True,
+        naive_granularity=["team"],
+        granularity=["qtr"],
+    )
+
+    result = scorer.score(df)
+
+    assert isinstance(result, dict)
+    assert len(result) == 2
+    assert (1,) in result
+    assert (2,) in result
+    assert all(isinstance(v, float) for v in result.values())
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_threshold_event_scorer__multi_column_granularity_with_compare_to_naive(df_type):
+    """ThresholdEventScorer with multi-column granularity and compare_to_naive."""
+    df = create_dataframe(
+        df_type,
+        {
+            "qtr": [1, 1, 2, 2],
+            "half": [1, 1, 2, 2],
+            "dist": [
+                [0.1, 0.2, 0.3, 0.4],
+                [0.2, 0.3, 0.3, 0.2],
+                [0.4, 0.3, 0.2, 0.1],
+                [0.1, 0.1, 0.4, 0.4],
+            ],
+            "ydstogo": [2.0, 3.0, 2.0, 1.0],
+            "rush_yards": [3, 2, 1, 2],
+        },
+    )
+
+    scorer = ThresholdEventScorer(
+        dist_column="dist",
+        threshold_column="ydstogo",
+        outcome_column="rush_yards",
+        labels=[0, 1, 2, 3],
+        compare_to_naive=True,
+        granularity=["qtr", "half"],
+    )
+
+    result = scorer.score(df)
+
+    assert isinstance(result, dict)
+    assert len(result) == 2
+    assert all(isinstance(v, float) for v in result.values())
+
+
 SCORER_VALIDATION_CASES = [
     pytest.param(
         lambda: MeanBiasScorer(
@@ -1118,6 +1647,19 @@ SCORER_VALIDATION_CASES = [
             }
         ),
         id="mean_bias",
+    ),
+    pytest.param(
+        lambda: PWMSE(
+            pred_column="pred", target="target", labels=[0, 1], validation_column="is_validation"
+        ),
+        lambda: pd.DataFrame(
+            {
+                "pred": [[0.7, 0.3], [0.4, 0.6]],
+                "target": [0, 1],
+                "is_validation": [True, False],
+            }
+        ),
+        id="pwmse",
     ),
     pytest.param(
         lambda: SklearnScorer(
@@ -1148,6 +1690,24 @@ SCORER_VALIDATION_CASES = [
         ),
         id="ordinal_loss",
     ),
+    pytest.param(
+        lambda: ThresholdEventScorer(
+            dist_column="dist",
+            threshold_column="threshold",
+            outcome_column="outcome",
+            comparator=Operator.GREATER_THAN_OR_EQUALS,
+            validation_column="is_validation",
+        ),
+        lambda: pd.DataFrame(
+            {
+                "dist": [[0.2, 0.8], [0.6, 0.4], [0.3, 0.7]],
+                "threshold": [0.5, 0.2, 0.3],
+                "outcome": [1, 0, 1],
+                "is_validation": [True, True, False],
+            }
+        ),
+        id="threshold_event",
+    ),
 ]
 
 
@@ -1159,6 +1719,150 @@ def test_scorers_respect_validation_column(scorer_factory, df_factory):
     score_all = scorer_factory().score(df)
     score_valid = scorer_factory().score(df_valid)
     assert score_all == score_valid
+
+
+# ============================================================================
+# PWMSE evaluation_labels Extension Tests
+# ============================================================================
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_pwmse__evaluation_labels_extends_predictions(df_type):
+    """PWMSE with evaluation_labels as superset extends predictions with small probs."""
+    df = create_dataframe(
+        df_type,
+        {
+            "pred": [
+                [0.3, 0.5, 0.2],
+                [0.2, 0.6, 0.2],
+            ],
+            "target": [0, 1],
+        },
+    )
+
+    scorer = PWMSE(
+        pred_column="pred",
+        target="target",
+        labels=[0, 1, 2],
+        evaluation_labels=[-1, 0, 1, 2, 3],
+    )
+    score = scorer.score(df)
+
+    n_eval_labels = 5
+    eps = 1e-5
+    preds_original = np.array([[0.3, 0.5, 0.2], [0.2, 0.6, 0.2]])
+    extended = np.full((2, n_eval_labels), eps, dtype=np.float64)
+    extended[:, 1] = preds_original[:, 0]
+    extended[:, 2] = preds_original[:, 1]
+    extended[:, 3] = preds_original[:, 2]
+    row_sums = extended.sum(axis=1, keepdims=True)
+    preds_renorm = extended / row_sums
+
+    eval_labels = np.array([-1, 0, 1, 2, 3], dtype=np.float64)
+    targets = np.array([0, 1], dtype=np.float64)
+    diffs_sqd = (eval_labels[None, :] - targets[:, None]) ** 2
+    expected = float((diffs_sqd * preds_renorm).sum(axis=1).mean())
+
+    assert abs(score - expected) < 1e-10
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_pwmse__evaluation_labels_exact_match(df_type):
+    """PWMSE with evaluation_labels identical to labels (no-op)."""
+    df = create_dataframe(
+        df_type,
+        {
+            "pred": [
+                [0.3, 0.5, 0.2],
+                [0.2, 0.6, 0.2],
+            ],
+            "target": [0, 1],
+        },
+    )
+
+    scorer_with_eval = PWMSE(
+        pred_column="pred",
+        target="target",
+        labels=[0, 1, 2],
+        evaluation_labels=[0, 1, 2],
+    )
+    scorer_without_eval = PWMSE(
+        pred_column="pred",
+        target="target",
+        labels=[0, 1, 2],
+    )
+
+    score_with = scorer_with_eval.score(df)
+    score_without = scorer_without_eval.score(df)
+
+    assert abs(score_with - score_without) < 1e-10
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_pwmse__evaluation_labels_partial_overlap_raises(df_type):
+    """PWMSE with partial overlap between labels and evaluation_labels raises."""
+    with pytest.raises(ValueError, match="evaluation_labels must be a subset or superset"):
+        PWMSE(
+            pred_column="pred",
+            target="target",
+            labels=[0, 1, 2],
+            evaluation_labels=[1, 2, 3],
+        )
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame, pd.DataFrame])
+def test_pwmse__evaluation_labels_extends_with_compare_to_naive(df_type):
+    """PWMSE extension mode works correctly with compare_to_naive."""
+    df = create_dataframe(
+        df_type,
+        {
+            "pred": [
+                [0.8, 0.15, 0.05],
+                [0.1, 0.7, 0.2],
+                [0.05, 0.15, 0.8],
+                [0.3, 0.4, 0.3],
+            ],
+            "target": [0, 1, 2, 1],
+        },
+    )
+
+    scorer = PWMSE(
+        pred_column="pred",
+        target="target",
+        labels=[0, 1, 2],
+        evaluation_labels=[-1, 0, 1, 2, 3],
+        compare_to_naive=True,
+    )
+    score = scorer.score(df)
+
+    n_eval_labels = 5
+    eps = 1e-5
+    preds_original = np.array(
+        [
+            [0.8, 0.15, 0.05],
+            [0.1, 0.7, 0.2],
+            [0.05, 0.15, 0.8],
+            [0.3, 0.4, 0.3],
+        ]
+    )
+    extended = np.full((4, n_eval_labels), eps, dtype=np.float64)
+    extended[:, 1] = preds_original[:, 0]
+    extended[:, 2] = preds_original[:, 1]
+    extended[:, 3] = preds_original[:, 2]
+    row_sums = extended.sum(axis=1, keepdims=True)
+    preds_renorm = extended / row_sums
+
+    eval_labels = np.array([-1, 0, 1, 2, 3], dtype=np.float64)
+    targets = np.array([0, 1, 2, 1], dtype=np.float64)
+    diffs_sqd = (eval_labels[None, :] - targets[:, None]) ** 2
+    model_score = float((diffs_sqd * preds_renorm).sum(axis=1).mean())
+
+    naive_probs = np.array([0.0, 0.25, 0.5, 0.25, 0.0])
+    naive_preds = np.tile(naive_probs, (4, 1))
+    naive_score = float((diffs_sqd * naive_preds).sum(axis=1).mean())
+
+    expected = naive_score - model_score
+    assert abs(score - expected) < 1e-10
 
 
 # ============================================================================
@@ -1274,3 +1978,61 @@ def test_mean_bias_scorer_no_weight_unchanged(df_type):
     score = scorer.score(df)
     # diffs: [1.0, -1.0], mean = 0.0
     assert abs(score - 0.0) < 1e-10
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame])
+def test_pwmse_sample_weight_column(df_type):
+    """PWMSE uses weighted mean over per-row scores when sample_weight_column is set."""
+    df = create_dataframe(
+        df_type,
+        {
+            "pred": [[0.1, 0.9], [0.9, 0.1]],
+            "target": [1, 0],
+            "weight": [3.0, 1.0],
+        },
+    )
+    scorer_unweighted = PWMSE(
+        pred_column="pred",
+        target="target",
+        labels=[0, 1],
+    )
+    scorer_weighted = PWMSE(
+        pred_column="pred",
+        target="target",
+        labels=[0, 1],
+        sample_weight_column="weight",
+    )
+    score_u = scorer_unweighted.score(df)
+    score_w = scorer_weighted.score(df)
+
+    # Per-row: row0 target=1, preds=[0.1,0.9] -> (0-1)^2*0.1 + (1-1)^2*0.9 = 0.1
+    #          row1 target=0, preds=[0.9,0.1] -> (0-0)^2*0.9 + (1-0)^2*0.1 = 0.1
+    # Unweighted: (0.1 + 0.1) / 2 = 0.1
+    # Weighted: (3*0.1 + 1*0.1) / 4 = 0.1 (same here since per-row scores are equal)
+    assert abs(score_u - 0.1) < 1e-10
+    assert abs(score_w - 0.1) < 1e-10
+
+
+@pytest.mark.parametrize("df_type", [pl.DataFrame])
+def test_pwmse_sample_weight_column_affects_result(df_type):
+    """PWMSE: weights shift the score towards heavily-weighted samples."""
+    df = create_dataframe(
+        df_type,
+        {
+            "pred": [[0.0, 1.0], [1.0, 0.0]],
+            "target": [0, 0],
+            "weight": [10.0, 1.0],
+        },
+    )
+    scorer = PWMSE(
+        pred_column="pred",
+        target="target",
+        labels=[0, 1],
+        sample_weight_column="weight",
+    )
+    score = scorer.score(df)
+    # row0: target=0, preds=[0,1] -> (0-0)^2*0 + (1-0)^2*1 = 1.0
+    # row1: target=0, preds=[1,0] -> (0-0)^2*1 + (1-0)^2*0 = 0.0
+    # Weighted: (10*1.0 + 1*0.0) / 11 = 10/11
+    expected = 10.0 / 11.0
+    assert abs(score - expected) < 1e-10

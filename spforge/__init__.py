@@ -3,7 +3,7 @@ from .base_feature_generator import (
     FeatureGenerator as FeatureGenerator,
     StatelessFeatureGenerator as StatelessFeatureGenerator,
 )
-from .data_structures import ColumnNames as ColumnNames
+from .data_structures import ColumnNames as ColumnNames, GameColumnNames as GameColumnNames
 from .feature_fit import (
     FeatureEvidenceCutoffError as FeatureEvidenceCutoffError,
     FeatureFitExecution as FeatureFitExecution,

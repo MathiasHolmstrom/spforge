@@ -64,6 +64,22 @@ def _drop_columns_transformer(X, drop_cols):
     return X[[c for c in X.columns if c not in drop_cols]]
 
 
+class _ColumnSelectorExcluding(BaseEstimator):
+    """Class-based callable for ColumnTransformer selection to ensure picklability."""
+
+    def __init__(self, drop_cols=frozenset()):
+        self.drop_cols = drop_cols
+
+    def __call__(self, X):
+        return [c for c in X.columns if c not in self.drop_cols]
+
+    def fit(self, X, y=None):
+        return self
+
+    def transform(self, X):
+        return X
+
+
 class PreprocessorToDataFrame(BaseEstimator, TransformerMixin):
     def __init__(self, preprocessor: Any):
         self.preprocessor = preprocessor

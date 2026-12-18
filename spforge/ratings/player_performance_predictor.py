@@ -355,6 +355,14 @@ class PerformancePredictor(RestoresInitParameters):
         )
 
     @property
+    def uncentered_defense_intercept(self) -> float:
+        """The intercept of the defense side's predictions on the raw context values."""
+        return self.uncentered_intercept + sum(
+            coefficient * self.defense_center_gaps.get(feature, 0.0)
+            for feature, coefficient in self.coefficients.items()
+        )
+
+    @property
     def coef(self) -> float:
         if len(self.coefficients) != 1:
             raise ValueError("coef is only defined when exactly one coefficient is configured")
@@ -473,96 +481,10 @@ class PerformancePredictor(RestoresInitParameters):
                 "Performance predictor state is missing its fitted finite reference rating; rebuild"
             )
 
-    def resolve_target_model(self, df: Any, target_column: str) -> PerformancePredictor:
-        """Fit the target diagnostics and resolve the target model; no parameter is fitted."""
-        self.validate_state()
-        nw_df = df if hasattr(df, "implementation") else nw.from_native(df)
-        self._fit_target(nw_df, target_column)
-        return self
-
     @threadpool_limits.wrap(limits=1, user_api="blas")
-    def fit(
-        self, df: Any, target_column: str, offset: np.ndarray | None = None
-    ) -> PerformancePredictor:
-        """Fit the free parameters on ``df``.
-
-        ``offset`` (optional, one value per row of ``df``, on the score scale)
-        is a fixed part of each row's score that the intercept and the fitted
-        terms are fitted around: a row's score is offset + intercept + terms.
-        """
+    def fit(self, df: Any, target_column: str) -> PerformancePredictor:
         self.validate_state()
         nw_df = df if hasattr(df, "implementation") else nw.from_native(df)
-        resolved = self._fit_target(nw_df, target_column)
-        if resolved is None:
-            return self
-        y, valid_mask, x_columns, column_fit_features = resolved
-        if offset is not None:
-            offset = np.asarray(offset, dtype=float)
-            if offset.shape != valid_mask.shape:
-                raise ValueError("performance predictor fit offset needs one value per row")
-            offset = offset[valid_mask]
-            if not np.all(np.isfinite(offset)):
-                raise ValueError("performance predictor fit offset must be finite")
-
-        should_fit_parameters = bool(column_fit_features) or (
-            self._target_model_explicit and self.fit_intercept
-        )
-        if not should_fit_parameters:
-            return self
-        fit_mask = self.target_model.fit_mask(y)
-        if not np.any(fit_mask):
-            raise ValueError(
-                f"performance predictor fit has no rows for {self.selected_target_model} target model"
-            )
-        transformed_y = self.target_model.transform(y[fit_mask])
-        row_offset = None if offset is None else offset[fit_mask]
-        if x_columns:
-            x = np.column_stack([values[valid_mask] for values in x_columns])[fit_mask]
-            centers = x.mean(axis=0)
-            if self.keep_held_centers:
-                held_centers = dict(self.feature_centers)
-            self.feature_centers = {
-                feature: float(center)
-                for feature, center in zip(column_fit_features, centers, strict=True)
-            }
-            if self.keep_held_centers:
-                # A term this fit holds keeps its center: coefficient and
-                # center jointly define its share of the score.
-                self.feature_centers = {**held_centers, **self.feature_centers}
-            x = x - centers
-        else:
-            x = np.empty((transformed_y.size, 0))
-        if self.fit_intercept:
-            x = np.column_stack([np.ones(transformed_y.size), x])
-
-        penalty = self.fit_regularization * np.eye(x.shape[1])
-        if self.fit_intercept:
-            penalty[0, 0] = 0.0
-        if self.selected_target_model == "linear":
-            if row_offset is not None:
-                transformed_y = transformed_y - row_offset
-            params = _solve_weighted_least_squares(x, transformed_y, np.ones(x.shape[0]), penalty)
-        else:
-            params = self._fit_on_score_scale(x, y[fit_mask], penalty, row_offset)
-
-        offset_index = 0
-        if self.fit_intercept:
-            self.intercept = float(params[0])
-            offset_index = 1
-        for index, feature in enumerate(column_fit_features):
-            self.coefficients[feature] = float(params[index + offset_index])
-
-        return self
-
-    def _fit_target(
-        self, nw_df: Any, target_column: str
-    ) -> tuple[np.ndarray, np.ndarray, list[np.ndarray], list[str]] | None:
-        """Record the target diagnostics and resolve the target model.
-
-        Returns the finite target rows, their mask over ``nw_df``, the fit
-        feature columns and their names; None when no row has a target and
-        nothing is to be fitted.
-        """
         column_fit_features = [
             feature for feature in self.fit_features if feature not in COMPUTED_PERFORMANCE_FEATURES
         ]
@@ -585,7 +507,7 @@ class PerformancePredictor(RestoresInitParameters):
         y = y[valid_mask]
         if y.size == 0:
             if not self.fit_features:
-                return None
+                return self
             raise ValueError("performance predictor fit has no finite target rows")
 
         diagnostics = PerformanceTargetDiagnostics(
@@ -612,22 +534,63 @@ class PerformancePredictor(RestoresInitParameters):
         else:
             self.selected_target_model = self.target_model.name
         self.sigmoid = self.selected_target_model == "logistic"
-        return y, valid_mask, x_columns, column_fit_features
+
+        should_fit_parameters = bool(column_fit_features) or (
+            self._target_model_explicit and self.fit_intercept
+        )
+        if not should_fit_parameters:
+            return self
+        fit_mask = self.target_model.fit_mask(y)
+        if not np.any(fit_mask):
+            raise ValueError(
+                f"performance predictor fit has no rows for {self.selected_target_model} target model"
+            )
+        transformed_y = self.target_model.transform(y[fit_mask])
+        if x_columns:
+            x = np.column_stack([values[valid_mask] for values in x_columns])[fit_mask]
+            centers = x.mean(axis=0)
+            if self.keep_held_centers:
+                held_centers = dict(self.feature_centers)
+            self.feature_centers = {
+                feature: float(center)
+                for feature, center in zip(column_fit_features, centers, strict=True)
+            }
+            if self.keep_held_centers:
+                # A term this fit holds keeps its center: coefficient and
+                # center jointly define its share of the score.
+                self.feature_centers = {**held_centers, **self.feature_centers}
+            x = x - centers
+        else:
+            x = np.empty((transformed_y.size, 0))
+        if self.fit_intercept:
+            x = np.column_stack([np.ones(transformed_y.size), x])
+
+        penalty = self.fit_regularization * np.eye(x.shape[1])
+        if self.fit_intercept:
+            penalty[0, 0] = 0.0
+        if self.selected_target_model == "linear":
+            params = _solve_weighted_least_squares(x, transformed_y, np.ones(x.shape[0]), penalty)
+        else:
+            params = self._fit_on_score_scale(x, y[fit_mask], penalty)
+
+        offset = 0
+        if self.fit_intercept:
+            self.intercept = float(params[0])
+            offset = 1
+        for index, feature in enumerate(column_fit_features):
+            self.coefficients[feature] = float(params[index + offset])
+
+        return self
 
     def _fit_on_score_scale(
-        self,
-        x: np.ndarray,
-        target: np.ndarray,
-        penalty: np.ndarray,
-        offset: np.ndarray | None = None,
+        self, x: np.ndarray, target: np.ndarray, penalty: np.ndarray
     ) -> np.ndarray:
         """Coefficients whose fitted means match the target (IRLS).
 
         Solves sum(x * (target - mean)) = 0, the likelihood equations of the
         log (Poisson) and logistic (Bernoulli) models. Least squares on the
         transformed target is biased: zeros clipped to a floor drag a log or
-        logit intercept far below the target mean's score. ``offset`` is a
-        fixed per-row part of the score (zero when None).
+        logit intercept far below the target mean's score.
         """
         params = np.zeros(x.shape[1])
         if self.fit_intercept:
@@ -635,14 +598,11 @@ class PerformancePredictor(RestoresInitParameters):
             if self.selected_target_model == "logistic":
                 mean = min(max(mean, 1e-6), 1.0 - 1e-6)
             params[0] = self.target_model.link(max(mean, 1e-12))
-            if offset is not None:
-                params[0] -= float(np.mean(offset))
         for _ in range(100):
-            linear = x @ params
-            scores = linear if offset is None else linear + offset
+            scores = x @ params
             fitted, slope = self.target_model.fit_mean(scores)
             weights = np.maximum(slope, 1e-12)
-            working = linear + (target - fitted) / weights
+            working = scores + (target - fitted) / weights
             updated = _solve_weighted_least_squares(x, working, weights, penalty)
             if not np.all(np.isfinite(updated)):
                 raise ValueError(f"{self.selected_target_model} performance predictor fit diverged")
@@ -672,6 +632,11 @@ class PerformancePredictor(RestoresInitParameters):
             value += coefficient * (float(features[feature]) - centers.get(feature, 0.0))
         return float(value)
 
+    def _prediction_derivative(self, features: Mapping[str, float]) -> float:
+        score = self._score(features)
+        prediction = self.target_model.inverse(score)
+        return self.target_model.derivative(score, prediction)
+
     def predict(self, features: Mapping[str, float]) -> float:
         self.validate_prediction_state()
         value = self.target_model.inverse(self._score(features))
@@ -680,6 +645,36 @@ class PerformancePredictor(RestoresInitParameters):
         if self.max_prediction is not None:
             value = min(float(self.max_prediction), value)
         return float(value)
+
+    def predict_performance_value(
+        self,
+        player_rating_value: float,
+        opponent_team_rating_value: float,
+        team_rating_value: float,
+        **_: Any,
+    ) -> float:
+        """Scalar-input variant used by player performance rating view loops.
+
+        Builds the standard preset features (``rating_difference``,
+        ``team_rating_diff``, ``rating_over_reference``,
+        ``rating_mean_over_reference``, ``rating_diff_team_from_entity``)
+        from scalar rating values and delegates to :meth:`predict`. The
+        presets returned by :func:`create_performance_predictor`
+        (``"difference"``, ``"mean"``, ``"ignore_opponent"``,
+        ``"linear_difference"``) all consume one of these features.
+        """
+        player_rating = float(player_rating_value)
+        opp_rating = float(opponent_team_rating_value)
+        team_rating = float(team_rating_value)
+        rating_mean = 0.5 * player_rating + 0.5 * opp_rating
+        features: dict[str, float] = {
+            "rating_difference": player_rating - opp_rating,
+            "rating_diff_team_from_entity": team_rating - player_rating,
+            "team_rating_diff": team_rating - opp_rating,
+            "rating_over_reference": player_rating - self.reference_rating,
+            "rating_mean_over_reference": rating_mean - self.reference_rating,
+        }
+        return self.predict(features)
 
 
 def create_performance_predictor(

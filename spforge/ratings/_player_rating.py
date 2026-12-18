@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import math
 from collections.abc import Mapping, Sequence
@@ -32,6 +33,11 @@ from spforge.feature_fit import (
     FeatureHistoryContract,
 )
 from spforge.feature_generator._utils import to_polars
+from spforge.performance_transformers._performance_manager import (
+    ColumnWeight,
+    PerformanceManager,
+    PerformanceWeightsManager,
+)
 from spforge.ratings._base import (
     RatingGenerator,
     RatingKnownFeatures,
@@ -140,15 +146,6 @@ _FLAG_MAPPING_FIXED_POINT_TOLERANCE = 1e-4
 _FLAG_MAPPING_TERM = "__spforge_flag_newcomer_term__"
 _FLAG_MAPPING_ROW = "__spforge_flag_mapping_row__"
 _REVERSION_PERIOD = "__spforge_reversion_period__"
-_TRANSITION_FIT_ROW = "__spforge_transition_fit_row__"
-# The fitted period transition's fit (``_fit_rating_transition``). Finite-difference step of
-# a coefficient, in standard deviations of the entity ratings (numerical differentiation of a
-# near-linear response).
-_TRANSITION_FIT_STEP = 1e-2
-# Passes re-linearising the fit at its own solution, and the largest change of that solution
-# (in rating standard deviations) that ends them (numerical convergence; it converges in a few).
-_TRANSITION_FIT_PASSES = 20
-_TRANSITION_FIT_TOLERANCE = 1e-3
 _DEBUT_PRIOR = "__spforge_debut_start_prior__"
 _MAX_PRIOR_GAIN_GAMES = 1000
 
@@ -535,6 +532,13 @@ class EncodedPredictionSampleInput:
 
 
 @dataclass(slots=True)
+class EncodedWeightedMSEEvaluation:
+    loss: float
+    gradients: np.ndarray
+    intercept_gradient: float
+
+
+@dataclass(slots=True)
 class EncodedRatingState:
     off_ratings: np.ndarray
     def_ratings: np.ndarray
@@ -560,66 +564,38 @@ class EncodedPeriodReversionState:
     history_count: np.ndarray
 
 
-@dataclass(frozen=True)
-class _TransitionRows:
-    """Per occurrence: its declared transition bucket (-1: none) and its fitted-transition
-    inputs (a non-finite input: no fitted shift)."""
-
-    codes: np.ndarray
-    inputs: np.ndarray
+def _safe_log_rating(value: float) -> float:
+    return math.log(max(float(value), 1e-12))
 
 
-@dataclass(frozen=True)
-class _TransitionValues:
-    """Per occurrence, before encoding: its declared transition bucket value and its
-    fitted-transition inputs."""
-
-    buckets: Sequence[Any]
-    inputs: np.ndarray
-
-
-def _transition_tables(
-    codes: np.ndarray,
-    fitted_shift: np.ndarray,
-    off_shifts: np.ndarray,
-    def_shifts: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Each occurrence's total shift (its bucket's plus its fitted one) as a code into the
-    tables of distinct totals, the form the kernels read; -1 where it has neither."""
-    in_bucket = codes >= 0
-    bucket = np.where(in_bucket, codes, 0)
-    off = fitted_shift.astype(np.float64, copy=True)
-    defense = np.zeros(codes.shape[0], dtype=np.float64)
-    if off_shifts.size:
-        off += np.where(in_bucket, off_shifts[bucket], 0.0)
-        defense += np.where(in_bucket, def_shifts[bucket], 0.0)
-    shifted = in_bucket | (fitted_shift != 0.0)
-    totals, inverse = np.unique(
-        np.column_stack([off[shifted], defense[shifted]]), axis=0, return_inverse=True
-    )
-    out = np.full(codes.shape[0], -1, dtype=np.int64)
-    out[shifted] = inverse.reshape(-1)
-    return (
-        out,
-        np.ascontiguousarray(totals[:, 0], dtype=np.float64),
-        np.ascontiguousarray(totals[:, 1], dtype=np.float64),
-    )
+@dataclass(slots=True)
+class _MatchPerformanceView:
+    performance_value: float | None
+    participation_weight: float | None
+    projected_participation_weight: float
+    defense_participation_weight: float | None = None
+    projected_defense_participation_weight: float | None = None
+    defense_performance_value: float | None = None
+    team_players_playing_time: dict[str, float] | None = None
+    opponent_players_playing_time: dict[str, float] | None = None
 
 
-def _transition_gauss_newton_step(
-    weight: np.ndarray,
-    performance: np.ndarray,
-    expectation: np.ndarray,
-    derivative: np.ndarray,
-) -> np.ndarray:
-    """The Gauss-Newton step of the transition coefficients on these rows (zero without
-    information): a row with expectation ``e``, performance ``p`` and weight ``w`` has score
-    ``w (p - e) D`` and information ``w e D D^T``, ``D`` the derivative of ``log e``."""
-    score = derivative.T @ (weight * (performance - expectation))
-    information = derivative.T @ (derivative * (weight * expectation)[:, None])
-    if not information.any():
-        return np.zeros(derivative.shape[1], dtype=np.float64)
-    return np.linalg.lstsq(information, score, rcond=None)[0]
+@dataclass(slots=True)
+class _PreMatchPlayerView:
+    id: str
+    rating_value: float
+    games_played: int
+    league: str | None
+    position: str | None
+    match_performance: _MatchPerformanceView
+    other: dict[str, Any] | None = None
+
+
+@dataclass(slots=True)
+class _PreMatchTeamView:
+    id: str
+    players: list[_PreMatchPlayerView]
+    rating_value: float
 
 
 class _PlayerPerformanceRatingCore(RatingGenerator):
@@ -650,10 +626,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     rating_transition_shift_column: str | None = None
     rating_transition_shifts: dict[str, float] = {}  # noqa: RUF012 - replaced per instance
     defense_rating_transition_shifts: dict[str, float] = {}  # noqa: RUF012 - replaced per instance
-    # The fitted period transition (off without columns); a state saved before it has none.
-    rating_transition_fit_columns: tuple[str, ...] = ()
-    rating_transition_fitted_coefficients: dict[Any, tuple[float, ...]] = {}  # noqa: RUF012
-    rating_transition_fitted_latest: tuple[float, ...] = ()
 
     @property
     def context_feature_columns(self) -> tuple[str, ...]:
@@ -735,6 +707,9 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     def __init__(
         self,
         performance_column: str,
+        performance_weights: list[ColumnWeight | dict[str, float]] | None = None,
+        performance_manager: PerformanceManager | None = None,
+        auto_scale_performance: bool = False,
         performance_predictor: Literal[
             "difference", "mean", "ignore_opponent", "linear_difference"
         ] = "difference",
@@ -800,6 +775,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         offense_update_flag_fit_newcomer_only: bool = False,
         defense_event_credit_column: str | None = None,
         defense_event_credit_multiplier: float = 0.0,
+        auto_scale_defense_performance: bool = False,
+        defense_performance_weights: list[ColumnWeight] | None = None,
+        defense_performance_manager: PerformanceManager | None = None,
+        defense_lower_is_better: bool = False,
         extra_granularity: list[str] | None = None,
         exact_group_reductions: bool = False,
         **kwargs: Any,
@@ -821,7 +800,10 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             confidence_weight=confidence_weight,
             min_rating_change_multiplier_ratio=min_rating_change_multiplier_ratio,
             features_out=features_out,  # unsuffixed (enums)
+            performance_manager=performance_manager,
+            auto_scale_performance=auto_scale_performance,
             performance_predictor=performance_predictor,
+            performance_weights=performance_weights,
             non_predictor_features_out=non_predictor_features_out,  # unsuffixed (enums)
             **kwargs,
         )
@@ -923,6 +905,18 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             else start_defense_league_quantile
         )
 
+        if hasattr(self._performance_predictor, "reference_rating"):
+            effective_start = None
+
+            if self.start_league_ratings:
+                league_ratings = list(self.start_league_ratings.values())
+                effective_start = sum(league_ratings) / len(league_ratings)
+
+            if effective_start is None:
+                effective_start = 1000
+
+            self._performance_predictor.reference_rating = effective_start
+
         # Declared row columns that make a player's level less certain (a team
         # change, a long absence, a new role): each lowers her confidence by its
         # tuned size times the column's value before that game's update.
@@ -946,6 +940,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             and defense_performance_column is not None
             and self.column_names is not None
             and self.column_names.projected_participation_weight is not None
+            and not defense_lower_is_better
+            and not auto_scale_defense_performance
         ):
             raise ValueError(
                 "Team-mixture defense prediction requires an explicit allowed-outcome "
@@ -960,6 +956,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             defense_context_side != "opponent"
             or not self.use_off_def_split
             or defense_performance_column is None
+            or defense_lower_is_better
+            or auto_scale_defense_performance
             or self.defense_prediction_uses_opponent_role
             or self.defense_prediction_uses_team_mixture
         ):
@@ -1178,6 +1176,14 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             or self.defense_event_credit_multiplier < 0.0
         ):
             raise ValueError("defense_event_credit_multiplier must be finite and non-negative")
+        self.auto_scale_defense_performance = bool(auto_scale_defense_performance)
+        self.defense_performance_weights = defense_performance_weights
+        self.defense_lower_is_better = bool(defense_lower_is_better)
+        self._defense_performance_manager = self._create_defense_performance_manager(
+            defense_performance_manager
+        )
+        if self._defense_performance_manager:
+            self.defense_performance_column = self._defense_performance_manager.performance_column
         if not self.use_off_def_split:
             declared_defense = {
                 "defense_performance_column": self.defense_performance_column is not None,
@@ -1193,6 +1199,9 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 ),
                 "defense_event_credit_column": self.defense_event_credit_column is not None,
                 "defense_event_credit_multiplier": self.defense_event_credit_multiplier != 0.0,
+                "auto_scale_defense_performance": self.auto_scale_defense_performance,
+                "defense_performance_weights": bool(self.defense_performance_weights),
+                "defense_lower_is_better": self.defense_lower_is_better,
                 "shared_defense_credit": self.shared_defense_credit,
                 "defense_prediction_uses_opponent_role": self.defense_prediction_uses_opponent_role,
                 "defense_prediction_uses_team_mixture": self.defense_prediction_uses_team_mixture,
@@ -1291,25 +1300,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         # start generator keeps its saved decision when loaded.
         state.pop("_start_min_count_for_percentiles", None)
         state.pop("_start_defense_min_count_for_percentiles", None)
-        # Saved before the fitted period transition (0.13.112): it fitted none,
-        # which a fresh fit without transition columns stores as these.
-        state.setdefault("rating_transition_fitted_coefficients", {})
-        state.setdefault("rating_transition_fitted_latest", ())
-        # Performance transforms were never supported (the constructor refused
-        # them); a saved state holds them only at their unused defaults.
-        for name in (
-            "performance_weights",
-            "performance_manager",
-            "auto_scale_performance",
-            "auto_scale_defense_performance",
-            "defense_performance_weights",
-            "_defense_performance_manager",
-            "defense_lower_is_better",
-        ):
-            if state.pop(name, None):
-                raise RuntimeError(
-                    f"{type(self).__name__}: obsolete fitted rating state with {name}; rebuild"
-                )
         # Constructor options the state predates load at their defaults
         # (RestoresInitParameters, spforge/saved_state.py).
         # A fixed start no longer exists: a state that used one must be rebuilt.
@@ -1338,6 +1328,46 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
             raise RuntimeError(
                 f"{type(self).__name__}: obsolete fitted rating state; rebuild; missing={sorted(missing)}"
             )
+
+    def _create_defense_performance_manager(
+        self, defense_performance_manager: PerformanceManager | None
+    ) -> PerformanceManager | None:
+        if defense_performance_manager:
+            if (
+                self.defense_performance_column
+                and self.defense_performance_column
+                != defense_performance_manager.performance_column
+            ):
+                defense_performance_manager.performance_column = self.defense_performance_column
+            elif not self.defense_performance_column:
+                self.defense_performance_column = defense_performance_manager.performance_column
+            return defense_performance_manager
+
+        if not self.defense_performance_column:
+            return None
+
+        if self.defense_performance_weights:
+            weights = self.defense_performance_weights
+            if isinstance(weights[0], dict):
+                converted = []
+                for w in weights:
+                    wd = dict(w)
+                    if "col" in wd and "name" not in wd:
+                        wd["name"] = wd.pop("col")
+                    converted.append(ColumnWeight(**wd))
+                weights = converted
+            return PerformanceWeightsManager(
+                weights=weights,
+                performance_column=self.defense_performance_column,
+            )
+
+        if self.auto_scale_defense_performance:
+            return PerformanceManager(
+                features=[self.defense_performance_column],
+                performance_column=self.defense_performance_column,
+            )
+
+        return None
 
     def _with_expectation_level_offset(
         self, df: pl.DataFrame, *, learn: bool, fresh: bool
@@ -2079,197 +2109,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
         full[fitted] = coefficients
         return full
 
-    def _transition_fit_replay(
-        self,
-        frame: pl.DataFrame,
-        coefficients: Mapping[Any, Sequence[float]],
-        latest: Sequence[float],
-    ) -> pl.DataFrame:
-        """The history replayed under the given transition coefficients: each row's id,
-        performance, expectation and pre-match rating."""
-        probe = copy.deepcopy(self)
-        probe.offense_update_flag_fit_performance_mapping = False
-        probe.rating_transition_fitted_coefficients = {
-            period: tuple(float(c) for c in values) for period, values in coefficients.items()
-        }
-        probe.rating_transition_fitted_latest = tuple(float(c) for c in latest)
-        predicted = probe._suffix(str(RatingUnknownFeatures.PLAYER_PREDICTED_PERFORMANCE))
-        rating = probe.PLAYER_OFF_RATING_COL
-        probe.non_predictor_features_out = list(
-            dict.fromkeys(
-                [
-                    *(probe.non_predictor_features_out or []),
-                    predicted,
-                    *([] if rating in probe._requested_output_columns() else [rating]),
-                ]
-            )
-        )
-        replay = probe._historical_transform(frame)
-        return replay.select(
-            pl.col(_TRANSITION_FIT_ROW),
-            pl.col(self.performance_column).cast(pl.Float64).fill_nan(None).alias("p"),
-            pl.col(predicted).cast(pl.Float64).fill_nan(None).alias("e"),
-            pl.col(rating).cast(pl.Float64).fill_nan(None).alias("rating"),
-        ).sort(_TRANSITION_FIT_ROW)
-
-    def _fit_rating_transition(self, pl_df: pl.DataFrame) -> None:
-        """Fit the period transition's coefficients on this history (see the constructor).
-
-        Entering a new period an entity's rating moves by a linear function of the declared
-        row inputs. The coefficients applied to entries into a period are the fit of the
-        history that ends before that period (one set over all of its transitions), so every
-        historical rating is out of sample for its own transition, and a new period is served
-        with the fit of the whole history: the coefficients a longer history gives that period.
-
-        The fit minimises the rating's own count likelihood by Gauss-Newton. The derivative of
-        ``log e`` in a coefficient is measured by replaying the history with that coefficient
-        moved, so it holds everything a shift does afterwards: the rating's own updates
-        wearing it off, and the teammates' terms it moves."""
-        if self._performance_predictor.target_model_name != "log":
-            raise ValueError("rating_transition_fit_columns are defined for the log target model")
-        self.rating_transition_fitted_coefficients = {}
-        self.rating_transition_fitted_latest = ()
-        frame = pl_df.with_columns(
-            pl.int_range(pl.len(), dtype=pl.UInt32).alias(_TRANSITION_FIT_ROW)
-        )
-        periods = (
-            self._with_start_population(frame)
-            .select(
-                pl.col(_TRANSITION_FIT_ROW),
-                pl.col(self.column_names.start_date).alias("t"),
-                pl.col(self.rating_reversion_period_column).alias("period"),
-            )
-            .sort(_TRANSITION_FIT_ROW)
-        )
-        # Periods in time order: the coefficients of a period read the periods before it.
-        order = periods.group_by("period").agg(pl.col("t").min()).sort("t")["period"].to_list()
-        period_index = (
-            periods["period"]
-            .replace_strict(order, list(range(len(order))), return_dtype=pl.Int64)
-            .to_numpy()
-        )
-        # A period's coefficients are the fit of the history that ends before it, so a history
-        # fitted to any later date gives that period the same ones, and the coefficients a
-        # fitted generator serves a new period with (the fit of its whole history) are the ones
-        # a longer history gives that period.
-        solution = np.zeros(len(self.rating_transition_fit_columns) + 1, dtype=np.float64)
-        fitted: dict[Any, tuple[float, ...]] = {}
-        for index, period in enumerate(order):
-            if index:
-                solution = self._fit_transition_coefficients(
-                    frame.filter(pl.Series(period_index < index)), solution, whole=False
-                )
-            fitted[period] = tuple(float(c) for c in solution)
-        solution = self._fit_transition_coefficients(frame, solution, whole=True)
-        self.rating_transition_fitted_coefficients = fitted
-        self.rating_transition_fitted_latest = tuple(float(c) for c in solution)
-
-    def _fit_transition_coefficients(
-        self, frame: pl.DataFrame, start: np.ndarray, *, whole: bool
-    ) -> np.ndarray:
-        """The one coefficient set that fits every period transition of ``frame`` best,
-        searched from ``start`` (``start`` itself where ``frame`` holds no transition to fit
-        on). ``whole``: ``frame`` is the history this generator is being fitted on."""
-        columns = list(self.rating_transition_fit_columns)
-        cn = self.column_names
-        flag_column = getattr(self, "offense_update_flag_column", None)
-        weight_column = cn.participation_weight
-        inputs = [f"x{index}" for index in range(len(columns))]
-        rows = (
-            self._with_start_population(frame)
-            .select(
-                pl.col(_TRANSITION_FIT_ROW),
-                pl.col(cn.player_id).cast(pl.String).alias("pid"),
-                pl.col(cn.start_date).alias("t"),
-                pl.col(self.rating_reversion_period_column).alias("period"),
-                (
-                    pl.col(flag_column).cast(pl.Boolean).fill_null(False)
-                    if flag_column is not None and flag_column in frame.columns
-                    else pl.lit(False)
-                ).alias("f"),
-                (
-                    pl.col(weight_column).cast(pl.Float64)
-                    if weight_column and weight_column in frame.columns
-                    else pl.lit(1.0, dtype=pl.Float64)
-                ).alias("w"),
-                *(
-                    pl.col(column).cast(pl.Float64).fill_null(math.nan).alias(name)
-                    for column, name in zip(columns, inputs, strict=True)
-                ),
-            )
-            .sort("pid", "t", _TRANSITION_FIT_ROW)
-            .with_columns(
-                (pl.col("period") != pl.col("period").shift(1).over("pid"))
-                .fill_null(False)
-                .alias("entering")
-            )
-            .sort(_TRANSITION_FIT_ROW)
-        )
-        entering = rows.filter(
-            pl.col("entering") & pl.all_horizontal(pl.col(name).is_finite() for name in inputs)
-        )
-        if not entering.height:
-            # No transition with inputs to fit on (a history inside its first period).
-            return start
-        fitter = self
-        if not whole:
-            # The other parts fitted on a history are fitted on this one, so the coefficients
-            # read nothing after it.
-            fitter = copy.deepcopy(self)
-            if getattr(self, "offense_update_flag_fit_performance_mapping", False):
-                fitter._fit_flag_performance_mapping(frame)
-        root_mean_squares = [
-            float(np.sqrt(np.mean(np.square(entering[name].to_numpy())))) for name in inputs
-        ]
-        solution = np.asarray(start, dtype=np.float64).copy()
-        base = fitter._transition_fit_replay(frame, {}, tuple(solution))
-        rating_spread = float(base["rating"].drop_nulls().std() or 0.0)
-        if not math.isfinite(rating_spread) or rating_spread <= 0.0:
-            return start
-        steps = np.array(
-            [
-                _TRANSITION_FIT_STEP * rating_spread,
-                *(
-                    _TRANSITION_FIT_STEP * rating_spread / value if value > 0.0 else 0.0
-                    for value in root_mean_squares
-                ),
-            ],
-            dtype=np.float64,
-        )
-        scale = np.array([1.0, *root_mean_squares], dtype=np.float64) / rating_spread
-        weight = rows["w"].to_numpy()
-        unflagged = ~rows["f"].to_numpy()
-        for _ in range(_TRANSITION_FIT_PASSES):
-            performance = base["p"].to_numpy()
-            expectation = base["e"].to_numpy()
-            usable = (
-                unflagged
-                & np.isfinite(performance)
-                & np.isfinite(expectation)
-                & (expectation > 0.0)
-                & np.isfinite(weight)
-                & (weight > 0.0)
-            )
-            derivative = np.zeros((rows.height, len(steps)), dtype=np.float64)
-            for index in range(len(steps)):
-                if steps[index] == 0.0:
-                    continue
-                moved = solution.copy()
-                moved[index] += steps[index]
-                shifted = fitter._transition_fit_replay(frame, {}, tuple(moved))["e"].to_numpy()
-                usable &= np.isfinite(shifted) & (shifted > 0.0)
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    derivative[:, index] = (np.log(shifted) - np.log(expectation)) / steps[index]
-            step = _transition_gauss_newton_step(
-                weight[usable], performance[usable], expectation[usable], derivative[usable]
-            )
-            solution = solution + step
-            if float(np.max(np.abs(step * scale))) < _TRANSITION_FIT_TOLERANCE:
-                break
-            # Re-linearise where the fit now stands.
-            base = fitter._transition_fit_replay(frame, {}, tuple(solution))
-        return solution
-
     def _fit_flag_performance_mapping(self, pl_df: pl.DataFrame) -> None:
         """Fit the flagged rows' performance mapping on this history (see the constructor)."""
         if self._performance_predictor.target_model_name != "log":
@@ -2505,6 +2344,23 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
         result = self._add_rating_features(df_with_ratings)
         return self._remove_internal_scaled_columns(result)
+
+    def _predict_performance_for_view(
+        self,
+        player: _PreMatchPlayerView,
+        player_rating_value: float,
+        opponent_team: _PreMatchTeamView,
+        team: _PreMatchTeamView,
+        record_sample: bool = False,
+    ) -> float:
+        return self._performance_predictor.predict_performance_value(
+            player_rating_value=player_rating_value,
+            opponent_team_rating_value=opponent_team.rating_value,
+            team_rating_value=team.rating_value,
+            match_performance=player.match_performance,
+            opponent_team_rating=opponent_team,
+            team_rating=team,
+        )
 
     @property
     def aggregates_projected_participation(self) -> bool:
@@ -2855,6 +2711,8 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
     def _create_match_df(self, df: pl.DataFrame) -> pl.DataFrame:
         if len(df[self.column_names.team_id].unique()) < 2:
             raise ValueError("df needs at least two different team ids")
+        if self.league_identifier:
+            df = self.league_identifier.add_leagues(df)
 
         cn = self.column_names
 
@@ -2922,11 +2780,6 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
                 if transition_column not in df.columns:
                     raise ValueError(f"Missing rating transition column: {transition_column}")
                 player_stat_cols.append(transition_column)
-        if self.rating_transition_fit_columns:
-            for fit_column in self.rating_transition_fit_columns:
-                if fit_column not in df.columns:
-                    raise ValueError(f"Missing rating transition column: {fit_column}")
-                player_stat_cols.append(fit_column)
 
         player_stat_cols = list(dict.fromkeys(player_stat_cols))
         df = df.with_columns(pl.struct(player_stat_cols).alias(PLAYER_STATS))
@@ -2986,6 +2839,38 @@ class _PlayerPerformanceRatingCore(RatingGenerator):
 
         match_df = self._add_day_number(match_df, cn.start_date, "__day_number")
         return match_df
+
+    def _get_players_playing_time(
+        self, source: Mapping[str, Any], column_name: str | None
+    ) -> dict[str, float] | None:
+        if not column_name:
+            return None
+        return self._normalize_players_playing_time(source.get(column_name))
+
+    @staticmethod
+    def _normalize_players_playing_time(raw_value: Any) -> dict[str, float] | None:
+        if raw_value is None:
+            return None
+
+        if isinstance(raw_value, str):
+            raw_text = raw_value
+            raw_value = raw_value.strip()
+            if not raw_value:
+                return None
+            try:
+                raw_value = json.loads(raw_value)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"unable to parse playing time JSON {raw_text!r}: {exc}") from exc
+
+        if isinstance(raw_value, Mapping):
+            normalized: dict[str, float] = {}
+            for key, value in raw_value.items():
+                if value is None:
+                    continue
+                normalized[str(key)] = float(value)
+            return normalized or None
+
+        return None
 
     @property
     def player_ratings(self) -> dict[str, PlayerRatingsResult]:
@@ -3132,7 +3017,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         rating_transition_shift_column: str | None = None,
         rating_transition_shifts: dict[str, float] | None = None,
         defense_rating_transition_shifts: dict[str, float] | None = None,
-        rating_transition_fit_columns: Sequence[str] = (),
         team_entity_prior_strength: float | None = None,
         team_entity_max_weight: float | None = None,
         team_entity_reversion_retention: float = 1.0,
@@ -3143,7 +3027,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         teammate_rate: bool = False,
         team_rate: bool = False,
         *,
-        calibrate_intercept_at_start_ratings: bool = False,
         opponent_context_terms: bool = False,
         defense_team_entity_prior_strength: float | None = None,
         defense_team_entity_max_weight: float | None = None,
@@ -3168,13 +3051,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         # on, calibration fits the intercept and the start ratings on the
         # target minus those terms, so the ratings are deviations from them.
         self.calibrate_offset_residual = bool(calibrate_offset_residual)
-        # calibrate_intercept_at_start_ratings (off by default): calibration
-        # fits the intercept and the free context terms around the score the
-        # start ratings already give (each rating-state term's coefficient
-        # times its start value less its center), so a new entity's start
-        # level is counted once, not once in its rating and again in the
-        # intercept.
-        self.calibrate_intercept_at_start_ratings = bool(calibrate_intercept_at_start_ratings)
         self._calibration_state: PerformanceRatingCalibration | None = None
         self._selection_evidence: PerformanceRatingSelectionEvidence | None = None
         unsupported_transform_args = {
@@ -3198,6 +3074,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
         super().__init__(
             performance_column=performance_column,
+            performance_weights=None,
+            performance_manager=None,
+            auto_scale_performance=False,
             performance_predictor="difference",
             use_off_def_split=use_off_def_split,
             shared_defense_credit=shared_defense_credit,
@@ -3250,6 +3129,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             rating_mean_adjustment_check_frequency=rating_mean_adjustment_check_frequency,
             rating_mean_adjustment_active_days=rating_mean_adjustment_active_days,
             defense_performance_column=defense_performance_column,
+            auto_scale_defense_performance=False,
+            defense_performance_weights=None,
+            defense_performance_manager=None,
+            defense_lower_is_better=False,
             extra_granularity=extra_granularity,
             **kwargs,
         )
@@ -3396,16 +3279,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self.rating_transition_shift_column = rating_transition_shift_column
         self.rating_transition_shifts = dict(rating_transition_shifts or {})
         self.defense_rating_transition_shifts = dict(defense_rating_transition_shifts or {})
-        # Fitted instead of declared: entering a new period the offense rating also moves by
-        # a linear function (with intercept) of these numeric row columns, read on the row
-        # that enters the period (a null or non-finite input: no fitted shift on that row).
-        # Each historical fit fits the coefficients on the rating's own count likelihood;
-        # the ones applied to entries into a period come from the rows of earlier periods
-        # only (none: no shift), later periods read the ones from every row
-        # (``_fit_rating_transition``). Empty: off.
-        self.rating_transition_fit_columns = tuple(rating_transition_fit_columns)
-        self.rating_transition_fitted_coefficients = {}
-        self.rating_transition_fitted_latest = ()
         self._validate_rating_reversion_config()
         self._array_period_reversion_state: EncodedPeriodReversionState | None = None
         self._rating_reversion_period_codes: dict[Any, int] = {}
@@ -3726,8 +3599,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             )
             if column
         )
-        if self.rating_transition_fit_columns:
-            required.extend(self.rating_transition_fit_columns)
         historical_only = [
             column
             for column in (
@@ -3779,12 +3650,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
           such as ``is_home``) and the intercept when ``fit_intercept``;
         - the start ratings (default and per league) and the participation
           weight scaling.
-
-        With ``calibrate_intercept_at_start_ratings`` the start ratings come
-        first and the intercept and context terms are fitted around the score
-        the rating-state terms give at those starts, so a new entity's
-        predicted performance is the target level, not the level counted in
-        both its rating and the intercept.
 
         What it does not fit: the coefficient of the rating itself
         (``player_rating``/``log_player_rating`` in ``performance_coefficients``).
@@ -3853,23 +3718,9 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         wrapped = nw.from_native(frame)
         self._maybe_enable_participation_weight_scaling(wrapped)
         self._set_participation_weight_max(wrapped)
-        if self.calibrate_intercept_at_start_ratings:
-            # The target model first (an automatic one is selected on the
-            # target), then the start ratings on its score scale, then the
-            # free parameters around the score those starts give.
-            self._performance_predictor.resolve_target_model(wrapped, self.performance_column)
-            self._validate_predictor_target(wrapped)
-            start_frame = self._with_start_population(frame)
-            self._prepare_rating_start_values(nw.from_native(start_frame))
-            self._performance_predictor.fit(
-                wrapped,
-                self.performance_column,
-                offset=self._start_rating_score_offset(start_frame),
-            )
-        else:
-            self._performance_predictor.fit(wrapped, self.performance_column)
-            self._validate_predictor_target(wrapped)
-            self._prepare_rating_start_values(nw.from_native(self._with_start_population(frame)))
+        self._performance_predictor.fit(wrapped, self.performance_column)
+        self._validate_predictor_target(wrapped)
+        self._prepare_rating_start_values(nw.from_native(self._with_start_population(frame)))
         self._refresh_compiled_performance_predictor()
         state = PerformanceRatingCalibration(
             version=1,
@@ -4065,8 +3916,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             return True
         if getattr(self, "rating_reversion_team_shrink", 0.0):
             return True
-        if self.rating_transition_fit_columns:
-            return True
         return (
             self.rating_reversion_retention < 1.0
             or self._effective_rating_reversion_defense_retention < 1.0
@@ -4134,16 +3983,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             raise ValueError(
                 "rating reversion period and count columns are required when reversion is enabled"
             )
-        if self.rating_transition_fit_columns:
-            if not self.rating_reversion_configured:
-                raise ValueError(
-                    "rating_transition_fit_columns need the rating reversion period and count "
-                    "columns"
-                )
-            if len(set(self.rating_transition_fit_columns)) != len(
-                self.rating_transition_fit_columns
-            ):
-                raise ValueError("rating_transition_fit_columns must be distinct")
         if self.rating_transition_shift_column is None and (
             self.rating_transition_shifts or self.defense_rating_transition_shifts
         ):
@@ -4166,10 +4005,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         Every non-null value must be a declared bucket: an undeclared bucket
         would silently receive no shift.
         """
-        if isinstance(values, _TransitionValues):
-            return _TransitionRows(
-                codes=self._encode_rating_transition_codes(values.buckets), inputs=values.inputs
-            )
         if self.rating_transition_shift_column is None:
             return np.full(len(values), -1, dtype=np.int64)
         index = {
@@ -4186,8 +4021,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         )
 
     def _encoded_rating_transition_codes(self, df: pl.DataFrame) -> np.ndarray:
-        if self.rating_transition_fit_columns:
-            return self._encoded_rating_transition_rows(df)
         if self.rating_transition_shift_column is None:
             return np.full(df.height, -1, dtype=np.int64)
         if self.rating_transition_shift_column not in df.columns:
@@ -4197,89 +4030,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         return self._encode_rating_transition_codes(
             df[self.rating_transition_shift_column].to_list()
         )
-
-    def _encoded_rating_transition_rows(self, df: pl.DataFrame) -> _TransitionRows:
-        """Each row's declared transition bucket and its fitted-transition inputs."""
-        columns = self.rating_transition_fit_columns
-        missing = [column for column in columns if column not in df.columns]
-        if missing:
-            raise ValueError(f"Missing rating transition columns: {missing}")
-        shift_column = self.rating_transition_shift_column
-        return _TransitionRows(
-            codes=np.full(df.height, -1, dtype=np.int64)
-            if shift_column is None
-            else self._encode_rating_transition_codes(df[shift_column].to_list()),
-            inputs=self._transition_inputs([df[column] for column in columns], df.height),
-        )
-
-    def _transition_values_with_inputs(
-        self, buckets: Sequence[Any], players: Any, fields: Any, n_players: int
-    ) -> _TransitionValues:
-        """A future frame's transition bucket values with its fitted-transition inputs."""
-        columns = self.rating_transition_fit_columns
-        missing = [column for column in columns if column not in fields]
-        if n_players and missing:
-            raise ValueError(f"Missing rating transition columns: {missing}")
-        return _TransitionValues(
-            buckets=buckets,
-            inputs=self._transition_inputs(
-                [players.get_column(column) for column in columns] if n_players else [], n_players
-            ),
-        )
-
-    def _transition_inputs(self, columns: Sequence[pl.Series], n_rows: int) -> np.ndarray:
-        width = len(self.rating_transition_fit_columns)
-        if not columns:
-            return np.zeros((n_rows, width), dtype=np.float64)
-        return np.column_stack(
-            [
-                column.cast(pl.Float64).fill_null(math.nan).to_numpy().astype(np.float64)
-                for column in columns
-            ]
-        ).reshape(n_rows, width)
-
-    def _fitted_transition_shifts(self, inputs: np.ndarray, period: np.ndarray) -> np.ndarray:
-        """Each occurrence's fitted shift on entering its period: its inputs under the
-        coefficients fitted for that period, 0 without finite inputs or coefficients."""
-        shifts = np.zeros(inputs.shape[0], dtype=np.float64)
-        fitted = self.rating_transition_fitted_coefficients
-        latest = self.rating_transition_fitted_latest
-        if not fitted and not latest:
-            return shifts
-        valid = np.isfinite(inputs).all(axis=1)
-        values = {code: value for value, code in self._rating_reversion_period_codes.items()}
-        for code in np.unique(period[valid]).tolist():
-            coefficients = fitted.get(values.get(code), latest)
-            if not coefficients:
-                continue
-            beta = np.asarray(coefficients, dtype=np.float64)
-            rows = valid & (period == code)
-            shifts[rows] = beta[0] + inputs[rows] @ beta[1:]
-        return shifts
-
-    def _fitted_transition_kernel_kwargs(
-        self,
-        state: EncodedPeriodReversionState,
-        period: np.ndarray,
-        count: np.ndarray,
-        rows: _TransitionRows,
-    ) -> dict[str, Any]:
-        """The period-reversion kernel arguments with each occurrence's fitted shift folded
-        into the transition tables. The fitted shift is read from the current coefficients on
-        every call, as the declared shifts are."""
-        kwargs = self._period_reversion_kernel_kwargs(state, period, count, rows.codes)
-        code, off_shifts, def_shifts = _transition_tables(
-            rows.codes,
-            self._fitted_transition_shifts(rows.inputs, period),
-            kwargs["rating_transition_off_shifts"],
-            kwargs["rating_transition_def_shifts"],
-        )
-        return {
-            **kwargs,
-            "rating_transition_code": code,
-            "rating_transition_off_shifts": off_shifts,
-            "rating_transition_def_shifts": def_shifts,
-        }
 
     def _new_period_reversion_state(self, n_players: int) -> EncodedPeriodReversionState:
         lookback = self.rating_reversion_lookback_periods
@@ -4375,8 +4125,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         count: np.ndarray,
         transition_code: np.ndarray,
     ) -> dict[str, Any]:
-        if isinstance(transition_code, _TransitionRows):
-            return self._fitted_transition_kernel_kwargs(state, period, count, transition_code)
         if getattr(self, "rating_reversion_team_shrink", 0.0):
             return self._team_shrink_period_reversion_kernel_kwargs(
                 state, period, count, transition_code
@@ -7451,10 +7199,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             )
         else:
             rating_transition_values = [None] * n_players
-        if self.rating_transition_fit_columns:
-            rating_transition_values = self._transition_values_with_inputs(
-                rating_transition_values, players, fields, n_players
-            )
 
         reversion_state = self._ensure_array_period_reversion_state(
             self._array_player_state.off_rating.shape[0]
@@ -7668,11 +7412,10 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
         self._require_calibration_state()
         self.validate_projected_exposure(pl_df)
 
-        if self.performance_column not in df.columns:
-            raise ValueError(
-                f"{self.performance_column} not in df. PlayerPerformanceRatingGenerator expects "
-                "raw performance values in performance_column."
-            )
+        assert self.performance_column in df.columns, (
+            f"{self.performance_column} not in df. PlayerPerformanceRatingGenerator expects "
+            "raw performance values in performance_column."
+        )
 
         if self.column_names.league:
             self.league_identifier = LeagueIdentifer2(column_names=self.column_names)
@@ -7684,14 +7427,8 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
 
         pl_df = df.to_native() if df.implementation.is_polars() else df.to_polars().to_native()
         fresh_state = not self._array_player_state.ids
-        if fresh_state and self.rating_transition_fit_columns:
-            # The parts fitted before the transition are fitted without an earlier fit's.
-            self.rating_transition_fitted_coefficients = {}
-            self.rating_transition_fitted_latest = ()
         if fresh_state and getattr(self, "offense_update_flag_fit_performance_mapping", False):
             self._fit_flag_performance_mapping(pl_df)
-        if fresh_state and self.rating_transition_fit_columns:
-            self._fit_rating_transition(pl_df)
         result = self._historical_transform(pl_df)
         result = self._with_expectation_level_offset(result, learn=True, fresh=fresh_state)
         performance_output = self._suffix(str(RatingUnknownFeatures.PERFORMANCE))
@@ -7759,109 +7496,6 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
             for feature, coefficient in predictor.coefficients.items()
             if feature in self.context_feature_columns and feature not in predictor.fit_features
         }
-
-    def _start_rating_score_offset(self, frame: pl.DataFrame) -> np.ndarray:
-        """Each row's score from the rating-state terms with every entity at its start rating.
-
-        Per term: coefficient * (value at the starts - the term's center). A
-        player and his teammates hold their start population's offense start,
-        the opponents their population's defense start (offense start when
-        the rating is unsplit); a team or opponent value is the mean over that
-        side's rows of the match. Teammate terms measure teammates against
-        their population and are zero at the start, as is an opponent
-        centered on its league.
-        """
-        cn = self.column_names
-        predictor = self._performance_predictor
-        population = self._start_population_column
-        pops = (
-            frame[population].to_list()
-            if population and population in frame.columns
-            else [None] * frame.height
-        )
-
-        def starts(generator: StartRatingGenerator) -> np.ndarray:
-            default = generator.default_start_rating
-            return np.array(
-                [float(generator.league_ratings.get(pop, default)) for pop in pops], dtype=float
-            )
-
-        offense = starts(self.start_rating_generator)
-        defense = starts(self.defense_start_rating_generator) if self.use_off_def_split else offense
-        sides = frame.select(
-            pl.col(cn.match_id).alias("match"), pl.col(cn.team_id).alias("team")
-        ).with_columns(pl.Series("off", offense), pl.Series("def", defense))
-        sides = sides.with_columns(
-            pl.col("off").mean().over("match", "team").alias("team_off"),
-            pl.col("def").sum().over("match", "team").alias("team_def_sum"),
-            pl.len().over("match", "team").alias("team_rows"),
-            pl.col("def").sum().over("match").alias("match_def_sum"),
-            pl.len().over("match").alias("match_rows"),
-        )
-        opponent_rows = (sides["match_rows"] - sides["team_rows"]).to_numpy().astype(float)
-        if np.any(opponent_rows <= 0):
-            raise ValueError(
-                "calibrate_intercept_at_start_ratings needs every match's opponent rows"
-            )
-        player = offense
-        team = sides["team_off"].to_numpy().astype(float)
-        opponent = (sides["match_def_sum"] - sides["team_def_sum"]).to_numpy().astype(
-            float
-        ) / opponent_rows
-        if getattr(self, "center_opponent_on_league", False):
-            opponent = np.zeros_like(opponent)
-        reference = predictor.reference_rating
-        rating_mean = 0.5 * player + 0.5 * opponent
-
-        def log(values: np.ndarray) -> np.ndarray:
-            return np.log(np.maximum(values, 1e-12))
-
-        values = {
-            "player_rating": player,
-            "log_player_rating": log(player),
-            "team_rating": team,
-            "log_team_rating": log(team),
-            "opponent_team_rating": opponent,
-            "log_opponent_team_rating": log(opponent),
-            "opponent_rating": opponent,
-            "log_opponent_rating": log(opponent),
-            "rating_difference": player - opponent,
-            "rating_diff_team_from_entity": team - player,
-            "team_rating_diff": team - opponent,
-            "team_rating_difference": team - opponent,
-            "rating_mean": rating_mean,
-            "log_rating_mean": log(rating_mean),
-            "rating_over_reference": player - reference,
-            "rating_mean_over_reference": rating_mean - reference,
-            "teammates_rating": np.zeros_like(player),
-            "log_teammates_rating": np.zeros_like(player),
-        }
-        # The centers the predictor holds after this fit: a fit of context
-        # columns keeps only theirs unless it keeps the held ones.
-        fits_columns = any(f not in COMPUTED_PERFORMANCE_FEATURES for f in predictor.fit_features)
-        centers = (
-            predictor.feature_centers if not fits_columns or predictor.keep_held_centers else {}
-        )
-        offset = np.zeros(frame.height)
-        for feature, coefficient in predictor.coefficients.items():
-            if feature in values:
-                value = values[feature]
-            elif getattr(self, "opponent_context_terms", False) and feature.startswith(
-                "opponent_team_rating*"
-            ):
-                column = feature[len("opponent_team_rating*") :]
-                value = opponent * frame[column].cast(pl.Float64).to_numpy()
-            elif feature in _BUILT_IN_PERFORMANCE_FEATURES or feature in (
-                "opponent_context_state",
-                "opponent_context_state_2",
-            ):
-                raise ValueError(
-                    f"calibrate_intercept_at_start_ratings has no start value for {feature!r}"
-                )
-            else:
-                continue  # a row context column, fitted or fixed
-            offset += coefficient * (value - centers.get(feature, 0.0))
-        return offset
 
     def _subtract_fixed_offsets(self, frame: pl.DataFrame) -> pl.DataFrame:
         terms = self._fixed_offset_terms()
@@ -7964,6 +7598,24 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                     f"Declared projected exposure {column!r} must be known, finite and non-negative"
                 )
 
+    def _extract_performance_context(self, source: Mapping[str, Any] | None) -> dict[str, float]:
+        source = source or {}
+        context: dict[str, float] = {}
+        for feature in self._performance_features:
+            if feature not in source:
+                raise ValueError(f"Missing performance feature {feature!r}")
+            value = source[feature]
+            if value is None:
+                raise ValueError(f"performance feature {feature!r} contains null values")
+            if isinstance(value, bool):
+                context[feature] = 1.0 if value else 0.0
+                continue
+            numeric_value = float(value)
+            if not math.isfinite(numeric_value):
+                raise ValueError(f"performance feature {feature!r} must be finite")
+            context[feature] = numeric_value
+        return context
+
     def _extract_performance_context_values(self, source: Mapping[str, Any] | None) -> np.ndarray:
         source = source or {}
         values = np.empty(len(self._performance_features), dtype=np.float64)
@@ -8019,6 +7671,124 @@ class PlayerPerformanceRatingGenerator(_PlayerPerformanceRatingCore):
                 weight=sample_weight,
             )
         )
+
+    def _predict_performance_for_view(
+        self,
+        player: _PreMatchPlayerView,
+        player_rating_value: float,
+        opponent_team: _PreMatchTeamView,
+        team: _PreMatchTeamView,
+        record_sample: bool = False,
+    ) -> float:
+        should_record_sample = (
+            record_sample
+            and self._prediction_sample_target == "offense"
+            and self._collect_prediction_samples
+        )
+        if not should_record_sample:
+            if self._compiled_performance_predictor is None:
+                raise ValueError(
+                    "Persisted rating state is missing its fitted compiled performance predictor"
+                )
+            team_rating_value = self._weighted_team_rating(
+                team,
+                player.match_performance.team_players_playing_time,
+            )
+            opponent_rating_value = self._weighted_team_rating(
+                opponent_team,
+                player.match_performance.opponent_players_playing_time,
+            )
+            extra_values = self._extract_performance_context_values(player.other)
+            return self._compiled_performance_predictor.predict(
+                player_rating_value=float(player_rating_value),
+                team_rating_value=float(team_rating_value),
+                opponent_rating_value=float(opponent_rating_value),
+                extra_values=extra_values,
+            )
+
+        features = self._build_performance_features(
+            player=player,
+            player_rating_value=player_rating_value,
+            opponent_team=opponent_team,
+            team=team,
+        )
+        prediction = float(self._performance_predictor.predict(features))
+        if should_record_sample:
+            self._record_prediction_sample(
+                features=features,
+                prediction=prediction,
+                target=player.match_performance.performance_value,
+                weight=player.match_performance.participation_weight,
+            )
+        return prediction
+
+    def _build_performance_features(
+        self,
+        player: _PreMatchPlayerView,
+        player_rating_value: float,
+        opponent_team: _PreMatchTeamView,
+        team: _PreMatchTeamView,
+    ) -> dict[str, float]:
+        team_rating_value = self._weighted_team_rating(
+            team,
+            player.match_performance.team_players_playing_time,
+        )
+        opponent_rating_value = self._weighted_team_rating(
+            opponent_team,
+            player.match_performance.opponent_players_playing_time,
+        )
+        rating_mean = 0.5 * player_rating_value + 0.5 * opponent_rating_value
+        reference_rating = self._performance_predictor.reference_rating
+        team_rating_diff = team_rating_value - opponent_rating_value
+
+        features = {
+            "player_rating": float(player_rating_value),
+            "log_player_rating": _safe_log_rating(player_rating_value),
+            "team_rating": float(team_rating_value),
+            "log_team_rating": _safe_log_rating(team_rating_value),
+            "opponent_team_rating": float(opponent_rating_value),
+            "log_opponent_team_rating": _safe_log_rating(opponent_rating_value),
+            "opponent_rating": float(opponent_rating_value),
+            "log_opponent_rating": _safe_log_rating(opponent_rating_value),
+            "rating_difference": float(player_rating_value - opponent_rating_value),
+            "rating_diff_team_from_entity": float(team_rating_value - player_rating_value),
+            "team_rating_diff": float(team_rating_diff),
+            "team_rating_difference": float(team_rating_diff),
+            "rating_mean": float(rating_mean),
+            "log_rating_mean": _safe_log_rating(rating_mean),
+            "rating_over_reference": float(player_rating_value - reference_rating),
+            "rating_mean_over_reference": float(rating_mean - reference_rating),
+        }
+        features.update(self._extract_performance_context(player.other))
+        if getattr(self, "opponent_context_terms", False):
+            for name in self._performance_predictor.coefficients:
+                if name.startswith("opponent_team_rating*"):
+                    features[name] = (
+                        float(opponent_rating_value)
+                        * features[name[len("opponent_team_rating*") :]]
+                    )
+        return features
+
+    @staticmethod
+    def _weighted_team_rating(
+        team: _PreMatchTeamView,
+        playing_time: Mapping[str, float] | None,
+    ) -> float:
+        if not playing_time or not isinstance(playing_time, dict):
+            return float(team.rating_value)
+
+        weighted_rating = 0.0
+        total_weight = 0.0
+        for player in team.players:
+            key = str(player.id)
+            if key not in playing_time:
+                continue
+            weight = float(playing_time[key])
+            weighted_rating += float(player.rating_value) * weight
+            total_weight += weight
+        if total_weight <= 0:
+            return float(team.rating_value)
+        return weighted_rating / total_weight
 
     def _prepare_rating_start_values(self, df: nw.DataFrame) -> None:
         if self.start_league_ratings or self.start_defense_league_ratings:

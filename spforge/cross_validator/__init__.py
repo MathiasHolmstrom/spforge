@@ -1,3 +1,4 @@
+from ._base import CrossValidator as CrossValidator
 from .cross_validator import MatchKFoldCrossValidator as MatchKFoldCrossValidator
 from .date_atomic import (
     CV_BURN_IN_COLUMN as CV_BURN_IN_COLUMN,
